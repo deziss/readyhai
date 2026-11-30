@@ -4,6 +4,10 @@ All notable changes to ReadyHai are recorded here. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+### Documentation
+
+- **Competitor comparison refreshed for 3.9.0 with live-checked pricing**: `docs/status-and-competition.md` was frozen at the 0.9.0 table (101,300 lines, 814 tests, 127 frontend cases). It now carries the measured 3.9.0 figures (133,200 `src/` lines, 1,057 Rust tests with 1,054 passing on a release run, 199 vitest cases in 19 files, 18 retriever tests, 23 direct dependencies) and states the honesty rules as a comparison row of their own — "can it lie?" — because machine-enforced verdicts (skipped ≠ PASS, unevaluated ≠ GO, advisory-only juror, `Partial` on compiled-out grammars, OpenVEX `affected` only from a reproduction, `cargo deny` in the project's own CI) is the claim no tool in that table makes. Competitor pricing was re-fetched from the vendors' own pages: Snyk bills platform credits now (1 credit = $1, an active contributor costing about one credit a day) rather than "$25/dev/mo", and Aikido offers a free two-user Developer tier rather than a ~$350/mo entry point. The status table gained the vulnerability-record/VEX row and current supply-chain and Studio facts; `docs/market-research.md` notes where the v1 gap analysis has since been closed; `docs/ci.md` and `docs/development.md` stale-version and test-count strings were corrected.
+
 ## [3.9.0] - 2026-11-28
 
 ### Security

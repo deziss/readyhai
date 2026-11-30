@@ -25,6 +25,7 @@ No open-source tool combines functional QA, security and a readiness gate across
 - Error/log clustering into a "Top errors" section ("stop reading logs manually").
 - A baseline diff ("what is new since the last deploy") and a gate with exit codes for CI.
 - Honest check statuses (`partial`, `skipped`, `errored`), so a scanner that cannot fail, is optional, or covers 1 of 26 dependencies is visible instead of a green tick.
+- *(Added since v1: an evidence-only OpenVEX v0.2.0 export — `affected` only where an exploit template reproduced the flaw — and a built-in vulndb whose triage survives re-scans, sitting next to the SBOM rather than replacing the ASPM layer; see [docs/status-and-competition.md](status-and-competition.md).)*
 
 Not a replacement for: DefectDojo-style vulnerability management, Dependency-Track portfolios, or a human pentest.
 

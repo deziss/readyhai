@@ -1,6 +1,6 @@
 # Architecture
 
-Single Rust crate (`readyhai`, edition 2024, about 101,300 lines in `src/` including unit tests; 23 direct dependencies, adding 5 Tree-sitter grammars). One binary provides the CLI, the REST server, the MCP stdio server, the eval harness and a health probe. The Agent Studio is a separate Next.js app in `frontend/`.
+Single Rust crate (`readyhai`, edition 2024, about 133,200 lines in `src/` including unit tests; 23 direct dependencies, adding 5 Tree-sitter grammars). One binary provides the CLI, the REST server, the MCP stdio server, the eval harness and a health probe. The Agent Studio is a separate Next.js app in `frontend/`.
 
 The five grammars are optional cargo features (`grammar-python`, `grammar-javascript`, `grammar-typescript`, `grammar-go`, `grammar-php`); the default set enables all of them. A `--no-default-features` build is roughly 5 MB smaller and still works: the code audit records every file whose grammar was compiled out in `CodeInventory.grammar_skipped` and reports the check as `Partial`, naming the languages and the features to re-enable — a slim binary never reports a clean audit of a language it cannot parse.
 

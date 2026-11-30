@@ -102,7 +102,7 @@ Run only dev builds and tests on the author's machine (see constraints). With ca
 ```bash
 export PATH=$PATH:$HOME/.cargo/bin
 cargo check
-cargo test -j 2                  # 814 Rust tests (3 ignored); no Docker needed (-j 2 keeps the build light)
+cargo test -j 2                  # 1057 Rust tests (3 ignored); no Docker needed (-j 2 keeps the build light)
 cargo test nuhire -- --ignored   # NuHire dump (needs the nuhire checkout)
 cargo run -- eval                # detection quality vs seeded bugs (python3 + git; see eval.md)
 EVAL_SUITES=qa-repo EVAL_K=1 cargo test -j 2 eval::tests::live_eval -- --ignored --nocapture

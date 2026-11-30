@@ -1,6 +1,8 @@
-# Where ReadyHai stands (2026-11-14, after 0.9.0)
+# Where ReadyHai stands (2026-11-30, after 3.9.0)
 
-Size: about 101,300 lines of Rust in `src/` (unit tests included; the QA engine is `18,824` lines, the agent `47,960` lines), a Next.js Studio in `frontend/`, 814 Rust `#[test]` functions (3 `#[ignore]`d), 127 frontend and 18 Python tests. This replaces the table from 0.4.0.
+Size: about 133,200 lines of Rust in `src/` (unit tests included; the QA engine is 25,622 lines, the agent 58,707 lines, the REST server 6,428), a Next.js Studio in `frontend/`, 1,057 Rust `#[test]` functions (**1,054 passing / 0 failed / 3 ignored** on a release run; 1,050 pass with `--no-default-features`), **199 frontend vitest cases across 19 files**, and 18 Python tests for the context retriever. 23 direct Rust dependencies plus 5 optional Tree-sitter grammar crates behind `grammar-*` features. This replaces the table from 0.9.0.
+
+Since 0.9.0 the trust story got its own spine: the LLM juror is advisory-only (deterministic checks own verdicts), skipped or errored checks can no longer read as PASS, unevaluated runs cannot score 100/GO, release-gate verdicts derive from the attestation they cite, exploit excerpts are redacted, the fixer labels unverified patches and no longer truncates files, and a slim (`--no-default-features`) build reports grammars it cannot parse as `Partial` instead of auditing them as clean. `vulns … vex` exports evidence-only [OpenVEX](https://openvex.dev) documents, and CI runs `cargo deny` (which caught RUSTSEC-2026-0592 pre-release), clippy `--all-targets`, and both feature configs.
 
 ## How to read the evidence column
 
@@ -22,7 +24,7 @@ Size: about 101,300 lines of Rust in `src/` (unit tests included; the QA engine 
 | Web (ZAP, Schemathesis, Nuclei, `web.smoke`) | Built | live against the fixture API (2026-10-30: ZAP & Schemathesis); weak CSP + TLS protocol/expiry/chain checks, Nuclei, and active ZAP (`deep`+`nonprod`) unit-tested in `0.7.0` | Nuclei & active ZAP not run live in CI without containers |
 | Hosts (SSH) | Linux verified live | round 2 | Windows untested, macOS partial |
 | Android | MobSF live | InsecureBankv2 (2026-10-30) | adb runtime check unrun without a device; not in the container image |
-| Supply chain (`tool.osv_reachability`, scorecard, spectral, oasdiff, mutation) | Built | OSV Go call-graph + AST import enrichment (`enrich_osv_with_ast`), unit on recorded outputs | not exercised live against external GitHub API in CI |
+| Supply chain (`tool.osv_reachability`, scorecard, spectral, oasdiff, mutation) | Built | OSV Go call-graph + AST import enrichment (`enrich_osv_with_ast`), unit on recorded outputs; ReadyHai's *own* tree is gated by `cargo deny` (advisories/licenses/bans/sources) in CI, actions SHA-pinned — the first live run caught RUSTSEC-2026-0592 (`url` stack-overflow DoS) before release | not exercised live against external GitHub API in CI |
 | Offline bundle | Built | **live round trip: core bundle 3.63 GB, export -> import into a fresh data dir** | `full` set not exported end to end; manifest unsigned |
 | Reports: HTML, MD, Jira/GitLab/TestRail/Xray, SARIF, JUnit, dashboard | Built | unit (shape, escaping, no secrets) | tracker imports not tried in real tools |
 | **Agent** (`readyhai agent`) | **Strong on fixtures** | **eval-gated across 10 suites (`security-deep` 12 loopholes, `whitebox-exploit` AST linkage, `agent-api` 7/7, `agent-diff`, `agent-memory`, `agent-spa*`)**; includes Playwright `BrowserSecurity`, in-process OAST collector, white-box AST bridge, and adaptive ReAct waves | opt-in `bench_owasp.{sh,ps1}` harness for live Juice Shop / VAmPI not run in CI |
@@ -30,8 +32,9 @@ Size: about 101,300 lines of Rust in `src/` (unit tests included; the QA engine 
 | Agent lead, change-aware planning, memory | Built | unit + eval; white-box `--repo` works with or without diff | context retriever advisory only, unrun in CI |
 | MCP | Built | scripted-session tests, stdio isolation subprocess test; async swarm | no live Claude Code session |
 | **Eval harness and CI gates** | **Done** | the `eval` job, fmt, clippy `-D warnings`, tests, frontend, Python, PR image builds | 10 suites gated on every CI run |
-| Agent Studio | Built | vitest (127 cases: run status, cancel, composer, ledger panels, verdict badge, network lab, stepper, API helpers) | no browser end-to-end test in CI |
-| Ops | One scan worker, file store, bearer token, static dashboard | - | no multi-user mode, no persisted queue |
+| Vulnerability record & exchange (vulndb, `vulns … vex`) | Built | cross-scan JSONL DB with triage statuses surviving re-scans; OpenVEX v0.2.0 export whose only `affected` claim is an exploit-template reproduction (`verified`), everything else `under_investigation` with notes, never `not_affected`/`fixed`; 9 honesty tests | no VEX *ingestion* yet; no CSAF |
+| Agent Studio | Built | vitest (**199 cases, 19 files**: run status, cancel, composer, ledger, verdict badge, network lab, stepper, API helpers, plus the dashboard derivation layer, the localStorage cache contract and the prefs store); own design tokens, prefs (theme/density/accents/colour-blind palette), Dashboard that renders absent measurements as absent | no browser end-to-end test in CI |
+| Ops | One scan worker, file store, bearer token (+RBAC matrix), static dashboard; hardened image (non-root, read-only rootfs, 239 MB) | bounded 1-in-flight worker, bounded offload pool shedding `503`/`Retry-After` under pressure, mutate/fix API budgets — live-tested in the released container | no multi-user mode, no persisted queue |
 
 Verdict: a security and readiness scanner with a gate, a senior-QA layer whose API and UI paths are proven live, and a deep-security autonomous agent (AST white-box + OAST + Playwright browser checks + modular exploits) whose detection is measured across 10 eval suites gating CI. What is still unproven in CI: large real-world targets (outside opt-in `bench_owasp.*` runs) and the Windows SSH probe.
 
@@ -47,16 +50,19 @@ Verdict: a security and readiness scanner with a gate, a senior-QA layer whose A
 | Self-hosted, own data | **yes** | yes | partial | no | yes | yes | no | yes | yes | no |
 | AI agent | **Autonomous agent with verifier, lead and sub-agents, per-target memory, PR-aware planning, MCP, Studio; detection eval-gated** | no | AI fix | AutoTriage | AI CodeFix | no | **core** | core | no | AI assist |
 | QA test summary report (Go/No-Go) | **yes** | no | no | no | no | partial | partial | partial | PDF (security) | scorecards |
-| Licence / cost | open source, free | AGPL-3.0 | from $25/dev/mo | from ~$350/mo | CE free, paid editions | OSS / Pro | paid SaaS | BSL 1.1 | GPL-3.0 | paid |
+| Evidence integrity (can it lie?) | **machine-enforced: skipped/errored checks cannot PASS, unevaluated runs cannot score GO, LLM juror advisory-only, unverified patches labelled, compiled-out grammars report Partial, VEX `affected` only from a reproduction; own tree gated by cargo-deny** | exit codes only | triage state | AutoTriage hides noise, managed | quality gate | aggregates what it is fed | LLM output, unaudited | LLM output | reports | scorecard metadata |
+| Vulnerability record / exchange | **built-in vulndb (triage survives re-scans) + OpenVEX v0.2.0 export** | SBOM only (Trivy/Syft); Grype n/a | via ASPM products | aggregated findings | SARIF issues | **core** (ingest/aggregate, no scanner) | - | - | reports | findings metadata |
+| Licence / cost | open source, free | AGPL-3.0 | credit-based platform (1 credit = $1; enterprise sales) | free dev tier (2 users), paid tiers | CE free, paid editions | OSS / Pro | paid SaaS | BSL 1.1 | GPL-3.0 | paid |
 
-**Ahead:** the only tool here combining cross-file static AST + SAST + DAST (Opengrep/Nuclei/ZAP/Schemathesis) + autonomous deep-security agent (modular attacks, OAST, Playwright `BrowserSecurity`, white-box repo linkage) + functional QA across repo, image, web, host and Android with one computed verdict; offline and self-hosted with secret-safe sandboxing; evidence-first findings with prompt-injection handling; an agent whose failures must reproduce before they count, which remembers a target between runs, and which is scored across 10 seeded-bug eval suites on every CI run.
+**Ahead:** the only tool here combining cross-file static AST + SAST + DAST (Opengrep/Nuclei/ZAP/Schemathesis) + autonomous deep-security agent (modular attacks, OAST, Playwright `BrowserSecurity`, white-box repo linkage) + functional QA across repo, image, web, host and Android with one computed verdict; offline and self-hosted with secret-safe sandboxing; evidence-first findings with prompt-injection handling; an agent whose failures must reproduce before they count, which remembers a target between runs, and which is scored across 10 seeded-bug eval suites on every CI run. Since 3.9.0 the honesty rules are machine-enforced, not just intended: only a reproduction makes a finding `affected` in the OpenVEX export, a compiled-out language reports `Partial` instead of clean, a skipped check cannot PASS, and ReadyHai's own dependency tree passes `cargo deny` on every CI run — the same supply-chain discipline the Trivy breach (see [market-research.md](market-research.md)) argues for.
 
-**Behind:** AI-first functional QA SaaS platforms still offer richer multi-step visual flow scripting; Aikido/Snyk offer managed cloud CSPM and auto-fix PR bots; SonarQube has deeper language-specific code-quality rules; no multi-user mode; live runs against large production-scale apps and the Windows probe remain unverified in CI.
+**Behind:** AI-first functional QA SaaS platforms still offer richer multi-step visual flow scripting; Aikido/Snyk offer managed cloud CSPM and auto-fix PR bots (Aikido's free tier undercuts on entry price for small teams); SonarQube has deeper language-specific code-quality rules; DefectDojo has deeper tracker integrations, and ReadyHai exports VEX but does not ingest it; no multi-user mode; live runs against large production-scale apps and the Windows probe remain unverified in CI.
 
-Pricing and capability figures come from the third-party pages below (several vendor-authored, hence biased); re-check before quoting.
+Pricing and capability figures come from the third-party pages below (several vendor-authored, hence biased); the Snyk and Aikido pricing models were re-checked against their own pricing pages on 2026-11-30 (Snyk moved to credit-based platform billing, 1 credit = $1; Aikido added a free 2-user Developer tier). Re-check everything else before quoting.
 
 ## Sources
 
+- [Snyk plans / credit rate card](https://snyk.io/plans/) · [Aikido pricing](https://www.aikido.dev/pricing) (checked 2026-11-30)
 - [Agentic QA tools 2026](https://www.shiplight.ai/api/blog/best-agentic-qa-tools-2026/raw)
 - [Open-source AI test tools (Autonoma)](https://getautonoma.com/blog/open-source-ai-test-generation-tools-2026)
 - [Self-hosted AI QA cost](https://www.spheron.network/blog/self-host-ai-qa-testing-agent-gpu-cloud/)
