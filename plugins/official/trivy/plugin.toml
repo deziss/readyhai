@@ -1,0 +1,32 @@
+# Trivy (Aqua Security, Apache-2.0) image scan: vulnerabilities + misconfig +
+# secrets in one pass. Opt-in by design: docs/security-model.md keeps Trivy out
+# of the core binary after the March-2026 supply-chain compromise around its
+# distribution; this pack is the audited, digest-pinned way to use it anyway.
+# Overlaps tool.sbom_cve (syft+grype) but adds misconfig/secret layers, and is
+# the successor engine to tfsec.
+# Digest resolved from Docker Hub 2026-12-01. Re-check with:
+#   docker inspect --format='{{index .RepoDigests 0}}' aquasec/trivy:0.76.2
+# Verified in-container on 0.76.2: --skip-db-update, --skip-java-db-update,
+# --skip-version-check, --input, --exit-code, --cache-dir all exist;
+# --no-progress and --skip-policy-update/--skip-policy-bundle do NOT (flag names
+# changed: use --skip-check-update for the Rego checks bundle).
+id = "trivy"
+title = "Trivy image vulnerabilities + misconfig (SARIF)"
+kinds = ["image"]
+profile = "standard"
+image = "aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb"
+network = true    # vulnerability DB + checks bundle downloads on first use
+cache_rw = true   # DB persists in /cache/trivy across runs (docker pull not re-needed)
+args = [
+  "image",
+  "--scanners", "vuln,misconfig,secret",
+  "--severity", "UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL",
+  "--format", "sarif",
+  "--output", "/out/trivy.sarif",
+  "--exit-code", "0",
+  "--skip-version-check",
+  "--cache-dir", "/cache/trivy",
+  "--input", "{image_tar}",
+]
+output = "/out/trivy.sarif"
+format = "sarif"

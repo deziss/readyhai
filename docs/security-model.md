@@ -58,7 +58,7 @@ In container mode (`READYHAI_DATA_VOLUME`), mounts use `type=volume,src=<vol>,vo
 | Images pinned **by digest** via `tools.lock.toml`; unpinned images run but each run adds a note `tool image X unpinned` | `tools.rs::image_for`, `pin_warnings`, `tools_pull` |
 | Plugins with an unpinned image return `partial` | `tools.rs::run_plugin` |
 | No secrets, no Docker socket, no env, no network for static scans | `exec` |
-| Trivy is not used; Syft/Grype are primary | `tools.rs` |
+| Trivy is not used in core; Syft/Grype are primary. Use of Trivy happens only through the digest-pinned opt-in packs (`plugins/official/trivy*`), never as a default check | `tools.rs`, `plugins/official/trivy*/plugin.toml` |
 | Rust deps: `serde_norway` instead of the archived `serde_yaml` / unsound `serde_yml` (RUSTSEC-2025-0068) | `Cargo.toml` |
 | `Cargo.lock` present; Docker build uses `--locked` | `Dockerfile` |
 | Lynis tarball version pinned (3.1.6), sha256 checked against a published hash if one exists | `host.rs::fetch_lynis` |

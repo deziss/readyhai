@@ -1,0 +1,24 @@
+# Trivy filesystem secret scan — complements tool.gitleaks (regex/entropy) with
+# Trivy's embedded secret rules (kubeconfigs, private keys, cloud tokens).
+# Same opt-in posture as the `trivy` pack (see docs/security-model.md).
+# Digest resolved from Docker Hub 2026-12-01. Secret rules are embedded in the
+# binary — verified offline (--network none) run with --skip-db-update exits 0
+# with a valid SARIF/report on 0.76.2, so no network or cache is needed.
+id = "trivy-secrets"
+title = "Trivy secret scan (repo, SARIF)"
+kinds = ["repo"]
+profile = "standard"
+image = "aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb"
+args = [
+  "fs",
+  "--scanners", "secret",
+  "--format", "sarif",
+  "--output", "/out/trivy-secrets.sarif",
+  "--exit-code", "0",
+  "--skip-version-check",
+  "--skip-db-update",
+  "--skip-java-db-update",
+  "/src",
+]
+output = "/out/trivy-secrets.sarif"
+format = "sarif"

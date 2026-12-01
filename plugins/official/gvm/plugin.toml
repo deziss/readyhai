@@ -1,0 +1,137 @@
+# GVM / Greenbone Vulnerability Management. gvm-tools is GNU GPL v3 (verified
+# 2026-12-01 from https://github.com/greenbone/gvm-tools/blob/main/LICENSE -> text
+# of GPLv3, 29 June 2007), so it stays a plugin, outside the ReadyHai binary.
+# DIGEST: ghcr.io/greenbone/gvm-tools:26.1.1@sha256:a3ec2b8d... re-resolved
+# 2026-12-01 with: docker inspect --format='{{index .RepoDigests 0}}' ghcr.io/greenbone/gvm-tools:26.1.1
+# SCOPE — read this before expecting vulnerabilities out of this pack. A real
+# Greenbone deployment is a multi-service stack (gvmd + gsad + redis + ospd-openvas
+# + openvas + SCAP/CVE + NVT feeds that take 24 h+ to sync the first time); it can
+# never be a single sandboxed ReadyHai container. So this pack is an ENDPOINT +
+# SCAN-TASK INVENTORY: it logs into a Greenbone stack the operator already runs
+# over GMP/TLS and reports WHAT THAT MANAGER COVERS (one Info finding per task
+# with its last status, plus a Medium when nothing has ever been scanned). ReadyHai
+# does not scan anything here, and gvmd is never installed by this pack.
+# Setup of the stack itself: README.md in this directory.
+# VERIFIED IN THIS IMAGE AS 65534:65534 (read-only rootfs, --cap-drop ALL): python3
+# 3.13 with python-gvm 27.9.0 (`import gvm.connections`, `gvm.protocols.gmp`,
+# `gvm.transforms.EtreeTransform` all import). `gvm-cli` also exists but only ships
+# ssh|tls|socket transports (no gsa) and refuses to run as root, so the python API
+# is used instead; the runner's forced nobody user is a non-issue for it.
+# TLS: python-gvm 27.9.0's TLSConnection uses CERT_NONE + check_hostname=False
+# unless a client cert/key/ca triple is also given, i.e. by default it TRUSTS ANY
+# CERTIFICATE. This pack overrides that: the socket is built from
+# ssl.create_default_context() (system store + an operator CA at /cache/gvm/ca-certs.pem
+# when present, which is why cache_rw = true). There is no verify-off switch.
+id = "gvm"
+title = "GVM endpoint + scan-task inventory (GMP/TLS; external Greenbone stack required)"
+kinds = ["web"]
+profile = "standard"
+image = "ghcr.io/greenbone/gvm-tools:26.1.1@sha256:a3ec2b8d2281e1a0bea147f1a6fbe00d22eab26db1c114bebf7bb2beed0a5619"
+network = true      # GMP is a remote call
+host_gateway = true # so host.docker.internal reaches a GVM running on this host
+cache_rw = true     # optional operator CA at /cache/gvm/ca-certs.pem
+# Names only; values come from the ReadyHai process env and never enter argv.
+# GVM_ENDPOINT unset => writes [] and exits 0 (missing names already add a partial
+# note). Set but unreachable => exit 1 with one stderr line, which the runner turns
+# into a tool_failed note. GVM_PORT defaults to 9390: python-gvm's own
+# DEFAULT_GVM_PORT (verified in gvm/connections/_tls.py in this image), i.e. the
+# RAW GMP-over-TLS listener. TLSConnection sends bare GMP XML, not HTTP, so the
+# community compose's nginx HTTPS ports (443 GSA / 9392 JSON API) are NOT valid
+# targets — see README before pointing this at a manager.
+env = ["GVM_ENDPOINT", "GVM_PORT", "GVM_USERNAME", "GVM_PASSWORD"]
+entrypoint = "/bin/sh"
+args = ["-c", '''export HOME=/tmp
+cat > /tmp/readyhai_gvm.py <<'PYEOF'
+import hashlib, json, os, socket, ssl, sys
+CA = "/cache/gvm/ca-certs.pem"   # optional operator CA (cache_rw = true)
+def fnd(rule, sev, title, detail, loc, ids, key, cat, fix):
+  fp = hashlib.sha256(rule.encode() + b"\0" + key.encode()).hexdigest()[:24]
+  return dict(fingerprint=fp, check="plugin.gvm", rule=rule, category=cat,
+              severity=sev, title=title, detail=detail, location=loc, ids=ids,
+              remediation=fix)
+def build(vroot, troot, loc):
+  ver = vroot.findtext("version") or "unknown"
+  o = [fnd("gvm.endpoint.version", "info", "GVM endpoint reachable via GMP/TLS",
+      "GMP %s. The tasks below are that manager's scan coverage, not ReadyHai scanning." % ver,
+      loc, [], loc + "|endpoint", "observability", "")]
+  tasks, ever = troot.findall("task"), 0
+  total = troot.get("total") or str(len(tasks))
+  for t in tasks:
+    tid, rep = t.get("id") or "", t.find("last_report/report")
+    rid = rep.get("id") if rep is not None else ""
+    ever += 1 if rid else 0
+    o.append(fnd("gvm.task", "info", "%s [%s]" % ((t.findtext("name") or "(unnamed)").strip(),
+        (t.findtext("status") or "Unknown").strip()),
+        "GVM task %s, status %s, %s report(s)%s." % (tid, (t.findtext("status") or "?").strip(),
+          t.findtext("report_count") or "?", "; last report " + rid if rid else "; never run"),
+        loc, [x for x in (tid, rid) if x], loc + "|task|" + tid, "observability",
+        "Coverage evidence only; this pack never scans. Schedule or run the task in GSA."))
+  if not tasks and total == "0":
+    o.append(fnd("gvm.tasks.never_run", "medium", "GVM scans nothing (no tasks defined)",
+        "The manager at %s has zero scan tasks, so no asset here has authenticated "
+        "vulnerability coverage." % loc, loc, [], loc + "|none", "operability",
+        "Create and schedule GVM tasks for in-scope targets, or drop this pack."))
+  elif tasks and ever == 0:
+    o.append(fnd("gvm.tasks.never_run", "medium",
+        "GVM has %d task(s) but none has ever completed a scan" % len(tasks),
+        "No task reports exist, so GVM gives zero coverage today; the first NVT/CERT "
+        "feed sync alone takes 24 h+ before a scan can run.", loc,
+        [t.get("id") for t in tasks if t.get("id")], loc + "|never-run", "operability",
+        "Run or schedule the tasks in GSA and confirm the scanner finished feed sync."))
+  if total.isdigit() and len(tasks) < int(total):
+    o.append(fnd("gvm.tasks.truncated", "low", "GVM task list truncated at %d of %s" % (len(tasks), total),
+        "gvmd paginated the response; the inventory above is the first page only.", loc, [],
+        loc + "|truncated", "observability", "Raise the rows term of the GVM filter."))
+  return o
+def main():
+  host = os.environ.get("GVM_ENDPOINT", "").strip()
+  if not host:
+    open("/out/gvm.json", "w").write("[]")   # statement: exit code stays 0
+    return
+  ps = os.environ.get("GVM_PORT") or "9390"
+  if not ps.isdigit() or not 0 < int(ps) < 65536:
+    raise ValueError("GVM_PORT must be a TCP port number")
+  user, pw = os.environ.get("GVM_USERNAME", ""), os.environ.get("GVM_PASSWORD", "")
+  if not user or not pw:
+    raise RuntimeError("GVM_USERNAME / GVM_PASSWORD are not set")
+  from gvm.connections import TLSConnection
+  from gvm.protocols.gmp import Gmp
+  from gvm.transforms import EtreeTransform
+  class Verified(TLSConnection):
+    # Verification FORCED ON: upstream defaults to CERT_NONE without a client cert,
+    # so the socket factory is replaced by a default context (system trust store +
+    # the operator CA when present). Deliberately no bypass switch.
+    def _new_socket(self):
+      ctx = ssl.create_default_context(ssl.Purpose.SERVER_AUTH)
+      if os.path.isfile(CA):
+        ctx.load_verify_locations(cafile=CA)
+      ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+      s = ctx.wrap_socket(socket.socket(socket.AF_INET, socket.SOCK_STREAM),
+                          server_hostname=self.hostname)
+      s.settimeout(self._timeout)
+      return s
+  loc = "%s:%s" % (host, ps)
+  with Gmp(Verified(hostname=host, port=int(ps), timeout=60), transform=EtreeTransform()) as g:
+    a = g.authenticate(user, pw)
+    if a.get("status") != "200":
+      raise RuntimeError("GVM rejected the credentials (status %s)" % a.get("status"))
+    v, t = g.get_version(), None
+    for kw in ({"ignore_pagination": True}, {}):   # older bindings lack the attribute
+      try:
+        t = g.get_tasks(**kw)
+        if t.get("status") == "200":
+          break
+      except TypeError:
+        pass
+    if t is None or t.get("status") != "200":
+      raise RuntimeError("get_tasks failed (status %s)" % (t.get("status") if t is not None else "none"))
+  open("/out/gvm.json", "w").write(json.dumps(build(v, t, loc), separators=(",", ":")))
+try:
+  sys.exit(main())
+except Exception as e:      # one clean line lands in the runner's failure note
+  sys.stderr.write("gvm plugin: %s: %s\n" % (type(e).__name__, e))
+  sys.exit(1)
+PYEOF
+python3 /tmp/readyhai_gvm.py''']
+output = "/out/gvm.json"
+format = "readyhai-json"

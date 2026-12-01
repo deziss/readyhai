@@ -918,6 +918,63 @@ fn official_recon_chain_plugins_load() {
 }
 
 #[test]
+fn official_scanner_packs_load() {
+    // Trivy trio + Snyk + SonarQube + CrowdSec + GVM packs must parse and validate.
+    // Their flags/config shapes were live-verified in containers (see pack comments);
+    // this test locks id, lane and the exact digest pins against drift.
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("plugins/official");
+    let all = plugin_checks(&dir);
+    let ids: Vec<&str> = all.iter().map(|c| c.id.as_str()).collect();
+    for i in [
+        "plugin.trivy",
+        "plugin.trivy-config",
+        "plugin.trivy-secrets",
+        "plugin.snyk",
+        "plugin.sonarqube",
+        "plugin.crowdsec",
+        "plugin.gvm",
+    ] {
+        assert!(ids.contains(&i), "{i} missing from official packs: {ids:?}");
+    }
+    // Lanes: trivy scans images, trivy-config/-secrets and snyk and sonarqube
+    // scan repos, crowdsec/gvm inventory an operator endpoint (web kind).
+    let kinds_of = |id: &str| all.iter().find(|c| c.id == id).unwrap().kinds.clone();
+    assert_eq!(kinds_of("plugin.trivy"), vec![TargetKind::Image]);
+    assert_eq!(kinds_of("plugin.trivy-config"), vec![TargetKind::Repo]);
+    assert_eq!(kinds_of("plugin.trivy-secrets"), vec![TargetKind::Repo]);
+    assert_eq!(kinds_of("plugin.snyk"), vec![TargetKind::Repo]);
+    assert_eq!(kinds_of("plugin.sonarqube"), vec![TargetKind::Repo]);
+    assert_eq!(kinds_of("plugin.crowdsec"), vec![TargetKind::Web]);
+    assert_eq!(kinds_of("plugin.gvm"), vec![TargetKind::Web]);
+    // Digest pins must stay exact (mutable tags defeat the supply-chain posture).
+    for (pack, want) in [
+        (
+            "trivy",
+            "aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb",
+        ),
+        (
+            "trivy-config",
+            "aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb",
+        ),
+        (
+            "trivy-secrets",
+            "aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb",
+        ),
+        (
+            "snyk",
+            "snyk/snyk:alpine@sha256:3d212a8048571ef3be1a222e87b46f22a29eef28b60e5d90011d9e1ae8e737ce",
+        ),
+    ] {
+        let raw = std::fs::read_to_string(dir.join(pack).join("plugin.toml")).unwrap();
+        let got = toml::from_str::<toml::Value>(&raw).unwrap()["image"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(got, want, "{pack} digest drifted");
+    }
+}
+
+#[test]
 fn builtin_checks_registered() {
     let ids: Vec<String> = checks().into_iter().map(|c| c.id).collect();
     for i in [

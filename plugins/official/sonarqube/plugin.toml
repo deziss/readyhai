@@ -1,0 +1,105 @@
+# SonarQube (sonarsource/sonar-scanner-cli, GNU LGPL-3.0). Static analysis for the
+# repo lane. This pack does NOT run a SonarQube server: it is an opt-in bridge to an
+# external one you already operate (Community Build / Developer Edition is fine),
+# so it only does work when SONAR_HOST_URL is set in the ReadyHai process env.
+# WHY THE WEB-API CONVERTER: the scanner publishes an analysis but emits no
+# machine-readable report (plain console log only, verified on 12.5), so the pack
+# publishes and then reads the results back from $SONAR_HOST_URL/api/issues/search
+# and converts them to readyhai-json findings.
+# The scanner WRITES to your server (it submits a new analysis). It does not write
+# to the repo: /src is read-only, so the working dir is redirected to /tmp.
+# Requires /src/sonar-project.properties with sonar.projectKey — without the key the
+# issues API cannot be scoped, so the pack fails loudly instead of guessing
+# (a Gradle/Maven project configured only in pom.xml/build.gradle is out of scope).
+# For a server on the same host: SONAR_HOST_URL=http://host.docker.internal:9000
+# (host_gateway below). SONAR_TOKEN is optional — an unauthenticated server works.
+# Digest resolved from Docker Hub 2026-12-01. Re-check with:
+#   docker inspect --format='{{index .RepoDigests 0}}' sonarsource/sonar-scanner-cli:12.5
+# Verified in-sandbox (65534:65534, read-only rootfs, HOME pre-set to /tmp): the CLI
+# boots on the bundled Java 21 within the runner's 2g/2cpu limits (it loads config and
+# reaches the server query), and curl 8.21.0, python3 3.13 (/usr/local/bin/python3) and
+# `timeout` are present. ENTRYPOINT is
+# /usr/bin/entrypoint.sh (wants a `sonar-scanner` CMD), hence the /bin/sh override.
+id = "sonarqube"
+title = "SonarQube SAST (repo; needs a running SonarQube server + sonar-project.properties)"
+kinds = ["repo"]
+profile = "standard"
+image = "sonarsource/sonar-scanner-cli:12.5@sha256:8bb84373f00346f9a579adb7ccb2999f8cd050ab7167fa9ae08a16069de03c84"
+network = true       # the SonarQube server
+host_gateway = true  # a local server is reachable at http://host.docker.internal:9000
+entrypoint = "/bin/sh"
+env = ["SONAR_HOST_URL", "SONAR_TOKEN"]
+# Missing SONAR_HOST_URL => [] + exit 0 (runner adds the missing-env note). Scanner or
+# API failure => [] + exit 1, so a bad token/server is a loud incompleteness note and
+# never a silent pass. Scanner success with 0 issues => [] + exit 0 (a clean project).
+args = ["-c", '''if [ -z "${SONAR_HOST_URL:-}" ]; then printf '[]' > /out/sonar.json; exit 0; fi
+export HOME=/tmp SONAR_USER_HOME=/tmp/.sonar
+printf '[]' > /out/sonar.json
+KEY=$(sed -n 's/^[[:space:]]*sonar[.]projectKey[[:space:]]*=[[:space:]]*//p' /src/sonar-project.properties 2>/dev/null | tr -d '\r "' | tail -n 1)
+if [ -z "$KEY" ]; then
+  echo "sonarqube: no sonar.projectKey in /src/sonar-project.properties, cannot scope the issues API" >&2
+  exit 1
+fi
+if ! timeout 300 sonar-scanner -Dsonar.projectKey="$KEY" -Dsonar.projectBaseDir=/src -Dsonar.working.directory=/tmp/.scannerwork -Dsonar.qualitygate.wait=false -Dsonar.scanner.connectTimeout=20 -Dsonar.scanner.socketTimeout=60; then
+  echo "sonarqube: sonar-scanner failed to publish project $KEY (server/auth/config error)" >&2
+  exit 1
+fi
+API="${SONAR_HOST_URL%/}/api/issues/search?componentKeys=$KEY&ps=500&p=1"
+if [ -n "${SONAR_TOKEN:-}" ]; then
+  curl -sSf --connect-timeout 10 --max-time 60 -H "Authorization: Bearer $SONAR_TOKEN" -o /tmp/sonar-issues.json "$API" || {
+    echo "sonarqube: GET $API failed (check SONAR_HOST_URL / SONAR_TOKEN)" >&2; exit 1; }
+else
+  curl -sSf --connect-timeout 10 --max-time 60 -o /tmp/sonar-issues.json "$API" || {
+    echo "sonarqube: GET $API failed (SONAR_TOKEN unset; server may need auth)" >&2; exit 1; }
+fi
+python3 - /out/sonar.json /tmp/sonar-issues.json "$SONAR_HOST_URL" "$KEY" <<'PY'
+import json, sys
+out, src, base, proj = sys.argv[1:5]
+SEV = {"BLOCKER": "critical", "CRITICAL": "critical", "HIGH": "high", "MAJOR": "medium",
+       "MINOR": "low", "LOW": "low", "INFO": "info"}
+CAT = {"VULNERABILITY": "security", "SECURITY_HOTSPOT": "security", "BUG": "reliability",
+       "CODE_SMELL": "quality"}
+CLOSED = {"CLOSED", "FIXED", "ACCEPTED", "FALSE-POSITIVE", "WONTFIX", "REMOVED"}
+try:
+    with open(src) as fh:
+        raw = json.load(fh)
+except Exception as exc:
+    sys.stderr.write("sonarqube: unusable api/issues/search JSON: %s\n" % exc)
+    open(out, "w").write("[]")
+    sys.exit(1)
+found = []
+page = raw.get("issues") or []
+for it in page:
+    status = (it.get("status") or "").upper()
+    if status in CLOSED:
+        continue
+    rule = it.get("rule") or "unknown"
+    key = it.get("key") or ""
+    comp = it.get("component") or proj
+    line = it.get("line")
+    found.append({
+        "fingerprint": "sonar-" + (key or "%s-%s" % (rule, comp)),
+        "check": "plugin.sonarqube",
+        "rule": "sonar." + rule,
+        "category": CAT.get((it.get("type") or "").upper(), "quality"),
+        "severity": SEV.get((it.get("severity") or "").upper(), "info"),
+        "title": (it.get("message") or rule)[:300],
+        "detail": "SonarQube %s on %s (severity %s, status %s)" % (
+            (it.get("type") or "issue").lower().replace("_", " "), comp,
+            it.get("severity") or "?", status or "?"),
+        "location": comp + ((":" + str(line)) if line else ""),
+        "ids": [],
+        "remediation": "%s/project/issues?id=%s&issues=%s&open=%s" % (
+            base.rstrip("/"), proj, key, key),
+    })
+with open(out, "w") as fh:
+    json.dump(found, fh)
+total = int(raw.get("total") or 0)
+if total > len(page):
+    sys.stderr.write("sonarqube: %s issues on server, page 1 returned %s (ps=500 cap); findings truncated\n"
+                     % (total, len(page)))
+    sys.exit(1)
+PY
+''']
+output = "/out/sonar.json"
+format = "readyhai-json"

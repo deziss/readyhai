@@ -1,0 +1,28 @@
+# Snyk CLI (snyk/snyk:alpine). SCA for the repo lane (lockfiles/manifests), SARIF
+# native via --sarif-file-output (flag verified on 1.1309.0; --json-file-output
+# also exists). LICENSE: the Snyk CLI is proprietary and governed by the Snyk
+# Terms of Service — pull and use require accepting them; automation beyond the
+# free tier needs a paid plan. No distribution-side compromise like Trivy's, but
+# the binary is closed-source, so this pack is opt-in by policy.
+# Digest resolved from Docker Hub 2026-12-01. snyk/snyk tags are mutable upstream
+# (no version-specific tags for :alpine), so re-check this pin periodically:
+#   docker inspect --format='{{index .RepoDigests 0}}' snyk/snyk:alpine
+# Verified in-container as the default sandbox user (65534:65534): snyk is a
+# static binary (no node in PATH); HOME must point at a writable dir, hence
+# HOME=/out. The image entrypoint wants a `snyk test` CMD, so override to /bin/sh.
+# Requires SNYK_TOKEN (from your Snyk account); without it snyk exits non-zero
+# with no SARIF, which the runner surfaces as a failed plugin (honest signal).
+id = "snyk"
+title = "Snyk dependency scan (repo, SARIF; SNYK_TOKEN + Snyk ToS required)"
+kinds = ["repo"]
+profile = "standard"
+image = "snyk/snyk:alpine@sha256:3d212a8048571ef3be1a222e87b46f22a29eef28b60e5d90011d9e1ae8e737ce"
+network = true    # Snyk API
+entrypoint = "/bin/sh"
+env = ["SNYK_TOKEN"]
+# `|| true` keeps a vuln-found exit (code 1) from marking the run incomplete: the
+# SARIF carries the findings, and the gate decides PASS/WARN/FAIL from them.
+# Auth/no-lockfile errors still fail loudly because /out/snyk.sarif never lands.
+args = ["-c", "HOME=/out snyk test --all-projects --sarif-file-output=/out/snyk.sarif /src || true"]
+output = "/out/snyk.sarif"
+format = "sarif"

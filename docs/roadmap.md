@@ -78,7 +78,9 @@ The full architectural specifications for this master plan are kept internally (
 10. **Horizon 10 (v3.4.0) — Orchestrator Trust & Plugin Lanes**: **Done**
     - **Incomplete-run never PASS** (backlog item 4): SARIF `executionSuccessful: false` / error-level notifications / no-runs and non-zero exits with parseable output surface as `Partial` notes, so a scan that did not happen can never green-light the gate.
     - **Mon glue**: `readyhai tools pull` also pulls valid plugin images (dedup vs lock, digest-drift warnings, `--plugins DIR`); `readyhai doctor` prints per-pack plugin load/skip reasons from a validator shared with the loader.
-    - **Recon chain packs**: `dnsx`, `tlsx`, `naabu` (intrusive), `gau` (`sxcurity/gau` — `projectdiscovery/gau` was renamed `urlfinder`); **supply-chain packs**: `grype` (image lane, shared `/cache/grype` DB), `osv-scanner` (repo lane). All digest-pinned and sandbox-verified; `plugins/official` now loads 14 packs.
+    - **Recon chain packs**: `dnsx`, `tlsx`, `naabu` (intrusive), `gau` (`sxcurity/gau` — `projectdiscovery/gau` was renamed `urlfinder`); **supply-chain packs**: `grype` (image lane, shared `/cache/grype` DB), `osv-scanner` (repo lane). All digest-pinned and sandbox-verified; `plugins/official` loaded 14 packs at the time.
+11. **Horizon 11 (v3.9.x) — Pluggable enterprise scanner packs**: **Done**
+    - `trivy`, `trivy-config`, `trivy-secrets` (Aqua Trivy 0.76.2, live flag-verified — `--no-progress`/`--skip-policy-update` no longer exist), `snyk` (BYO licence, SARIF), `sonarqube` (BYO server; converter over `/api/issues/search`, verified against a live SonarQube container), `crowdsec` (BYO LAPI decision inventory, cscli config shape reverse-verified against upstream v1.8.2 source), `gvm` (BYO Greenbone stack, GMP-over-TLS task inventory). OWASP ZAP needed no pack — it is core at 2.17.1. `plugins/official` now loads 26 packs.
 
 ## Next
 

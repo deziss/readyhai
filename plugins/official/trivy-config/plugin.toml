@@ -1,0 +1,24 @@
+# Trivy IaC/misconfiguration scan (Terraform, k8s manifests, Dockerfile, compose,
+# Helm). Successor home of tfsec's engine; overlaps tool.checkov.
+# Same opt-in posture as the `trivy` pack (see docs/security-model.md).
+# Digest resolved from Docker Hub 2026-12-01 (same pin as the sibling packs).
+# Flag-verified on 0.76.2: the checks bundle flag is --skip-check-update; the
+# 0.69-era --skip-policy-bundle no longer exists. With network = true the
+# current trivy-checks bundle is fetched at runtime; embedded fallback checks
+# apply if the fetch fails (runner records the non-zero/partial state).
+id = "trivy-config"
+title = "Trivy IaC misconfiguration (SARIF)"
+kinds = ["repo"]
+profile = "standard"
+image = "aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb"
+network = true   # checks bundle (mirror.gcr.io/aquasec/trivy-checks) download
+args = [
+  "config",
+  "--format", "sarif",
+  "--output", "/out/trivy-config.sarif",
+  "--exit-code", "0",
+  "--skip-version-check",
+  "/src",
+]
+output = "/out/trivy-config.sarif"
+format = "sarif"

@@ -45,6 +45,13 @@ on loopback at release time. Digest-pin their images and check them with
 | `osv-scanner` | supply chain | `sarif` | repo lane (`scan source -r /src`); `network` for the OSV API, `--allow-no-lockfiles` keeps clean repos at exit 0 |
 | `sqlmap` | web attack | `sqlmap` | SQLi confirmation ⇒ `intrusive`; level 2 / risk 1 bounds |
 | `nikto` | web attack | `nikto-xml` | attack-signature inventory ⇒ `intrusive`; XML stdout, medium on known CVE/OSVDB items |
+| `trivy` | supply chain | `sarif` | image lane: vuln + misconfig + secret in one pass (`--input {image_tar}`); opt-in by design — Trivy stays out of the core binary (docs/security-model.md), this digest-pinned pack is the audited way in |
+| `trivy-config` | posture | `sarif` | repo lane: IaC misconfig (Terraform/Dockerfile/k8s YAML) via the Rego checks bundle; downloads the bundle at runtime, embedded checks as offline fallback |
+| `trivy-secrets` | secrets | `sarif` | repo lane: secret scan, fully offline (`--skip-db-update`; rule set is embedded — verified E2E: `github-pat`, `slack-web-hook` fire on the exact runner flags) |
+| `snyk` | supply chain | `sarif` | repo lane (`test --all-projects`); **BYO licence** — needs `SNYK_TOKEN`, Snyk's terms govern use; `snyk/snyk:alpine` is a mutable upstream tag, digest pin shown in the pack |
+| `sonarqube` | code quality | `readyhai-json` | repo lane: **BYO server** — needs a running SonarQube (`SONAR_HOST_URL`/`SONAR_TOKEN`) + `sonar-project.properties` in the repo; the CLI ships no machine-readable report, so the pack converts `/api/issues/search` output |
+| `crowdsec` | posture | `readyhai-json` | **BYO LAPI** — inventories the live blocklist decisions of your own CrowdSec agent (`CROWDSEC_LAPI_URL` + machine-user creds); reads only, never starts the agent or touches the hub |
+| `gvm` | posture | `readyhai-json` | **BYO Greenbone stack** — GMP-over-TLS endpoint + scan-task inventory (`GVM_ENDPOINT`/`GVM_PORT`/`GVM_USERNAME`/`GVM_PASSWORD`); a real scanner needs gvmd+gsad+redis+feeds, impossible in one sandboxed container — see `gvm/README.md` before wiring a manager (gsad exposes no raw GMP-TLS listener by default) |
 
 **Considered & rejected** (same vetting as everything above): **masscan / zmap** —
 raw-socket senders need `CAP_NET_RAW`, which collides with the `--cap-drop ALL`
@@ -59,7 +66,6 @@ shipped differently: a built-in repo check (`wireguard`, see
 
 | Example | Tool (license) | Notes |
 |---|---|---|
-| `trivy/`, `trivy-secrets/`, `trivy-config/` | Trivy (Apache-2.0) | uses `cache_rw` + `--cache-dir /cache/...` (tmpfs `/tmp` is RAM-backed and too small for the DB) |
 | `owasp-dependency-check/` | OWASP DC | NVD feed download on first run — needs `network = true` |
 | `npm-audit/` | npm | stdout JSON pattern (`stdout = true`, no `sh -c` shim anymore) |
 | `osv-report/` | osv-scanner | README explains why HTML report ≠ parseable |

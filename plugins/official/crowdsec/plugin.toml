@@ -1,0 +1,116 @@
+# CrowdSec (AGPL-3.0, CrowdSecurity) — reads the ACTIVE DECISIONS inventory from the
+# operator's own running CrowdSec LAPI via `cscli decisions list -o raw`. This pack is
+# read-only against the LAPI: it never starts the crowdsec agent, never installs hubs
+# or scenarios, never writes. It answers "who is this host currently blocking/allowing?".
+# LICENSE: crowdsecurity/crowdsec is AGPL-3.0; the binary stays in its own container
+# (ReadyHai only shells out to it), so no linking/derivative concerns for the core.
+# Digest resolved from Docker Hub 2026-12-01. Re-check with:
+#   docker inspect --format='{{index .RepoDigests 0}}' crowdsecurity/crowdsec:v1.8.2
+# WHY THE CONFIG DANCE: the image ships NO cscli config, and the v1.8.2 config schema
+# accepts exactly this shape (verified: it parses past config load into LAPI dial
+# retries): common + config_paths{config_dir,data_dir} + api.client.credentials_path,
+# with url/login/password as separate `key: value` lines in the credentials file.
+# (cscli.crowdsec_lbapi_client_config, top-level urls:, inline credentials:, and
+# config_version are all schema-REJECTED on v1.8.2 — do not "simplify" back to those.)
+# Only /tmp is writable under the read-only runner, so configs live in /tmp/cs.
+# Credentials are a CrowdSec *machine user* (cscli machines add / API users on the
+# LAPI server), not an admin bouncer key — read scope only; see README.md.
+# CSV shape verified against upstream v1.8.2 cmd/crowdsec-cli/clidecision/decisions.go:
+# id,source,ip,reason,action,country,as,events_count,expiration,simulated,alert_id —
+# the "ip" column really is scope-prefixed ("ip:1.2.3.4"); reason/country/as may be
+# empty or quoted (Go encoding/csv quoting). Image's awk is BusyBox 1.37 (NO gawk/FPAT),
+# so the converter is a pure-POSIX char-wise CSV parser (also correct under gawk) with
+# JSON escaping of backslash/quote/CR/LF/TAB.
+# Exit semantics: LAPI env unset => [] + exit 0 (runner adds the missing-env note).
+# cscli failure (unreachable LAPI / bad creds) => [] + exit 1 so the run is flagged
+# with the stderr tail; LAPI up with zero decisions => header-only CSV => [] + exit 0.
+id = "crowdsec"
+title = "CrowdSec LAPI active decisions inventory (requires a CrowdSec LAPI)"
+kinds = ["web"]          # target is a live host's runtime protection layer; the web
+                         # url/domain are unused — everything comes from CROWDSEC_LAPI_URL
+profile = "standard"
+image = "crowdsecurity/crowdsec:v1.8.2@sha256:65b74942f7e7ed5c60fde4ac15fc4ba715904c398c8b16dd451f4907d90347d4"
+network = true           # LAPI is a remote (or host-gateway) HTTP endpoint
+host_gateway = true      # a local CrowdSec install is reachable at http://host.docker.internal:8080
+env = ["CROWDSEC_LAPI_URL", "CROWDSEC_LAPI_LOGIN", "CROWDSEC_LAPI_PASSWORD"]
+entrypoint = "/bin/sh"   # image entrypoint is crowdsec/cscli proper; we drive cscli ourselves
+# Severity judgment (inventory of a live block/allow list, not a CVE):
+#   accept    => info   (allowlist entry: benign by intent, worth a periodic eyeball)
+#   ban/captcha/cs_redirect/anything else => medium (a live block of traffic; a
+#   false positive here is a real outage, and LAPI reachability itself fails loudly)
+args = ["-c", """set -eu
+OUT=/out/crowdsec.json
+if [ -z \"${CROWDSEC_LAPI_URL:-}\" ]; then printf '[]' > \"$OUT\"; exit 0; fi
+mkdir -p /tmp/cs/data
+esc() { printf '%s' \"$1\" | sed -e 's/\\\\/\\\\\\\\/g' -e 's/\"/\\\\\"/g'; }
+printf 'url: \"%s\"\\nlogin: \"%s\"\\npassword: \"%s\"\\n' \"$(esc \"$CROWDSEC_LAPI_URL\")\" \"$(esc \"${CROWDSEC_LAPI_LOGIN:-}\")\" \"$(esc \"${CROWDSEC_LAPI_PASSWORD:-}\")\" > /tmp/cs/creds.yaml
+chmod 600 /tmp/cs/creds.yaml
+cat > /tmp/cs/config.yaml <<'EOF'
+common:
+  log_level: info
+config_paths:
+  config_dir: /tmp/cs
+  data_dir: /tmp/cs/data
+api:
+  client:
+    credentials_path: /tmp/cs/creds.yaml
+EOF
+cat > /tmp/cs/conv.awk <<'AVEOF'
+function jesc(s, out, i, ch) {
+  out = \"\"
+  for (i = 1; i <= length(s); i++) {
+    ch = substr(s, i, 1)
+    if (ch == \"\\\\\") out = out \"\\\\\\\\\"
+    else if (ch == \"\\\"\") out = out \"\\\\\\\"\"
+    else if (ch == \"\\n\") out = out \"\\\\n\"
+    else if (ch == \"\\r\") out = out \"\\\\r\"
+    else if (ch == \"\\t\") out = out \"\\\\t\"
+    else out = out ch
+  }
+  return out
+}
+function oddq(s, i, q) {
+  q = 0
+  for (i = 1; i <= length(s); i++) if (substr(s, i, 1) == \"\\\"\") q = !q
+  return q
+}
+function parse(line, i, ch, n, fld, q, k) {
+  for (k in F) delete F[k]
+  n = 1; fld = \"\"; q = 0
+  for (i = 1; i <= length(line); i++) {
+    ch = substr(line, i, 1)
+    if (q) {
+      if (ch == \"\\\"\") { if (substr(line, i + 1, 1) == \"\\\"\") { fld = fld \"\\\"\"; i++ } else q = 0 }
+      else fld = fld ch
+    }
+    else if (ch == \"\\\"\") q = 1
+    else if (ch == \",\") { F[n] = fld; n++; fld = \"\" }
+    else fld = fld ch
+  }
+  F[n] = fld
+  return n
+}
+BEGIN { sep = \"\"; printf \"[\" }
+{
+  line = $0
+  while (oddq(line) == 1) { if ((getline nxt) <= 0) break; line = line \"\\n\" nxt }
+  parse(line)
+  if (F[1] == \"id\" || F[1] == \"\") next
+  action = tolower(F[5])
+  sev = (action == \"accept\") ? \"info\" : \"medium\"
+  reason = F[4]; if (reason == \"\") reason = \"(no reason given)\"
+  detail = reason \" (source: \" F[2] \", expires \" F[9] \")\"
+  printf \"%s{\\\"fingerprint\\\":\\\"cs-%s\\\",\\\"check\\\":\\\"plugin.crowdsec\\\",\\\"rule\\\":\\\"crowdsec.decision.%s\\\",\\\"category\\\":\\\"security\\\",\\\"severity\\\":\\\"%s\\\",\\\"title\\\":\\\"CrowdSec %s: %s\\\",\\\"detail\\\":\\\"%s\\\",\\\"location\\\":\\\"%s\\\",\\\"ids\\\":[],\\\"remediation\\\":\\\"Expires automatically with the decision; if it is a false positive remove it with: cscli decisions delete -i <value>\\\"}\", sep, jesc(F[1]), jesc(action), sev, jesc(action), jesc(F[3]), jesc(detail), jesc(F[3])
+  sep = \",\"
+}
+END { printf \"]\\n\" }
+AVEOF
+if ! timeout 240 cscli -c /tmp/cs/config.yaml decisions list -o raw > /tmp/cs/decisions.csv 2>/tmp/cs/err.log; then
+  echo 'crowdsec: cscli decisions list failed' >&2
+  tail -n 5 /tmp/cs/err.log >&2 || true
+  printf '[]' > \"$OUT\"
+  exit 1
+fi
+awk -f /tmp/cs/conv.awk /tmp/cs/decisions.csv > \"$OUT\""""]
+output = "/out/crowdsec.json"
+format = "readyhai-json"
