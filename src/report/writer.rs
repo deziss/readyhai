@@ -6,6 +6,7 @@ use anyhow::Result;
 
 use crate::model::Run;
 
+use super::cards::cards;
 use super::html::html;
 use super::junit::junit;
 use super::pr::pr_comment;
@@ -24,6 +25,7 @@ pub fn write(run: &Run, dir: &Path, formats: &[String]) -> Result<Vec<PathBuf>> 
             ),
             "junit" => ("readyhai-report.junit.xml", junit(run)),
             "pr" => ("readyhai-pr-comment.md", pr_comment(run)),
+            "cards" => ("readyhai-triage-cards.md", cards(run)),
             _ => continue,
         };
         let p = dir.join(name);

@@ -2,17 +2,56 @@
 
 use serde_json::{Value, json};
 
+use crate::attack;
 use crate::model::*;
 
 use super::common::{is_component, status_str, uri_escape};
 
+/// Techniques to show for a finding: its own if it has any (harvested from a
+/// third-party tool), else the lazy, conservative readyhai mapping. Findings
+/// are never mutated by reporting.
+fn effective_attack(f: &Finding) -> Vec<String> {
+    if !f.attack.is_empty() {
+        return f.attack.clone();
+    }
+    attack::attack_for(&f.check, &f.rule, f.category)
+        .iter()
+        .map(|t| (*t).to_string())
+        .collect()
+}
+
 pub fn sarif(run: &Run) -> Value {
     let mut rule_ids: Vec<&str> = vec![];
-    let mut rules = vec![];
+    let mut rules: Vec<Value> = vec![];
+    let mut rule_attack: Vec<Vec<String>> = vec![];
     for f in &run.findings {
-        if !rule_ids.contains(&f.rule.as_str()) {
-            rule_ids.push(&f.rule);
-            rules.push(json!({"id": f.rule, "shortDescription": {"text": f.title}}));
+        let attack_ids = effective_attack(f);
+        match rule_ids.iter().position(|r| *r == f.rule.as_str()) {
+            // Same rule from several findings: union their techniques; the
+            // first finding's title stays the rule's short description.
+            Some(pos) => {
+                for id in attack_ids {
+                    let list = &mut rule_attack[pos];
+                    if !list.contains(&id) {
+                        list.push(id);
+                    }
+                }
+            }
+            None => {
+                rule_ids.push(&f.rule);
+                rule_attack.push(attack_ids);
+                rules.push(json!({"id": f.rule, "shortDescription": {"text": f.title}}));
+            }
+        }
+    }
+    for (rule, tags) in rules.iter_mut().zip(rule_attack.iter()) {
+        if !tags.is_empty() {
+            // SARIF convention (Trivy/Checkov/CodeQL): lowercase `attack.tNNNN` tags.
+            let lower: Vec<String> = tags
+                .iter()
+                .map(|t| format!("attack.{}", t.to_lowercase()))
+                .collect();
+            rule["properties"] = json!({"tags": lower});
         }
     }
     let results: Vec<Value> = run
@@ -54,7 +93,8 @@ pub fn sarif(run: &Run) -> Value {
                 "locations": [location],
                 "partialFingerprints": {"readyhai/v1": f.fingerprint},
                 "properties": {"severity": f.severity.as_str(), "category": f.category.as_str(),
-                    "status": status_str(f.status), "kev": f.kev, "epss": f.epss},
+                    "status": status_str(f.status), "kev": f.kev, "epss": f.epss,
+                    "attack": effective_attack(f)},
             });
             if f.status == FindingStatus::Suppressed {
                 r["suppressions"] = json!([{"kind": "external",

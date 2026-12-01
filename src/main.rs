@@ -14,6 +14,7 @@
 mod regex_cache;
 mod agent;
 mod android;
+mod attack;
 mod baseline;
 mod bundle;
 mod checks;
@@ -87,6 +88,8 @@ enum Cmd {
         /// Baseline JSON (default: per-target file in the data dir)
         #[arg(long)]
         baseline: Option<PathBuf>,
+        /// Report formats, comma separated: `html`, `json`, `sarif`, `junit`, `pr`, `cards`;
+        /// unknown names are ignored
         #[arg(long, value_delimiter = ',', default_value = "html,json")]
         format: Vec<String>,
         #[arg(long, default_value = "readyhai-report")]
@@ -137,6 +140,8 @@ enum Cmd {
         config: Option<PathBuf>,
         #[arg(long)]
         baseline: Option<PathBuf>,
+        /// Report formats, comma separated: `html`, `json`, `sarif`, `junit`, `pr`, `cards`;
+        /// unknown names are ignored
         #[arg(long, value_delimiter = ',', default_value = "html,json")]
         format: Vec<String>,
         #[arg(long, default_value = "readyhai-report")]

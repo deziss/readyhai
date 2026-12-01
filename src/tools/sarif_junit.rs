@@ -121,6 +121,59 @@ fn run_incompleteness(run: &Value, i: usize) -> Vec<String> {
     notes
 }
 
+/// ATT&CK technique ids a SARIF tool declares per rule, keyed by rule id.
+///
+/// Tools such as Trivy, Checkov and CodeQL tag rules with `attack.tNNNN`
+/// strings in `rules[].properties.tags`. We accept only the `attack.t` prefix
+/// (case-insensitive), normalize to `TNNNN[.DD]` and drop anything that is not
+/// a well-formed technique id - a stray tag must never become a finding field.
+fn attack_tags_by_rule(run: &Value) -> std::collections::BTreeMap<String, Vec<String>> {
+    let mut map: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    let rules = run
+        .get("tool")
+        .and_then(|t| t.get("driver"))
+        .and_then(|d| d.get("rules"))
+        .and_then(|x| x.as_array())
+        .cloned()
+        .unwrap_or_default();
+    for rule in rules {
+        let Some(id) = rule.get("id").and_then(|x| x.as_str()) else {
+            continue;
+        };
+        let Some(tags) = rule
+            .get("properties")
+            .and_then(|p| p.get("tags"))
+            .and_then(|x| x.as_array())
+        else {
+            continue;
+        };
+        for tag in tags.iter().filter_map(|t| t.as_str()) {
+            // Accept `attack.t1190` and `attack.T1190.004`; anything else is not ours.
+            let Some(after_prefix) = tag.get(7..).filter(|_| {
+                tag.get(..7)
+                    .is_some_and(|p| p.eq_ignore_ascii_case("attack."))
+            }) else {
+                continue;
+            };
+            let Some(after_t) = after_prefix
+                .strip_prefix('t')
+                .or_else(|| after_prefix.strip_prefix('T'))
+            else {
+                continue;
+            };
+            let id_norm = format!("T{after_t}");
+            if !crate::model::is_attack_technique(&id_norm) {
+                continue;
+            }
+            let entry = map.entry(id.to_string()).or_default();
+            if !entry.iter().any(|e| e == &id_norm) {
+                entry.push(id_norm);
+            }
+        }
+    }
+    map
+}
+
 /// Findings plus **incomplete-run notes** from one SARIF document.
 ///
 /// A note means coverage is unknown, so the caller must report `CheckStatus::Partial`: a scan
@@ -139,6 +192,7 @@ pub fn parse_sarif_report(json: &str, check: &str) -> Result<(Vec<Finding>, Vec<
     }
     for (i, run) in runs.iter().enumerate() {
         notes.extend(run_incompleteness(run, i));
+        let attack_tags = attack_tags_by_rule(run);
         for r in run
             .get("results")
             .and_then(|x| x.as_array())
@@ -190,7 +244,8 @@ pub fn parse_sarif_report(json: &str, check: &str) -> Result<(Vec<Finding>, Vec<
                     super::parsers::first_line(msg, 200),
                     location,
                 )
-                .fp_key(format!("{uri}|{rule}|{}", &sha256_hex(msg.as_bytes())[..8])),
+                .fp_key(format!("{uri}|{rule}|{}", &sha256_hex(msg.as_bytes())[..8]))
+                .attack(attack_tags.get(rule).map(Vec::as_slice).unwrap_or(&[])),
             );
         }
     }

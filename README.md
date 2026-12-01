@@ -9,7 +9,7 @@
 [![License](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
 [![Version](https://img.shields.io/badge/version-3.9.0-brightgreen.svg)](VERSION)
 [![Rust](https://img.shields.io/badge/rust-2024%20edition-orange.svg)](Cargo.toml)
-[![Tests](https://img.shields.io/badge/tests-1064%20Rust%20%7C%20217%20Vitest-informational.svg)](#testing)
+[![Tests](https://img.shields.io/badge/tests-1085%20Rust%20%7C%20217%20Vitest-informational.svg)](#testing)
 [![Author](https://img.shields.io/badge/maintainer-Anshu%20Kushawaha-blueviolet.svg)](mailto:kushwahaanshu8858@gmail.com)
 
 Point ReadyHai at a codebase, a container image, an API/web app, an SSH host, or an Android APK.  
@@ -565,7 +565,7 @@ jobs:
 
 ## Testing
 
-ReadyHai has a large automated test suite: 1064 passing Rust `#[test]` functions in `src/` (3 more are `#[ignore]`d; the ignored ones need python3 end-to-end fixtures or the Playwright Docker image), 217 frontend vitest tests across 21 test files (incl. the Vulns view, the dashboard derivation layer, the fleet-trends readers and the localStorage cache contract), and 18 Python tests for the context retriever (`1` skipped if `numpy` is absent). On top of unit tests, `readyhai eval` scores detection against seeded defects across 10 suites (`agent-*`, `qa-*`, `security-deep`, `whitebox-exploit`) — measured results in [docs/eval.md](docs/eval.md#measured-results-2026-12-01). They cover golden fixtures, snapshotting, AST taint/auth auditing, OAST & browser security, policy evaluation, redaction, the scope guard, the oracle, verifier, lead and memory, contract testing, and tool parsers.
+ReadyHai has a large automated test suite: 1085 passing Rust `#[test]` functions in `src/` (3 more are `#[ignore]`d; the ignored ones need python3 end-to-end fixtures or the Playwright Docker image), 217 frontend vitest tests across 21 test files (incl. the Vulns view, the dashboard derivation layer, the fleet-trends readers and the localStorage cache contract), and 18 Python tests for the context retriever (`1` skipped if `numpy` is absent). On top of unit tests, `readyhai eval` scores detection against seeded defects across 10 suites (`agent-*`, `qa-*`, `security-deep`, `whitebox-exploit`) — measured results in [docs/eval.md](docs/eval.md#measured-results-2026-12-01). They cover golden fixtures, snapshotting, AST taint/auth auditing, OAST & browser security, policy evaluation, redaction, the scope guard, the oracle, verifier, lead and memory, contract testing, and tool parsers.
 
 ```bash
 export PATH=$PATH:$HOME/.cargo/bin

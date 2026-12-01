@@ -17,6 +17,7 @@ These docs describe what the code in `src/`, `frontend/`, `tests/eval/` and `.gi
 | [qa.md](qa.md) | Senior-QA guide: `readyhai qa`, API/UI/perf/resilience/suite checks, roles.toml, safety model, recommendation logic, reports |
 | [eval.md](eval.md) | `readyhai eval`: scores the QA engine and agent against seeded-defect fixtures (recall, false positives, pass^k), suite file format, how to add a suite, CI job |
 | [checks.md](checks.md) | Full check catalog (46 built-in checks), every rule id, severities, hard-fail rules, status semantics |
+| [attack-mapping.md](attack-mapping.md) | MITRE ATT&CK technique ids: conservative rule→technique mapping, `attack.tNNNN` SARIF tag ingestion, how to extend |
 | [offline.md](offline.md) | Air-gapped bundle, `READYHAI_OFFLINE`, `doctor`, LAN-LLM mode |
 | [deployment.md](deployment.md) | Docker compose, networks, published images, offline operation, sizing |
 | [ci.md](ci.md) | ReadyHai's own workflows and the recipes for Jenkins, GitHub Actions, GitLab CI, ArgoCD PostSync, SARIF, baseline in CI |

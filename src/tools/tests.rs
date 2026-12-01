@@ -352,6 +352,41 @@ fn sarif_error_notification_is_incomplete_but_note_is_not() {
     assert!(clean.is_empty(), "honest SARIF must stay clean: {clean:?}");
 }
 
+/// `attack.tNNNN` tags in `rules[].properties.tags` (Trivy/Checkov/CodeQL
+/// convention) become validated technique ids on the matching findings. Tags we
+/// cannot validate, findings whose rule has no tags and malformed tags are all
+/// ignored rather than passed through.
+#[test]
+fn sarif_attack_tags_are_harvested_per_rule() {
+    let doc = r#"{
+      "version": "2.1.0",
+      "runs": [{
+        "tool": {"driver": {"name": "third-party", "rules": [
+          {"id": "AVD-GO-0001", "properties": {"tags": ["attack.t1552.001", "attack.T1190", "mcp-mitigations", "attack.t99", "attack.not-a-tag", "attack.t1552.001"]}},
+          {"id": "AVD-GO-0002", "properties": {"tags": ["high", "attack.t"]}}
+        ]}},
+        "results": [
+          {"ruleId": "AVD-GO-0001", "level": "error", "message": {"text": "hardcoded secret"}},
+          {"ruleId": "AVD-GO-0002", "level": "warning", "message": {"text": "weak crypto"}},
+          {"ruleId": "AVD-UNKNOWN", "level": "note", "message": {"text": "no rule entry"}}
+        ]
+      }]
+    }"#;
+    let (f, notes) = parse_sarif_report(doc, "plugin.x").unwrap();
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(f.len(), 3);
+    assert_eq!(
+        f[0].attack,
+        vec!["T1552.001".to_string(), "T1190".to_string()]
+    );
+    assert!(
+        f[1].attack.is_empty(),
+        "malformed tags must be dropped: {:?}",
+        f[1].attack
+    );
+    assert!(f[2].attack.is_empty(), "untagged rule must stay unmapped");
+}
+
 /// Every exit code decides it; only the exempt `lines` format stays silent on a non-zero exit.
 #[test]
 fn nonzero_exit_with_parseable_output_is_partial() {

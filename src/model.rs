@@ -107,6 +107,10 @@ pub struct Finding {
     pub epss: Option<f64>,
     #[serde(default)]
     pub kev: bool,
+    /// MITRE ATT&CK technique ids (e.g. "T1190", "T1078.004"), best-effort.
+    /// Empty means "not mapped", never "not attacked": absence carries no verdict.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attack: Vec<String>,
     #[serde(default)]
     pub remediation: String,
     #[serde(default)]
@@ -117,6 +121,19 @@ pub struct Finding {
     /// that survives unrelated edits: no line numbers for SAST, no version for vulns.
     #[serde(skip)]
     pub fp_key: Option<String>,
+}
+
+/// Shape check for a MITRE ATT&CK technique id: `T` + 4 digits, optionally
+/// `.2`–3 digit sub-technique. Deliberately strict so garbage never enters reports.
+pub fn is_attack_technique(t: &str) -> bool {
+    let Some((main, sub)) = t.split_once('.') else {
+        return t.len() == 5 && t.starts_with('T') && t[1..].bytes().all(|b| b.is_ascii_digit());
+    };
+    main.len() == 5
+        && main.starts_with('T')
+        && main[1..].bytes().all(|b| b.is_ascii_digit())
+        && (2..=3).contains(&sub.len())
+        && sub.bytes().all(|b| b.is_ascii_digit())
 }
 
 impl Finding {
@@ -143,6 +160,7 @@ impl Finding {
             fix_version: None,
             epss: None,
             kev: false,
+            attack: vec![],
             remediation: String::new(),
             status: FindingStatus::New,
             suppressed_reason: None,
@@ -163,6 +181,16 @@ impl Finding {
     }
     pub fn ids(mut self, ids: Vec<String>) -> Self {
         self.ids = ids;
+        self
+    }
+    /// Attach MITRE ATT&CK technique ids. Ids are validated loosely (shape
+    /// `T` + digits, optional `.digits` sub-technique); anything else is dropped.
+    pub fn attack(mut self, ids: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.attack = ids
+            .into_iter()
+            .map(Into::into)
+            .filter(|t| is_attack_technique(t))
+            .collect();
         self
     }
     pub fn package(mut self, name: impl Into<String>, version: impl Into<String>) -> Self {

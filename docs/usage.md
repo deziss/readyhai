@@ -39,7 +39,7 @@ Binary: `readyhai` (dev build: `target/debug/readyhai`; `cargo` lives in `~/.car
 | `--scope FILE` (env `READYHAI_SCOPE`) | none | `scope.toml` rules of engagement for web targets (template: `scope.example.toml`). With no file, public hosts get full testing and internal hosts are refused. A file that is given but missing, a directory or invalid is an error (exit 3), never "no scope" |
 | `--config FILE` | `<repo>/readyhai.toml` | If given, the target's own `readyhai.toml` is ignored |
 | `--baseline FILE` | `<data>/baselines/<hash>.json` | Baseline to diff against |
-| `--format a,b` | `html,json` | Any of `html`, `json`, `sarif`, `junit`; unknown names are ignored |
+| `--format a,b` | `html,json` | Any of `html`, `json`, `sarif`, `junit`, `pr`, `cards`; unknown names are ignored |
 | `--out DIR` | `readyhai-report` | Report directory |
 | `--no-tools` | off | Skip every check that needs a container (`.tool` set) |
 | `--os linux\|macos\|windows` | `linux` | Host OS for `ssh://` targets |
@@ -150,8 +150,26 @@ Written to `--out`:
 | json | `readyhai-report.json` | The full `Run` |
 | sarif | `readyhai-report.sarif` | SARIF 2.1.0; `partialFingerprints["readyhai/v1"]`; suppressed findings carry `suppressions` |
 | junit | `readyhai-report.junit.xml` | One `testsuite` per check; `failure` per new finding at or above medium; `error` for errored checks; `skipped` for skipped/n-a |
+| pr | `readyhai-pr-comment.md` | PR/MR comment Markdown; see [ci.md](ci.md#pull-request-bot) |
+| cards | `readyhai-triage-cards.md` | Triage board, one verdict card per rule; see below |
 
 SARIF levels: critical/high -> `error`, medium -> `warning`, low/info -> `note`.
+
+### Triage cards (`--format cards`)
+
+`readyhai-triage-cards.md` is a scannable verdict board rather than a findings dump: **one card per
+rule** (instances counted, first 3 locations listed, the rest counted as `+N more`), four lines each —
+severity + title + `×N`, then `rule · check · package · location(s)`, then `Risk:` (KEV, EPSS, ATT&CK
+technique ids; otherwise the finding detail's first sentence) and `Do:` (the remediation truncated to
+120 characters, else a per-category fallback line).
+
+Above the cards, a **`P0 — act now`** band lists every rule where any instance is KEV-listed, has
+`EPSS >= 0.5`, or is `critical` **and** `new` — i.e. evidence of real-world exploitation or a hot
+score, not severity alone. Cards are ordered by severity, then by that exploit signal, then by rule
+name; the board is capped at 50 cards and ends with `_+N more rules in the JSON/SARIF report_`.
+Suppressed findings never get a card: they are grouped by rule at the bottom with their count and the
+recorded reason. Text is collapsed to one line and never escaped (same convention as `--format pr`),
+so paste it into a wiki, an issue or a chat message as-is.
 
 ## Exit codes
 

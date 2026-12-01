@@ -142,6 +142,62 @@ fn sarif_counts() {
     assert_eq!(r[1]["suppressions"][0]["kind"], "external");
 }
 
+/// Result properties carry the finding's own techniques when it has them and
+/// the conservative readyhai mapping otherwise; rules get lowercase
+/// `attack.tNNNN` tags only when mapped. Findings must not be mutated.
+#[test]
+fn sarif_attack_techniques_are_mapped_lazily() {
+    let mk = |check: &str, rule: &str| {
+        let mut f = Finding::new(
+            check,
+            rule,
+            Category::Security,
+            Severity::High,
+            "t",
+            "src/a.rs:1",
+        );
+        f.finalize();
+        f
+    };
+    let mut harvest = mk("tool.trivy", "AVD-GO-0001");
+    harvest.attack = vec!["T1078.004".into()];
+    let mut run = sample();
+    run.findings = vec![
+        harvest,
+        mk("tool.gitleaks", "secrets.hardcoded"),
+        mk("readiness.k8s", "readiness.k8s.no_probes"),
+    ];
+    let harvested_before = run.findings[0].attack.clone();
+    let s = sarif(&run);
+
+    let r = s["runs"][0]["results"].as_array().unwrap();
+    assert_eq!(r[0]["properties"]["attack"][0], "T1078.004");
+    assert_eq!(r[1]["properties"]["attack"][0], "T1552.001");
+    assert_eq!(r[2]["properties"]["attack"].as_array().unwrap().len(), 0);
+    // Lazy mapping must not leak back into the finding.
+    assert_eq!(run.findings[0].attack, harvested_before);
+    assert!(run.findings[1].attack.is_empty());
+
+    let rules = s["runs"][0]["tool"]["driver"]["rules"].as_array().unwrap();
+    let tags = |wanted: &str| {
+        rules
+            .iter()
+            .find(|x| x["id"] == wanted)
+            .and_then(|x| x["properties"]["tags"].get(0).and_then(|v| v.as_str()))
+            .map(str::to_string)
+    };
+    assert_eq!(tags("AVD-GO-0001").as_deref(), Some("attack.t1078.004"));
+    assert_eq!(
+        tags("secrets.hardcoded").as_deref(),
+        Some("attack.t1552.001")
+    );
+    assert!(
+        rules
+            .iter()
+            .any(|x| x["id"] == "readiness.k8s.no_probes" && x.get("properties").is_none())
+    );
+}
+
 #[test]
 fn junit_includes_qa_defects_by_check_and_orphans() {
     let mk = |check: &str, rule: &str, sev: Severity, status: FindingStatus| {
