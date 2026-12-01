@@ -76,6 +76,7 @@ Read files only through `rules::read(snap, rel)`, which refuses denied placehold
 ## Adding a container tool (data-like)
 
 1. Add `[tools.<name>]` to `tools.lock.toml`.
+   Resolve the digest from the registry (the multi-arch index digest, as `docker buildx imagetools inspect` reports it) and record image tag, digest and version together. `scripts/update_tool_pins.sh` re-resolves every pinned digest against the live registry and reports `OK` / `STALE` (newer version tag exists) / `DRIFT` (the pinned tag now serves a different digest) / `GONE` / `ERR` / `SKIP`; CI runs it weekly. `--offline` only shape-checks the digests.
 2. In `tools.rs::checks()` build a `ToolSpec::new("<name>", &[args...])`; set `entrypoint`, `network`, `memory`, `timeout_secs`, `tmpfs` as needed; args must write results under `/out`. Call `ctx.docker.run(ctx, &spec)`.
 3. Write `parse_<tool>(json) -> Result<Vec<Finding>>`, keeping only rule and location (no matched text), and a `scrub_<tool>` if the raw file can contain matched text; call `rewrite_scrubbed` after parsing.
 4. Record a real output as `tests/fixtures/tool-outputs/<tool>.json` and add a golden test.

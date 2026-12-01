@@ -1,4 +1,4 @@
-# Pinned tool images (resolved 2026-11-17 from the registries; digests are the multi-arch index digests).
+# Pinned tool images (resolved 2026-12-01; drift-checked 2026-12-03 via scripts/update_tool_pins.sh; digests are the multi-arch index digests).
 # `readyhai tools pull --lock` re-resolves them. Review the diff: pinning is trust-on-first-use.
 # Where the registry exposes no concrete version tag for the digest, the tag stays latest/stable.
 [tools.syft]
@@ -22,9 +22,9 @@ digest = "sha256:2e45517a85e13a9cca14a2a00df6bb48affd66b8ebfae1b0991cd57578362fb
 version = "1.183.0"
 
 [tools.opengrep]
-image = "wollomatic/opengrep:latest"
+image = "wollomatic/opengrep:1.10.0"
 digest = "sha256:88d4c0ab4128dc8feb65a3a9331851473002e46a4460d504837b11fe6c1642e2"
-version = "latest"
+version = "1.10.0"
 
 [tools.hadolint]
 image = "hadolint/hadolint:v2.15.1"
@@ -42,29 +42,32 @@ digest = "sha256:eade932f793742de0aa8755406c7677cd7696f8675b6180926f7eeffa7abe6b
 version = "v0.4.15"
 
 [tools.zap]
-image = "ghcr.io/zaproxy/zaproxy:stable"
-digest = "sha256:030d3df57735dacbb83464854758e674dd9ad01d79d12a129a8e58b1fd384238"
-version = "stable"
+image = "ghcr.io/zaproxy/zaproxy:2.17.1"
+digest = "sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c"
+version = "2.17.1"
 
 [tools.schemathesis]
-image = "schemathesis/schemathesis:latest"
-digest = "sha256:d4602c71e1bdbba2d45edacd8ad550b56af20399dacae3bc26852ed31cbf3057"
-version = "latest"
+image = "schemathesis/schemathesis:4.34.4"
+digest = "sha256:1d25affc81d9ba08d6a6720ec645d6b95722b510d6ca69ff4395ef146d3270fe"
+version = "4.34.4"
 
 [tools.git]
 image = "alpine/git:v2.54.0"
-digest = "sha256:e8ceedc73bd80992ae8d58a7d24c58b8322146c354f1d2e81a97db4452068ec0"
+# 2026-12-03: upstream retagged v2.54.0 (old digest e8ceedc73bd8...). scripts/update_tool_pins.sh
+# detected the drift; the tag now serves the digest below (confirmed 3x). Pinning is TOFU: review
+# before trusting.
+digest = "sha256:6a1fdb962814ca11508ca8d1bab94375b5b7ac4e4a9a40981c29fc32c02f095d"
 version = "v2.54.0"
 
 [tools.mobsf]
-image = "opensecurity/mobile-security-framework-mobsf:latest"
-digest = "sha256:4e895e4e20223de61e07dd52abcf728cbee932470c64bc5aea4c701ed9ed825b"
-version = "latest"
+image = "opensecurity/mobile-security-framework-mobsf:v4.6.9"
+digest = "sha256:14646df326970ba21558c3c67e0a4ab9e9d92f7938ecb7b1a780c8cc536e16b0"
+version = "v4.6.9"
 
 [tools.k6]
-image = "grafana/k6:latest"
-digest = "sha256:3e4186aea62e11a45560bfc51e19eeafe82fc07ce069c78aff44b7ff893d9a5e"
-version = "v2.3.0"
+image = "grafana/k6:2.4.0"
+digest = "sha256:d41bb79cd8de5a7ad619b53570e3712633e8bff0937010a5c6c57a4747e7a276"
+version = "v2.4.0"
 
 [tools.osv-scanner]
 image = "ghcr.io/google/osv-scanner:v2.7.0"
@@ -82,9 +85,9 @@ digest = "sha256:c8ffae6ee561b70e80402f1ea669e8b37c74fee48a3dbe2147b71359ed98723
 version = "6.17.0"
 
 [tools.oasdiff]
-image = "tufin/oasdiff:latest"
-digest = "sha256:75a513546b09466bfcbb192bd1ed117e5a22945306602ba2a7bbebf2665d1076"
-version = "latest"
+image = "tufin/oasdiff:v1.9.8"
+digest = "sha256:c6a4b8b98a61e8ad14a1fdbef1993bf725eb512cc3fe72fe31c8b240f3a59168"
+version = "v1.9.8"
 
 [tools.nuclei]
 image = "projectdiscovery/nuclei:v3.11.1"
