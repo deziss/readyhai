@@ -1,7 +1,7 @@
 "use client";
 
 import { LayoutDashboard } from "lucide-react";
-import { Activity, BookOpen, Bug, Cpu, Globe, Settings, ShieldCheck } from "lucide-react";
+import { Activity, BookOpen, Bug, Cpu, Globe, Settings, ShieldCheck, TrendingUp } from "lucide-react";
 import { useCachedApi } from "@/lib/cache";
 import { pollIntervalMs, usePrefs } from "@/lib/prefs";
 import { ApiTokenSettings } from "./ApiTokenSettings";
@@ -14,6 +14,7 @@ export type SaaSViewMode =
   | "scans_history"
   | "network_lab"
   | "vulns"
+  | "trends"
   | "settings";
 
 interface HeaderProps {
@@ -29,6 +30,7 @@ const NAV_ITEMS: { id: string; view: SaaSViewMode; label: string; icon: typeof C
   { id: "nav-tab-scans-history", view: "scans_history", label: "Scans", icon: ShieldCheck },
   { id: "nav-tab-network-lab", view: "network_lab", label: "Network lab", icon: Activity },
   { id: "nav-tab-vulns", view: "vulns", label: "Vulns", icon: Bug },
+  { id: "nav-tab-trends", view: "trends", label: "Fleet", icon: TrendingUp },
   { id: "nav-tab-settings", view: "settings", label: "Settings", icon: Settings },
 ];
 

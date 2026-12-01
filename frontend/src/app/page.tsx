@@ -12,6 +12,7 @@ import { AgentHistoryView } from "@/components/AgentHistoryView";
 import { NetworkLabView } from "@/components/NetworkLabView";
 import { SettingsView } from "@/components/SettingsView";
 import { VulnsView } from "@/components/VulnsView";
+import { TrendsView } from "@/components/TrendsView";
 import { FloatingTaskWidget, ActiveTaskItem, newTaskInstanceId } from "@/components/FloatingTaskWidget";
 import DashboardView from "@/components/DashboardView";
 import { apiRequest, errorText, notify } from "@/lib/api";
@@ -655,12 +656,17 @@ export default function Home() {
         <VulnsView />
       </div>
 
-      {/* 6. Settings (persistent background mount) */}
+      {/* 6. Fleet trends (persistent background mount) */}
+      <div className={`flex-1 min-h-0 overflow-hidden ${activeView === "trends" ? "flex flex-col" : "hidden"}`}>
+        <TrendsView />
+      </div>
+
+      {/* 7. Settings (persistent background mount) */}
       <div className={`flex-1 min-h-0 overflow-hidden ${activeView === "settings" ? "flex flex-col" : "hidden"}`}>
         <SettingsView onBackToStudio={() => setActiveView("studio")} />
       </div>
 
-      {/* 7. Floating task status window */}
+      {/* 8. Floating task status window */}
       <FloatingTaskWidget
         tasks={activeTasks}
         currentView={activeView}
