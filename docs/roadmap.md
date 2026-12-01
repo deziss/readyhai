@@ -84,11 +84,38 @@ The full architectural specifications for this master plan are kept internally (
 
 Ordered by value, each one built on mechanisms already in place:
 
-1. **Multi-target dashboards.** Trends and comparisons across targets and services (for a fleet such as NuHire's 13 services): the static dashboard (`readyhai dashboard`, `<data>/index.jsonl`) and the agent memory aggregates feed a Studio view and a REST listing per target, showing verdict history, open and regressed defects, flaky case classes and coverage per operation. Exit criterion: one page that answers "which service got worse since last week".
+1. **Multi-target dashboards.** **Done (in development since 3.9.0).** `GET /api/targets` and `GET /api/targets/trends?target=&days=` (`src/serve/fleet/`) roll up the run index per target: latest verdict/score, verdict history as an honest series (absent days stay absent), and a `regressed` flag that is `null` with a stated reason when there is not enough comparable history to answer. The Studio Trends view renders it, answering "which service got worse since last week" on one page.
 2. **Verified PR patch synthesis (Fixer).** Validate proposed patches against the repo AST and unit tests before opening a fix PR or diff (today remediation is generic, labelled example guidance).
 3. **Full-stack multi-hop runtime/service correlation.** Extend AST taint/auth linking across microservice boundaries and live distributed traces.
 
 *(Completed from prior "Next": Playwright browser-UI security agent area (`BrowserSecurity` / `agent_browser.mjs`) and bounded adaptive ReAct follow-up exploration under the verifier (`react.rs`) landed in `0.7.0`.)*
+
+## Research note: signing the release attestation (2026-12-03)
+
+The release attestation (`src/agent/pipeline/gate.rs`) is stamped with an unkeyed SHA-256 digest:
+it proves the artifact has not changed, not who produced it. Key-based signing is the known gap.
+Crate facts checked on 2026-12-03 against crates.io:
+
+- **`sigstore` 0.15.1** (updated 2026-11-22, ~1.32 M total downloads): implements cosign
+  sign/verify, keyless signing via Fulcio/OIDC, and Rekor transparency-log verification. Its own
+  README states the crate *"will not be considered stable until the 1.0 release"*, and its API
+  surface is registry-centric (signing OCI artifacts) — signing a plain release tarball means
+  using the lower-level bundle/key APIs. It drags in an OpenAPI-generated client stack; our
+  supply-chain policy (`cargo deny`, slim default features) would need review of each addition.
+- **`minisign` 0.10.0** and **`minisign-verify` 0.3.0** (both updated 2026-09-25): small,
+  purpose-built for exactly "detach-sign one file, verify it later" (the OpenBSD release
+  workflow). `minisign-verify` is verification-only with a deliberately tiny dependency tree,
+  which is the right trust shape for a verifier binary: users verifying a ReadyHai release should
+  not have to trust (or rebuild) the sigstore PKI stack to check a signature.
+
+**Recommendation:** ship both roles separately rather than picking one. Release *signing* in CI can
+use cosign/sigstore (keyless, Fulcio + Rekor) because the signing side is already inside the
+trusted GitHub Actions environment and its transitive weight never ships to users. Release
+*verification* — `readyhai verify` on a user's machine or in their CI — should use
+`minisign-verify` (a few small crates, deterministic, offline, air-gap friendly, publishing the
+public key in-repo and in the release body). cosign-verification of the same artifact can be an
+advisory second path via the `cosign` CLI in the container image, not a Rust dependency. Do not
+add `sigstore` as a default dependency of the main binary while it is pre-1.0.
 
 ## Later
 

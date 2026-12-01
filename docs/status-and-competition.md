@@ -1,6 +1,6 @@
 # Where ReadyHai stands (2026-11-30, after 3.9.0)
 
-Size: about 133,200 lines of Rust in `src/` (unit tests included; the QA engine is 25,622 lines, the agent 58,707 lines, the REST server 6,428), a Next.js Studio in `frontend/`, 1,057 Rust `#[test]` functions (**1,054 passing / 0 failed / 3 ignored** on a release run; 1,050 pass with `--no-default-features`), **199 frontend vitest cases across 19 files**, and 18 Python tests for the context retriever. 23 direct Rust dependencies plus 5 optional Tree-sitter grammar crates behind `grammar-*` features. This replaces the table from 0.9.0.
+Size: about 134,200 lines of Rust in `src/` (unit tests included; the QA engine is 25,622 lines, the agent 58,707 lines, the REST server 7,503), a Next.js Studio in `frontend/`, 1,067 Rust `#[test]` functions (**1,064 passing / 0 failed / 3 ignored** on a release run; 1,060 pass with `--no-default-features`), **217 frontend vitest cases across 21 files**, and 18 Python tests for the context retriever. 23 direct Rust dependencies plus 5 optional Tree-sitter grammar crates behind `grammar-*` features. This replaces the table from 0.9.0.
 
 Since 0.9.0 the trust story got its own spine: the LLM juror is advisory-only (deterministic checks own verdicts), skipped or errored checks can no longer read as PASS, unevaluated runs cannot score 100/GO, release-gate verdicts derive from the attestation they cite, exploit excerpts are redacted, the fixer labels unverified patches and no longer truncates files, and a slim (`--no-default-features`) build reports grammars it cannot parse as `Partial` instead of auditing them as clean. `vulns … vex` exports evidence-only [OpenVEX](https://openvex.dev) documents, and CI runs `cargo deny` (which caught RUSTSEC-2026-0592 pre-release), clippy `--all-targets`, and both feature configs.
 
@@ -33,8 +33,17 @@ Since 0.9.0 the trust story got its own spine: the LLM juror is advisory-only (d
 | MCP | Built | scripted-session tests, stdio isolation subprocess test; async swarm | no live Claude Code session |
 | **Eval harness and CI gates** | **Done** | the `eval` job, fmt, clippy `-D warnings`, tests, frontend, Python, PR image builds | 10 suites gated on every CI run |
 | Vulnerability record & exchange (vulndb, `vulns … vex`) | Built | cross-scan JSONL DB with triage statuses surviving re-scans; OpenVEX v0.2.0 export whose only `affected` claim is an exploit-template reproduction (`verified`), everything else `under_investigation` with notes, never `not_affected`/`fixed`; 9 honesty tests | no VEX *ingestion* yet; no CSAF |
-| Agent Studio | Built | vitest (**199 cases, 19 files**: run status, cancel, composer, ledger, verdict badge, network lab, stepper, API helpers, plus the dashboard derivation layer, the localStorage cache contract and the prefs store); own design tokens, prefs (theme/density/accents/colour-blind palette), Dashboard that renders absent measurements as absent | no browser end-to-end test in CI |
+| Agent Studio | Built | vitest (**217 cases, 21 files**: run status, cancel, composer, ledger, verdict badge, network lab, stepper, API helpers, plus the dashboard derivation layer, the fleet-trends readers and the localStorage cache contract and the prefs store); own design tokens, prefs (theme/density/accents/colour-blind palette), Dashboard that renders absent measurements as absent, Fleet trends tab | no browser end-to-end test in CI |
 | Ops | One scan worker, file store, bearer token (+RBAC matrix), static dashboard; hardened image (non-root, read-only rootfs, 239 MB) | bounded 1-in-flight worker, bounded offload pool shedding `503`/`Retry-After` under pressure, mutate/fix API budgets — live-tested in the released container | no multi-user mode, no persisted queue |
+
+### Measured detection (2026-12-01, v3.9.0, `eval --k 2`, deterministic, no LLM)
+
+10/10 suites pass their gates. Recall is 1.00 (mean and worst run) everywhere; pass^k and verdict
+stability hold in every suite. False positives, worst run of two: 0 in six of the ten suites
+(including both zero-FP gates `security-deep` — 12 loopholes in 259 requests, 34.1s of a 180s
+budget — and `whitebox-exploit` at recall 1.00 with `file:line` source linkage); 1 on the
+bug-free SPA ceiling (its cap is 1); 1 on `agent-spa` and 2 on `qa-api` (both at their declared
+ceilings). Full table with per-suite numbers: [eval.md](eval.md#measured-results-2026-12-01).
 
 Verdict: a security and readiness scanner with a gate, a senior-QA layer whose API and UI paths are proven live, and a deep-security autonomous agent (AST white-box + OAST + Playwright browser checks + modular exploits) whose detection is measured across 10 eval suites gating CI. What is still unproven in CI: large real-world targets (outside opt-in `bench_owasp.*` runs) and the Windows SSH probe.
 

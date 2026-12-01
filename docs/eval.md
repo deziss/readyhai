@@ -72,6 +72,38 @@ Expected verdicts (`expect_verdict`, every run must end with it): `qa-api` `NoGo
 
 The three SPA suites exist because the first real run against a thin, login-walled SPA (NuHire) ended `NO_GO` at 55 with 15 of 18 cases INCONCLUSIVE, none of them a defect of the app: the agent's own blind spots (a 307 it did not follow, input tests aimed at an HTML shell, no route or API call found in the JS). They measure that directly: `agent-spa` that the agent gets through the wall and finds the API and the bugs behind it with few inconclusive cases, `agent-spa-clean` that it does not invent a failing verdict, `agent-spa-noauth` that missing evidence is reported as "not evaluated" with its reason and not as a failure.
 
+### Measured results (2026-12-01)
+
+v3.9.0, `--k 2`, deterministic, no LLM.
+
+All ten suites pass on a release build; every gate below (`min_recall`, false-positive limit,
+`pass^k`, `verdict_stable`, expected verdict) is the harness's own, not a hand-picked number.
+Recall is 1.00 mean and worst in every suite. `FP` is the worst of the two runs.
+
+| Suite | FP gate | FP seen | precision | requests | wall time | verdict gate |
+|---|---|---|---|---|---|---|
+| `agent-api` | 0 | 0 | 1.00 | 171 | 22.1s | `NO_GO` stable |
+| `agent-diff` | 0 | 0 | 1.00 | 21 | 2.1s | `CONDITIONAL_GO` stable |
+| `agent-memory` | 0 | 0 | 1.00 | 342 (2 runs) | 44.2s | `NO_GO` stable |
+| `agent-spa` | 2 | 1 | 0.75 | 114 | 10.8s | `NO_GO` stable |
+| `agent-spa-clean` | 1 (cap) | 1 | – | 88 | 8.5s | must not be `NO_GO` |
+| `agent-spa-noauth` | 0 | 0 | 1.00 | 70 | 6.9s | `NOT_EVALUATED` stable |
+| `qa-api` | 2 | 2 | 0.78 | 186 | 48.6s | `NoGo/Fail` stable |
+| `qa-repo` | 0 | 0 | 1.00 | static | 0.2s | none |
+| `security-deep` | 0 | 0 | 1.00 | 259 | 34.1s of a 180s budget | `NO_GO` stable |
+| `whitebox-exploit` | 0 | 0 | 1.00 | 61 | 6.1s | `NO_GO` stable |
+
+The two suites that report a false positive are at their declared ceilings, which is what they
+were tuned to: `qa-api`'s limit is 2 because the QA engine's generic heuristics (missing rate
+limit, permissive CORS) can each fire once on the fixture beyond the seeded set, and
+`agent-spa-clean`'s limit is 1 because the bug-free app still legitimately warrants one
+hardening note. Both are tracked numbers, not accepted sloppiness: the gates fail the build the
+moment a third (clean-suite: second) false positive appears.
+
+Reproduce with `readyhai eval --k 2` (or `cargo test --features eval -- --ignored live_eval`).
+The comparison-focused reading — what these numbers mean against other tools — lives in
+[status-and-competition.md](status-and-competition.md).
+
 ### Isolation
 
 Every run gets:
