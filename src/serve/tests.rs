@@ -142,6 +142,8 @@ const ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/settings/checks"),
     ("GET", "/api/rbac"),
     ("GET", "/api/vulns"),
+    ("GET", "/api/targets"),
+    ("GET", "/api/targets/trends"),
     ("POST", "/api/vulns/{fp}"),
     ("GET", "/api/exploits/templates"),
     ("POST", "/api/exploits/run"),
@@ -2321,4 +2323,177 @@ fn a_full_offload_queue_is_shed_with_503_not_queued_forever() {
         .unwrap();
         assert_eq!(ok, "served");
     });
+}
+
+/// Stored agent run with an evidence ledger, shaped like `<data>/agent-runs/<id>/report.json`.
+fn write_ledgered_run(id: &str, target: &str, started: &str, gate: &str, score: u64) {
+    let dir = crate::agent::agent_runs_dir().join(id);
+    std::fs::create_dir_all(&dir).unwrap();
+    let rep = json!({
+        "id": id, "target": target, "profile": "standard", "model": "none",
+        "provider": "deterministic", "started_at": started, "finished_at": started,
+        "status": "completed", "steps": [], "planned_cases": [], "executed_results": [],
+        "triaged_defects": [],
+        "evidence_ledger": {
+            "overall_readiness": score, "gate_verdict": gate,
+            "executive_summary": "", "exit_criteria_checklist": [],
+            "verdict": gate, "evaluated": true
+        },
+        "approval_status": null, "approved_by": null, "approval_notes": null,
+        "approved_at": null, "error": null
+    });
+    std::fs::write(dir.join("report.json"), rep.to_string()).unwrap();
+}
+
+fn fleet_json(path_and_query: &str) -> (axum::http::StatusCode, serde_json::Value) {
+    let (path, qs) = match path_and_query.split_once('?') {
+        Some((p, q)) => (p, q),
+        None => (path_and_query, ""),
+    };
+    let pairs: Vec<(String, String)> = qs
+        .split('&')
+        .filter_map(|kv| kv.split_once('='))
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    let get = |k: &str| pairs.iter().find(|(pk, _)| pk == k).map(|(_, v)| v.clone());
+    let resp = if path == "/api/targets/trends" {
+        super::fleet::handlers::trends_blocking(super::fleet::handlers::TrendsQuery {
+            target: get("target"),
+            days: get("days").map(|d| d.parse::<i64>().unwrap_or(i64::MIN)),
+        })
+    } else {
+        super::fleet::handlers::targets_blocking()
+    };
+    let status = resp.status();
+    let text = body_text(resp);
+    (
+        status,
+        serde_json::from_str(&text).unwrap_or(serde_json::Value::String(text)),
+    )
+}
+
+#[test]
+fn fleet_targets_roll_up_agent_runs_and_trends_report_regression() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    data_dir("fleet-roll");
+    write_ledgered_run("r1", "https://a.example/", "2099-01-01T00:00:00Z", "GO", 82);
+    write_ledgered_run(
+        "r2",
+        "https://a.example",
+        "2099-01-02T00:00:00Z",
+        "NO_GO",
+        40,
+    );
+    // different target, normalisation folds the trailing slash + case
+    write_ledgered_run(
+        "r3",
+        "https://B.example/api/",
+        "2099-01-03T00:00:00Z",
+        "CONDITIONAL_GO",
+        71,
+    );
+
+    let (status, v) = fleet_json("/api/targets");
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(v["targets_n"], 2);
+    let rows = v["targets"].as_array().unwrap();
+    let a = rows
+        .iter()
+        .find(|r| r["key"] == "https://a.example")
+        .unwrap();
+    // newest finished run wins its gate; the score is that ledger's overall readiness
+    assert_eq!(a["verdict"], "NO_GO");
+    assert_eq!(a["verdict_basis"], "agent");
+    assert_eq!(a["readiness_score"], 40);
+    assert_eq!(a["last_seen"], "2099-01-02T00:00:00Z");
+    assert_eq!(a["label"], "a.example");
+    assert_eq!(a["active"], false);
+    let b = rows
+        .iter()
+        .find(|r| r["key"] == "https://b.example/api")
+        .unwrap();
+    assert_eq!(b["verdict"], "CONDITIONAL_GO");
+
+    // trailing slash and case in the query fold onto the same key
+    let (status, t) = fleet_json("/api/targets/trends?target=https://A.example/");
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(t["target_key"], "https://a.example");
+    assert_eq!(t["points_n"], 2);
+    assert_eq!(t["comparable_points_n"], 2);
+    // newest is NO_GO over a previous GO -> honest regression
+    assert_eq!(t["regressed"], json!(true));
+    let pts = t["points"].as_array().unwrap();
+    assert_eq!(pts[0]["ts"], "2099-01-01T00:00:00Z"); // oldest first
+    assert_eq!(pts[1]["verdict"], "NO_GO");
+    assert_eq!(t["window_days"], 14);
+}
+
+#[test]
+fn fleet_trends_stays_honest_on_thin_or_unknown_history() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    data_dir("fleet-thin");
+    // one comparable point: regressed must be null with a reason, never false
+    write_ledgered_run(
+        "solo",
+        "https://solo.example",
+        "2099-01-01T00:00:00Z",
+        "GO",
+        90,
+    );
+    let (_, t) = fleet_json("/api/targets/trends?target=https://solo.example");
+    assert_eq!(t["points_n"], 1);
+    assert_eq!(t["regressed"], serde_json::Value::Null);
+    assert!(t["regressed_reason"].as_str().unwrap().contains("only one"));
+
+    // unknown target still answers 200 with an empty window
+    let (status, t) = fleet_json("/api/targets/trends?target=https://nope.example");
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(t["points_n"], 0);
+    assert_eq!(t["regressed"], serde_json::Value::Null);
+
+    // missing target is a 400, and days clamps instead of erroring
+    let (status, _) = fleet_json("/api/targets/trends");
+    assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+    let (_, t) = fleet_json("/api/targets/trends?target=x&days=999");
+    assert_eq!(t["window_days"], 90);
+    let (_, t) = fleet_json("/api/targets/trends?target=x&days=0");
+    assert_eq!(t["window_days"], 14);
+}
+
+#[test]
+fn fleet_targets_include_index_only_history_with_engine_basis() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let d = data_dir("fleet-index");
+    let today = crate::engine::today();
+    // an index line survives even when the run directory is gone; the newest per target wins
+    let old = json!({
+        "id": "old-run-1", "target": "https://c.example", "target_key": "https://c.example",
+        "kind": "api", "date": "2020-01-05", "verdict": "FAIL", "recommendation": null,
+        "counts": {"critical": 9, "high": 9, "medium": 9, "low": 9, "info": 9}, "new": 0
+    });
+    let fresh = json!({
+        "id": "old-run-2", "target": "https://c.example", "target_key": "https://c.example",
+        "kind": "api", "date": today, "verdict": "WARN", "recommendation": null,
+        "counts": {"critical": 0, "high": 1, "medium": 2, "low": 0, "info": 0}, "new": 0
+    });
+    std::fs::write(d.join("index.jsonl"), format!("{old}\n{fresh}\n")).unwrap();
+
+    let (_, v) = fleet_json("/api/targets");
+    let rows = v["targets"].as_array().unwrap();
+    let c = rows
+        .iter()
+        .find(|r| r["key"] == "https://c.example")
+        .unwrap();
+    assert_eq!(c["verdict"], "WARN"); // newest line, not the 2020 FAIL
+    assert_eq!(c["verdict_basis"], "engine");
+    assert_eq!(c["engine_findings"], 3); // counts sum
+    assert_eq!(c["last_scan_id"], "old-run-2");
+    assert_eq!(c["last_seen"], today);
+    assert_eq!(c["readiness_score"], serde_json::Value::Null);
+
+    // trends over index rows uses day-resolution timestamps and one point => null regression
+    let (_, t) = fleet_json("/api/targets/trends?target=https://c.example&days=90");
+    assert_eq!(t["points_n"], 1);
+    assert_eq!(t["points"][0]["verdict"], "WARN");
+    assert_eq!(t["regressed"], serde_json::Value::Null);
 }

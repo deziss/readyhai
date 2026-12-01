@@ -145,7 +145,7 @@ fn append_to(p: &Path, l: &IndexLine) -> Result<()> {
     Ok(())
 }
 
-fn read_index(p: &Path) -> Vec<IndexLine> {
+pub(crate) fn read_index(p: &Path) -> Vec<IndexLine> {
     std::fs::read_to_string(p)
         .unwrap_or_default()
         .lines()

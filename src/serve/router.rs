@@ -190,6 +190,11 @@ pub fn build_router(app: Arc<App>) -> Router {
         )
         .route("/api/agent/memory/accept", post(agent_memory_accept))
         .route("/api/scans", get(api_scans_list).post(api_scans_create))
+        .route("/api/targets", get(crate::serve::fleet::api_targets))
+        .route(
+            "/api/targets/trends",
+            get(crate::serve::fleet::api_target_trends),
+        )
         .route("/api/scans/{id}", get(api_scan_get).delete(api_scan_delete))
         .route("/api/scans/{id}/report/{fmt}", get(api_scan_report))
         .route("/api/agent/requester-ip", get(get_requester_ip))
