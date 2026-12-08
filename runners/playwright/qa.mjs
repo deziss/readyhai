@@ -242,6 +242,10 @@ mkdirSync(`${OUT}/traces`, { recursive: true });
 const result = {
   base_url: input.base_url,
   modes: [...modes],
+  // Whether a page was ever driven in the operator's browser. Rust needs the runner's word for
+  // it: an endpoint can answer the host-side probe and still refuse the attach, and a report
+  // claiming "your own browser" then would be describing a browser that never ran.
+  attached: false,
   pages: [],
   forms: [],
   journeys: [],
@@ -305,6 +309,7 @@ async function startup() {
         map.set(name, await chromium.connectOverCDP(CDP, { timeout: 20000 }));
         TRACING = false;
         ATTACHED = true;
+        result.attached = true;
         // Named from /json/version in Rust (or from READYHAI_CDP_URL's host), because over CDP the
         // runner cannot see which product it is talking to.
         note(`chromium attached to your own browser (${CDP_BROWSER}) over CDP at ${CDP}: console output, page errors, blocked requests and the web-vitals numbers come from that warm, un-throttled browser, so they are not comparable with the Lighthouse lab audit. The target saw one browser, not three headless ones. Journey traces are unavailable over CDP.`);

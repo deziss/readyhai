@@ -193,7 +193,13 @@ pub fn run(ctx: &Ctx) -> Result<CheckOutput> {
     };
     let env_label = format!("{env}: {url}");
     let mut built = build(&rep, &env_label, &unmap);
-    built.notes.push(super::browsers::note(&sel, &reuse));
+    built.notes.push(super::browsers::note(
+        &sel,
+        &reuse,
+        // The runner says whether it really drove a page in that browser; the probe alone does not
+        // prove the attach happened.
+        rep.attached,
+    ));
     built.notes.extend(notes);
 
     // Lighthouse runs in its own container with a Chrome it launched itself: it needs to control

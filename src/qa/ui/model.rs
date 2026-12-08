@@ -13,6 +13,11 @@ pub struct UiReport {
     pub state_graph: Option<UiStateGraph>,
     #[serde(default)]
     pub notes: Vec<String>,
+    /// The runner's own word on whether Chromium really was the operator's browser attached over
+    /// CDP. Rust cannot know: a probe can answer on the host and the container's attach still fail,
+    /// and then nothing ran in that browser. Older reports omit it and read as "not attached".
+    #[serde(default)]
+    pub attached: bool,
     /// Advisory VL vision-model UI/UX rating; `None` when no VL endpoint was configured.
     #[serde(default)]
     pub vl_rating: Option<UiUxRatingReport>,

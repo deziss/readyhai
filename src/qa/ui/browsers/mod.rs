@@ -94,7 +94,11 @@ pub fn cdp_url_for_container(url: &str, host_gateway: bool) -> String {
 /// Honest disclosure of the engine matrix: what ran, what was refused, and — when attached —
 /// **which of the operator's own browsers** answered, so a lab number taken in a warm real browser
 /// is never read as a clean containerised (or Lighthouse-throttled) measurement.
-pub fn note(sel: &Selection, reuse: &Reuse) -> String {
+/// `runner_attached` is the runner's own report that it drove a page in that browser. An endpoint
+/// can answer ReadyHai's probe on the host and still refuse the container's attach (the usual shape
+/// on Linux Docker, where Chrome serves `127.0.0.1` only), and a run that never touched the
+/// browser must not claim it did.
+pub fn note(sel: &Selection, reuse: &Reuse, runner_attached: bool) -> String {
     let mut s = format!("UI browsers tested: {}.", sel.engines.join(", "));
     if !sel.rejected.is_empty() {
         s.push_str(&format!(
@@ -111,6 +115,19 @@ pub fn note(sel: &Selection, reuse: &Reuse) -> String {
                  from the runner image instead. Start one with `--remote-debugging-port=9222 \
                  --user-data-dir=<a dedicated profile>`, or unset those variables.",
             );
+            s
+        }
+        // The probe answered here but the runner never got a browser: say which of the two happened
+        // instead of describing an attach that did not take place.
+        Reuse::Attached(ep) if !runner_attached => {
+            s.push_str(&format!(
+                " An endpoint at {} answered the probe from this machine, but the runner could not \
+                 attach to it, so **nothing in this run was measured in your browser**. The UI \
+                 notes say why the engine did not start; on Linux the container reaches the host by \
+                 name and Chrome's DevTools endpoint only serves 127.0.0.1, so forward the port on \
+                 the docker bridge IP (docs/qa.md).",
+                ep.url
+            ));
             s
         }
         Reuse::Attached(ep) => {
