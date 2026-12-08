@@ -106,9 +106,27 @@ def previous_tag(version: str) -> str | None:
     return None
 
 
+def banner(version: str) -> list[str]:
+    """Release header image, if the repo carries one at this tag.
+
+    Served raw from the tag commit itself, so the link resolves the moment
+    the release exists and never points at a main-branch file that has since
+    changed. Silently skipped when the file is absent, so a release never
+    shows a broken image.
+    """
+    rel = ROOT / "docs" / "assets" / "release-banner.png"
+    if not rel.exists():
+        return []
+    url = (f"https://raw.githubusercontent.com/deziss/readyhai/"
+           f"v{version}/docs/assets/release-banner.png")
+    return [f"![ReadyHai v{version}]({url})", "", f"## ✨ What stands out", ""]
+
+
 def notes(version: str) -> str:
     sec = section(version)
-    parts = ["## ✨ What stands out", ""]
+    parts = banner(version)
+    if not parts:
+        parts = ["## ✨ What stands out", ""]
     parts += [f"- ✨ {p}" for p in highlights(sec)]
     parts += ["", "---", "", sec.rstrip(), ""]
     prev = previous_tag(version)

@@ -7,9 +7,9 @@
 **Ready hai?** *(रेड्डी है? / "Is it ready?")* — Self-hosted security scanner, autonomous pentest & QA agent, and production-readiness gate.
 
 [![License](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-3.9.0-brightgreen.svg)](VERSION)
+[![Version](https://img.shields.io/badge/version-3.10.0-brightgreen.svg)](VERSION)
 [![Rust](https://img.shields.io/badge/rust-2024%20edition-orange.svg)](Cargo.toml)
-[![Tests](https://img.shields.io/badge/tests-1085%20Rust%20%7C%20217%20Vitest-informational.svg)](#testing)
+[![Tests](https://img.shields.io/badge/tests-1161%20Rust%20%7C%20243%20Vitest-informational.svg)](#testing)
 [![Author](https://img.shields.io/badge/maintainer-Anshu%20Kushawaha-blueviolet.svg)](mailto:kushwahaanshu8858@gmail.com)
 
 Point ReadyHai at a codebase, a container image, an API/web app, an SSH host, or an Android APK.  
@@ -47,7 +47,7 @@ Modern deployments often rely on dozens of disparate tools (`trivy`, `semgrep`, 
 | **Web & APIs (`web`)** | Smoke status, TLS chain/expiry/protocol inspection, security headers & weak CSP, cookie security, CORS policy, Schemathesis fuzzing, Nuclei template scanner, OWASP ZAP baseline & active nonprod scan, Playwright crawler (including client storage secrets, HttpOnly cookies, source maps, postMessage handlers). |
 | **Host over SSH (`ssh://`)** | OS hardening, Lynis audit, kernel patches, listening ports, failed systemd units, journal errors, package CVEs (Linux, macOS, Windows). |
 | **Android APK (`android:`)** | MobSF static analysis, dangerous permissions, hardcoded secrets, crash and ANR extraction from connected ADB devices/emulators. |
-| **QA Test Suite (`qa`)** | Synthetic OpenAPI 3.1 test generation, native GraphQL schema fuzzer, RBAC authorization matrix, k6 load testing, resilience & chaos testing, axe-core a11y, Markov state-graph dead-end detection, self-healing Playwright locators, multi-persona synchronized sessions, W3C trace injection (`traceparent`), visual diffs, suite and release quality, safe OWASP WSTG pentest probes (headers, JWT, session, rate limits, CORS, cookie flags, injection markers), fixture data-quality checks, spec-driven BVA/equivalence/pairwise/decision-table case generation with an operation × technique coverage matrix, WSTG / API Top 10 / ASVS traceability, and a computed Go / Conditional Go / No-Go / Inconclusive recommendation. |
+| **QA Test Suite (`qa`)** | Synthetic OpenAPI 3.1 test generation, native GraphQL schema fuzzer, RBAC authorization matrix, k6 load testing, resilience & chaos testing, axe-core a11y, Markov state-graph dead-end detection, self-healing Playwright locators, multi-persona synchronized sessions, W3C trace injection (`traceparent`), visual diffs, vision-LLM UI/UX rating, cross-browser (Chromium/Firefox/WebKit) page tests, Lighthouse lab audits, console/network/Web-Vitals capture over CDP, and QA inside your own logged-in browser, suite and release quality, safe OWASP WSTG pentest probes (headers, JWT, session, rate limits, CORS, cookie flags, injection markers), fixture data-quality checks, spec-driven BVA/equivalence/pairwise/decision-table case generation with an operation × technique coverage matrix, WSTG / API Top 10 / ASVS traceability, and a computed Go / Conditional Go / No-Go / Inconclusive recommendation. |
 | **Super Agent (`agent`)** | Autonomous adversarial security & QA of an HTTP target: shared QA API checks, deep-security attack probes (JWT tampering, BFLA, ACL/path bypass, BOPLA, blind SQLi/CMDi, SSTI, OAST SSRF, TOCTOU, GraphQL/HPP), Playwright `BrowserSecurity` (DOM XSS, sinks, storage leaks), white-box `--repo` AST source-sink correlation, adaptive ReAct follow-up waves, independent verifier, per-target memory, and a deterministic four-pillar Evidence Ledger with a GO / CONDITIONAL_GO / NO_GO gate. |
 | **GenAI Evaluator (`eval-ai`)** | Universal GenAI & Agent Evaluator: offline RAG Quality Triad (Context Relevance, Faithfulness / Hallucination extraction, Answer Relevance), agent tool-call trajectory loop detection, prompt injection and sensitive credential leak red-teaming. |
 | **Agentic Fixer (`fix`)** | AST-grounded vulnerability & defect remediation (sibling auth guard injection, SQL injection parameterization, path traversal sanitization, command execution vectorization, CORS, secrets), local test-before-PR verification sandbox (`cargo test`, `npm test`, `pytest`, `go test`), safe rollback, and automated Pull Request bot. |
@@ -262,6 +262,21 @@ equivalence-partition, pairwise and decision-table cases plus an operation × te
 coverage matrix (`qa.design.*`). Every rule maps to OWASP WSTG v4.1, API Security Top 10
 2023 and ASVS v4.2, and the report shows per-group coverage of what was actually executed.
 See [docs/qa.md](docs/qa.md).
+
+The UI phases see what a user sees, since 3.10.0:
+
+- `--vl-ui` rates each page's screenshot with a local vision model (`READYHAI_VL_URL`,
+  `READYHAI_VL_MODEL`) on task clarity, polish, hierarchy, content, friction and trust —
+  with an evidence quote per score, and "skipped" rather than 0 when no endpoint is set.
+- `--browsers chromium,firefox,webkit` drives every page in each engine, so a rendering
+  difference becomes a finding instead of an assumption.
+- `--lighthouse` lab-audits the key routes (performance, accessibility, SEO, best practices)
+  with no third-party service and no API key.
+- Console messages, failed subresources and Core Web Vitals are captured over the browser's
+  DevTools protocol from pages the run already visits.
+- `READYHAI_USE_USER_BROWSER` attaches to *your own* logged-in browser instead of launching one,
+  which is how you test a session that exists only behind SSO or 2FA. A run that did not attach
+  never claims it did.
 
 ### AI Agent Integration (MCP)
 
@@ -565,7 +580,7 @@ jobs:
 
 ## Testing
 
-ReadyHai has a large automated test suite: 1085 passing Rust `#[test]` functions in `src/` (3 more are `#[ignore]`d; the ignored ones need python3 end-to-end fixtures or the Playwright Docker image), 217 frontend vitest tests across 21 test files (incl. the Vulns view, the dashboard derivation layer, the fleet-trends readers and the localStorage cache contract), and 18 Python tests for the context retriever (`1` skipped if `numpy` is absent). On top of unit tests, `readyhai eval` scores detection against seeded defects across 10 suites (`agent-*`, `qa-*`, `security-deep`, `whitebox-exploit`) — measured results in [docs/eval.md](docs/eval.md#measured-results-2026-12-01). They cover golden fixtures, snapshotting, AST taint/auth auditing, OAST & browser security, policy evaluation, redaction, the scope guard, the oracle, verifier, lead and memory, contract testing, and tool parsers.
+ReadyHai has a large automated test suite: 1161 passing Rust `#[test]` functions in `src/` (3 more are `#[ignore]`d; the ignored ones need python3 end-to-end fixtures or the Playwright Docker image), 243 frontend vitest tests across 22 test files (incl. the Vulns view, the dashboard derivation layer, the fleet-trends readers, the UI/UX rating tab, the localStorage cache contract), 18 Python tests for the context retriever (`1` skipped if `numpy` is absent), and 9 node tests for the Playwright runner (`runners/playwright`). On top of unit tests, `readyhai eval` scores detection against seeded defects across 10 suites (`agent-*`, `qa-*`, `security-deep`, `whitebox-exploit`) — measured results in [docs/eval.md](docs/eval.md#measured-results-2026-12-01). They cover golden fixtures, snapshotting, AST taint/auth auditing, OAST & browser security, policy evaluation, redaction, the scope guard, the oracle, verifier, lead and memory, contract testing, and tool parsers.
 
 ```bash
 export PATH=$PATH:$HOME/.cargo/bin
