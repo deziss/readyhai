@@ -373,10 +373,12 @@ fn cross_browser_diff_and_errors_emit_qa_ui_findings() {
     }"#;
     let rep: UiReport = serde_json::from_str(json).unwrap();
     let built = build(&rep, "http://localhost:3000", &|s| s.to_string());
-    assert!(built
-        .defects
-        .iter()
-        .any(|d| d.rule == "qa.ui.cross_browser_regression"));
+    assert!(
+        built
+            .defects
+            .iter()
+            .any(|d| d.rule == "qa.ui.cross_browser_regression")
+    );
     assert!(
         built
             .defects

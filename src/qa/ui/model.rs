@@ -190,3 +190,72 @@ pub struct UiHealedLocator {
     #[serde(default)]
     pub healed_selector: String,
 }
+
+#[derive(Debug, Clone, Default, serde::Deserialize, serde::Serialize)]
+pub struct LighthouseAudit {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub score: Option<f64>,
+    #[serde(default)]
+    pub display_value: String,
+    /// Categories this audit feeds, so each defect lists only its own failures.
+    #[serde(default)]
+    pub categories: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, serde::Deserialize, serde::Serialize)]
+pub struct LighthouseMetrics {
+    #[serde(default)]
+    pub fcp_ms: f64,
+    #[serde(default)]
+    pub lcp_ms: f64,
+    #[serde(default)]
+    pub tbt_ms: f64,
+    #[serde(default)]
+    pub cls: f64,
+    #[serde(default)]
+    pub speed_index_ms: f64,
+}
+
+/// One page's audit. `error` is set when Lighthouse could not audit the page at all.
+#[derive(Debug, Clone, Default, serde::Deserialize, serde::Serialize)]
+pub struct LighthousePageReport {
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub final_url: String,
+    /// Route path, used as the coverage row and the defect location.
+    #[serde(default)]
+    pub path: String,
+    /// Category id -> score, normalised to 0.0..1.0. A missing key means "not measured".
+    #[serde(default)]
+    pub categories: BTreeMap<String, f64>,
+    /// `None` when the metric audits did not run (an accessibility-only audit), which is not the
+    /// same measurement as 0 ms — a plain `f64` field would silently claim a perfect LCP.
+    #[serde(default)]
+    pub metrics: Option<LighthouseMetrics>,
+    /// Audits below the runner's reporting bar, worst first.
+    #[serde(default)]
+    pub audits: Vec<LighthouseAudit>,
+    /// HTML report path, relative to the run's ui artifacts.
+    #[serde(default)]
+    pub report: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, serde::Deserialize, serde::Serialize)]
+pub struct LighthouseReport {
+    #[serde(default)]
+    pub lh_version: String,
+    /// `mobile` (throttled, the default) or `desktop`.
+    #[serde(default)]
+    pub form_factor: String,
+    #[serde(default)]
+    pub pages: Vec<LighthousePageReport>,
+    #[serde(default)]
+    pub notes: Vec<String>,
+}

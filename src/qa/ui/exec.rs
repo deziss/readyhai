@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 use super::baseline::{copy_dir_pngs, visual_baseline_dir};
 use super::builder::build;
 use super::image::{HINT, container_base, is_missing_image, origin, playwright_image, set_mode};
+use super::lh_run::{LhOpts, lh_disclosure, lh_enabled, lighthouse_run, merge_lighthouse};
+use super::lighthouse::Thresholds;
 use super::model::UiReport;
 use crate::checks::Check;
 use crate::ctx::Ctx;
@@ -173,15 +175,44 @@ pub fn run(ctx: &Ctx) -> Result<CheckOutput> {
     } else {
         "unclassified (writes disabled)"
     };
-    let mut built = build(&rep, &format!("{env}: {url}"), &unmap);
+    let env_label = format!("{env}: {url}");
+    let mut built = build(&rep, &env_label, &unmap);
     built
         .notes
         .push(super::browsers::note(&sel, attach_cdp.is_some()));
     built.notes.extend(notes);
 
+    // Lighthouse runs in its own container with a Chrome it launched itself: it needs to control
+    // the process for CPU throttling, and the operator's READYHAI_CDP_URL browser would measure
+    // that profile's extensions and cache instead of the product.
+    let th = Thresholds::from_env();
+    if !lh_enabled(
+        std::env::var("READYHAI_LIGHTHOUSE").ok().as_deref(),
+        standard,
+    ) {
+        built.notes.push(if standard {
+            "UI Lighthouse not run: disabled by READYHAI_LIGHTHOUSE. Performance, best practices \
+             and SEO are untested, not passing."
+                .into()
+        } else {
+            "UI Lighthouse not run: it needs the standard profile (READYHAI_LIGHTHOUSE=1 forces \
+             it on). Performance, best practices and SEO are untested, not passing."
+                .into()
+        });
+    } else {
+        let opts = LhOpts::new(&cbase, &rep);
+        let mut lh_notes_out = vec![];
+        if let Some(lh) = lighthouse_run(ctx, &out, gw, &opts, &mut lh_notes_out) {
+            built.notes.extend(lh_disclosure(&lh, &th, opts.throttled));
+            merge_lighthouse(&mut built, &lh, &env_label, &unmap, &th);
+        } else {
+            built.notes.extend(lh_notes_out);
+        }
+    }
+
     // Evidence → run_dir/artifacts/ui/, and first-run baseline.
     let art = ctx.run_dir.join("artifacts").join("ui");
-    for sub in ["shots", "traces", "browsers"] {
+    for sub in ["shots", "traces", "browsers", "lh"] {
         if let Ok(rd) = std::fs::read_dir(out.join(sub)) {
             let _ = std::fs::create_dir_all(art.join(sub));
             for e in rd.flatten() {

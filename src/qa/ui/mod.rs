@@ -6,10 +6,14 @@ pub mod browsers;
 pub mod builder;
 pub mod exec;
 pub mod image;
+mod lh_run;
+pub mod lighthouse;
 pub mod model;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_lighthouse;
 
 #[allow(unused_imports)]
 pub use baseline::{accept_visual_baseline, accept_visual_baseline_in, visual_baseline_dir};
@@ -21,5 +25,7 @@ pub use builder::{Built, build};
 pub use exec::{SecretsGuard, checks, load_journeys, run};
 #[allow(unused_imports)]
 pub use image::{HINT, container_base, playwright_image};
+#[allow(unused_imports)]
+pub use lighthouse::Thresholds;
 #[allow(unused_imports)]
 pub use model::*;
