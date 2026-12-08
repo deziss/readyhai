@@ -20,7 +20,11 @@ pub fn process_cross_browser(
             continue;
         }
         let url = unmap(&p.url);
-        let path = if p.path.is_empty() { url.clone() } else { p.path.clone() };
+        let path = if p.path.is_empty() {
+            url.clone()
+        } else {
+            p.path.clone()
+        };
         let id = format!("ui.{path}.cross_browser");
 
         // An engine that could not run the page tells us nothing: note it, never pass it.
@@ -177,8 +181,11 @@ fn regression(
             .push(ev(EvidenceKind::Screenshot, df, &format!("{name} diff")));
     }
     if let Some(s) = &r.shot {
-        d.evidence
-            .push(ev(EvidenceKind::Screenshot, s, &format!("{name} screenshot")));
+        d.evidence.push(ev(
+            EvidenceKind::Screenshot,
+            s,
+            &format!("{name} screenshot"),
+        ));
     }
     d.cases.push(case_id.into());
     failed.get_or_insert_with(|| d.clone());
@@ -229,8 +236,11 @@ fn engine_errors(
          Gate the code behind a feature check and provide a fallback."
     );
     if let Some(s) = &r.shot {
-        d.evidence
-            .push(ev(EvidenceKind::Screenshot, s, &format!("{name} screenshot")));
+        d.evidence.push(ev(
+            EvidenceKind::Screenshot,
+            s,
+            &format!("{name} screenshot"),
+        ));
     }
     d.cases.push(case_id.into());
     failed.get_or_insert_with(|| d.clone());

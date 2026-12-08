@@ -316,12 +316,7 @@ pub(crate) fn raw_once(
             bail!("LLM rejected the request")
         }
         Transport::AnthropicMessages => {
-            let mut b = anthropic_body(
-                model,
-                system,
-                &[Msg::user(prompt)],
-                &[],
-            );
+            let mut b = anthropic_body(model, system, &[Msg::user(prompt)], &[]);
             b["max_tokens"] = json!(shape.max_tokens);
             if let Some(t) = p.temperature {
                 b["temperature"] = json!(t);

@@ -49,11 +49,13 @@ pub const UI_UX_DIMENSIONS: [&str; 7] = [
 /// Builds the system prompt for the vision UI/UX rater.
 pub fn build_ui_ux_rater_system_prompt() -> String {
     let mut sys = system_with_fencing_preamble(UI_UX_RATER_ROLE);
-    sys.push_str("\n\nScore every rubric dimension 0-100, then derive ui_score (visual \
+    sys.push_str(
+        "\n\nScore every rubric dimension 0-100, then derive ui_score (visual \
         hierarchy, layout, typography, colour and contrast), ux_score (responsiveness, \
         accessibility, navigation and flow) and overall_score as their mean. Grade with \
         A>=90, B>=80, C>=70, D>=60, F below. Every finding must cite something visible in a \
-        supplied screenshot; if a defect cannot be seen in the images, do not report it.");
+        supplied screenshot; if a defect cannot be seen in the images, do not report it.",
+    );
     sys.push_str("\n\nReturn ONLY valid JSON matching this schema:\n");
     sys.push_str(UI_UX_RATING_JSON_SCHEMA);
     sys

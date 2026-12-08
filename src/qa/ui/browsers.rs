@@ -114,7 +114,10 @@ mod tests {
         let s = selection(Some("Chromium, webkit ; safari"), Profile::Quick);
         assert_eq!(s.engines, ["chromium", "webkit"]);
         assert_eq!(s.rejected, ["safari"]);
-        assert_eq!(selection(Some("chromium"), Profile::Deep).engines, ["chromium"]);
+        assert_eq!(
+            selection(Some("chromium"), Profile::Deep).engines,
+            ["chromium"]
+        );
         // Nothing but unknown names still has to leave one engine running.
         assert_eq!(
             selection(Some("safari, ie"), Profile::Deep).engines,

@@ -1455,17 +1455,13 @@ fn vl_config_defaults_to_qwen3_vl_8b_when_llm_url_is_set() {
     ]))
     .unwrap();
     assert_eq!(override_cfg.model, "custom-vl");
-    assert_eq!(
-        override_cfg.base_url().unwrap(),
-        "http://10.0.0.2:9000/v1"
-    );
+    assert_eq!(override_cfg.base_url().unwrap(), "http://10.0.0.2:9000/v1");
     assert_eq!(
         override_cfg.api_key.as_ref().map(ApiKey::expose),
         Some("vl-key")
     );
 
     assert!(
-        LlmConfig::vl_from_vars(vars(&[("READYHAI_VL_URL", "https://vl.example.com/v1")]))
-            .is_err()
+        LlmConfig::vl_from_vars(vars(&[("READYHAI_VL_URL", "https://vl.example.com/v1")])).is_err()
     );
 }
