@@ -1,4 +1,4 @@
-# Where ReadyHai stands (2026-12-08, after 3.10.0)
+# Where ReadyHai stands (2026-12-08, after 3.10.1)
 
 Size: about 141,700 lines of Rust in `src/` (unit tests included; the QA engine is 31,558 lines, the agent 60,813 lines, the REST server 9,177), a Next.js Studio in `frontend/`, 1,164 Rust `#[test]` functions (**1,161 passing / 0 failed / 3 ignored** on a release run), **243 frontend vitest cases across 22 files**, 9 node tests for the Playwright runner, and 18 Python tests for the context retriever. 23 direct Rust dependencies plus 5 optional Tree-sitter grammar crates behind `grammar-*` features. This replaces the table from 0.9.0.
 

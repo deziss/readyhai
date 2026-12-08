@@ -107,19 +107,20 @@ def previous_tag(version: str) -> str | None:
 
 
 def banner(version: str) -> list[str]:
-    """Release header image, if the repo carries one at this tag.
+    """Release header image, if the repo carries one for *this* version.
 
-    Served raw from the tag commit itself, so the link resolves the moment
-    the release exists and never points at a main-branch file that has since
-    changed. Silently skipped when the file is absent, so a release never
-    shows a broken image.
+    The file is version-scoped (`release-banner-vX.Y.Z.png`) on purpose: a
+    generic banner reused under a newer number would state the wrong version,
+    and a release note that lies about which version it is announcing is
+    worse than one with no image. Served raw from the tag commit itself, so
+    the link resolves the moment the release exists rather than pointing at a
+    main-branch file that has since changed.
     """
-    rel = ROOT / "docs" / "assets" / "release-banner.png"
-    if not rel.exists():
+    name = f"release-banner-v{version}.png"
+    if not (ROOT / "docs" / "assets" / name).exists():
         return []
-    url = (f"https://raw.githubusercontent.com/deziss/readyhai/"
-           f"v{version}/docs/assets/release-banner.png")
-    return [f"![ReadyHai v{version}]({url})", "", f"## ✨ What stands out", ""]
+    url = f"https://raw.githubusercontent.com/deziss/readyhai/v{version}/docs/assets/{name}"
+    return [f"![ReadyHai v{version}]({url})", "", "## ✨ What stands out", ""]
 
 
 def notes(version: str) -> str:

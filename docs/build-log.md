@@ -446,3 +446,22 @@ Release notes: [../CHANGELOG.md](../CHANGELOG.md) (v3.10.0). Plan: the nine-task
 - Frontend: **243 vitest cases across 22 files** green; Playwright runner node suite 9/9.
 - End-to-end, against a fixture app with seeded UI defects plus a real Chrome as the attach target (14 runs, evidence in this round's commits): headless UI QA clean, attach over CDP working, and the three honesty bugs reproduced *first* and then shown fixed in the release binary — a run that never attaches no longer claims your browser, and pages are requested at the address the browser can resolve.
 - Release binary 27 MB; version reported by `--version` matches `VERSION` (3.10.0).
+
+
+## Round 15: The supply-chain gate, fixed the honest way (2026-12-08)
+
+Release notes: [../CHANGELOG.md](../CHANGELOG.md) (v3.10.1). No feature work: this round exists because the v3.10.0 CI run went red and, with `image.yml` reusing `ci.yml`, the container images for that release were never published.
+
+### What landed
+- **No waivers, no ignores.** The failure was four errors from `cargo deny`: `serde_json` 1.0.154 hit three freshly published advisories (RUSTSEC-2026-0649 parse-depth recursion, -0650, -0659 — all patched in 1.0.157) and `pin-project-lite` 0.2.17 had been yanked upstream. Both were pre-existing dependencies of the 3.9.0-era lockfile; the advisories were simply published three weeks after it froze. The lockfile was updated (`serde_json` 1.0.157, `pin-project-lite` 0.2.19, the latest un-yanked release) instead of `deny.toml` gaining an exemption, because an exemption is how a gate stops meaning anything.
+- **The tag stayed put.** `v3.10.0` is published and force-pushing a tag does not re-run its workflows, so the images can only come from a new tag. `v3.10.1` is a patch whose whole content is the lockfile plus the release plumbing.
+- **The release header image is now version-scoped.** `scripts/release_notes.py` used to lead every release with a generic `docs/assets/release-banner.png`; once main replaces that file, every older release's body would point at the new version's artwork. `banner()` now resolves `release-banner-vX.Y.Z.png` and shows no image at all when a version has not drawn one — a missing image beats one that states the wrong number.
+
+### Verification status
+- `cargo deny check advisories licenses bans sources`: **all four ok** on the new lockfile. Only two lock entries moved; nothing else in the tree was touched.
+- Rust suite: **1161 passed / 0 failed / 3 ignored** (`cargo test --bin readyhai -- --test-threads=4`). On this shared machine two wall-clock tests (`a_1500_operation_spec_...` and `a_wide_ref_fan_out_...`) fail at default thread count under load and pass in isolation and at 4 threads; they are unchanged by this round and CI runs them green.
+- Frontend 243 vitest cases and the 9 Playwright-runner node tests green; `cargo fmt --check` and `cargo clippy --all-features --all-targets -- -D warnings` clean.
+- Release notes render: title `ReadyHai v3.10.1 — The supply-chain gate is green again`, body leads with `release-banner-v3.10.1.png`.
+
+### Note for the next round
+Two tests measure elapsed time with `Instant::now()` and are load-sensitive. They want a virtual clock (inject a `tokio::time::Instant`/a `Clock` trait) rather than a bigger budget; until then run the suite with `--test-threads=4` on shared hardware.

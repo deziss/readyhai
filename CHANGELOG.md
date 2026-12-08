@@ -2,6 +2,16 @@
 
 All notable changes to ReadyHai are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [3.10.1] - 2026-12-08
+
+### Security
+
+- **The supply-chain gate is green again**: `serde_json` 1.0.154 → 1.0.157; yanked `pin-project-lite` 0.2.17 → 0.2.19. RUSTSEC-2026-0649 (deserializing `RawValue` out of a `Map` skipped JSON validation, so untrusted map content could yield a `RawValue` holding something that is not a single valid JSON value), RUSTSEC-2026-0650 (input involving `$serde_json::private::RawValue` bypassed the 128-level nesting cap, so untrusted input could exhaust the stack) and RUSTSEC-2026-0659 (a `bool` map key could produce a non-UTF-8 error message). ReadyHai parses attacker-influenced JSON on nearly every path — scanner output, agent payloads, model responses, `--report` input — so a `serde_json` defect is a first-order concern here, not a transitive footnote. `pin-project-lite` 0.2.17 was **yanked** upstream, and `deny.toml` denies yanked crates. All four landed after the 3.9.0-era lockfile froze (these advisories are dated 2026-12-06), and `cargo deny check advisories licenses bans sources` surfaced them on the release tag — the gate working exactly as intended, and the reason this patch exists: while the supply-chain job is red, no container image is published.
+
+### Documentation
+
+- **The release header image is per-version**: `scripts/release_notes.py` leads a release with `docs/assets/release-banner-vX.Y.Z.png` when the repo carries one and shows no image otherwise, so an older release's generic banner is never displayed under a newer version number.
+
 ## [3.10.0] - 2026-12-08
 
 ### Added
@@ -37,7 +47,6 @@ All notable changes to ReadyHai are recorded here. The format follows [Keep a Ch
 - **Competitor comparison refreshed for 3.9.0 with live-checked pricing**: `docs/status-and-competition.md` was frozen at the 0.9.0 table (101,300 lines, 814 tests, 127 frontend cases). It now carries the measured 3.9.0 figures (133,200 `src/` lines, 1,057 Rust tests with 1,054 passing on a release run, 199 vitest cases in 19 files, 18 retriever tests, 23 direct dependencies) and states the honesty rules as a comparison row of their own — "can it lie?" — because machine-enforced verdicts (skipped ≠ PASS, unevaluated ≠ GO, advisory-only juror, `Partial` on compiled-out grammars, OpenVEX `affected` only from a reproduction, `cargo deny` in the project's own CI) is the claim no tool in that table makes. Competitor pricing was re-fetched from the vendors' own pages: Snyk bills platform credits now (1 credit = $1, an active contributor costing about one credit a day) rather than "$25/dev/mo", and Aikido offers a free two-user Developer tier rather than a ~$350/mo entry point. The status table gained the vulnerability-record/VEX row and current supply-chain and Studio facts; `docs/market-research.md` notes where the v1 gap analysis has since been closed; `docs/ci.md` and `docs/development.md` stale-version and test-count strings were corrected.
 - **Published benchmark table**: `docs/eval.md` gained "Measured results (2026-12-01)" — all 10 eval suites on v3.9.0 with `--k 2`, deterministic (no LLM): 10/10 pass their gates, recall 1.00 mean *and* worst-run in every suite, per-suite false positives and ceilings, request counts and wall times (`security-deep`: 12 loopholes in 259 requests, 34.1s of a 180s budget; `whitebox-exploit`: recall 1.00 with `file:line` linkage; zero FPs in six suites, the other two suites at their declared ceilings). Summarised from `README.md` and `docs/status-and-competition.md` with links back to the full table.
 - **Attestation-signing research note** (`docs/roadmap.md`): sigstore 0.15.1 (pre-1.0, registry-centric, heavy tree) vs minisign 0.10.0 / minisign-verify 0.3.0 (tiny, offline, air-gap-friendly), with the recommendation: sign releases with keyless cosign *in CI*, verify releases with `minisign-verify` *in the binary* — never add `sigstore` as a default dependency while pre-1.0. The roadmap's multi-target dashboard item is marked done by the new fleet endpoints.
-
 
 ## [3.9.0] - 2026-11-28
 
