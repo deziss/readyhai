@@ -59,6 +59,14 @@ pub const ENV_PROVIDER: &str = "READYHAI_LLM_PROVIDER";
 pub const ENV_ALLOW_CLOUD: &str = "READYHAI_LLM_ALLOW_CLOUD";
 /// Fixed per-call timeout in whole seconds, replacing the size-based one (see [`call_timeout_secs`]).
 pub const ENV_TIMEOUT_SECS: &str = "READYHAI_LLM_TIMEOUT_SECS";
+/// Vision-language model override (defaults to [`DEFAULT_VL_MODEL`]).
+pub const ENV_VL_MODEL: &str = "READYHAI_VL_MODEL";
+/// Vision-language base-URL override (falls back to [`ENV_URL`]).
+pub const ENV_VL_URL: &str = "READYHAI_VL_URL";
+/// Vision-language API key override (falls back to [`ENV_API_KEY`]).
+pub const ENV_VL_API_KEY: &str = "READYHAI_VL_API_KEY";
+/// Default vision-language model when [`ENV_VL_MODEL`] is unset.
+pub const DEFAULT_VL_MODEL: &str = "qwen3-vl-8b";
 /// Shortest timeout a call is given, even when its share of the run budget is smaller.
 pub const MIN_CALL_SECS: u64 = 10;
 /// Share of the run's remaining LLM time one call (with its retries) may use.

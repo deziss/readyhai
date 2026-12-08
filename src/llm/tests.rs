@@ -615,10 +615,7 @@ fn when_every_model_fails_the_error_names_them_all() {
 
 #[test]
 fn chat_clients_fall_back_too() {
-    let msgs = [Msg {
-        role: "user".into(),
-        content: "hi".into(),
-    }];
+    let msgs = [Msg::user("hi")];
     // OpenAI-compatible
     let m = mock::start_status(|_, body| match model_of(body).as_str() {
         "m1" => (400, "{}".into()),
@@ -664,10 +661,7 @@ fn tool() -> ToolDef {
 
 #[test]
 fn body_shapes() {
-    let msgs = [Msg {
-        role: "user".into(),
-        content: "hi".into(),
-    }];
+    let msgs = [Msg::user("hi")];
     let o = OpenAiClient {
         cfg: LlmConfig::resolve(Some("ollama"), None, false).unwrap(),
     };
@@ -830,10 +824,7 @@ fn a_timeout_is_not_retried_identically() {
 
     // the chat clients send once per model and do not repeat a timed-out request
     let before = accepted.load(Ordering::SeqCst);
-    let msgs = [Msg {
-        role: "user".into(),
-        content: "hi".into(),
-    }];
+    let msgs = [Msg::user("hi")];
     let e = client(c).chat("sys", &msgs, &[]).unwrap_err();
     assert!(is_timeout_error(&e), "{e:#}");
     assert_eq!(accepted.load(Ordering::SeqCst), before + 1);
@@ -1396,4 +1387,85 @@ fn connect_from_env_reports_a_reason() {
     c.base_override = Some("http://127.0.0.1:1/v1".into());
     assert!(!probe(&c));
     assert_eq!(c.describe(), "vllm/qwen3.8-flash-next");
+}
+
+#[test]
+fn openai_body_serializes_multimodal_images_when_present() {
+    let o = OpenAiClient {
+        cfg: LlmConfig::resolve(Some("ollama"), None, false).unwrap(),
+    };
+    let msgs = [Msg::user_with_images(
+        "describe this",
+        vec![ImageAttachment::png_base64("AAAA")],
+    )];
+    let b = o.body("sys", &msgs, &[]);
+    assert_eq!(b["messages"][0]["role"], "system");
+    let content = b["messages"][1]["content"].as_array().unwrap();
+    assert_eq!(content.len(), 2);
+    assert_eq!(content[0], json!({"type": "text", "text": "describe this"}));
+    assert_eq!(
+        content[1],
+        json!({"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}})
+    );
+}
+
+#[test]
+fn anthropic_body_serializes_multimodal_images_when_present() {
+    let a = AnthropicClient {
+        cfg: LlmConfig::resolve(Some("anthropic"), None, true).unwrap(),
+    };
+    let msgs = [Msg::user_with_images(
+        "describe this",
+        vec![ImageAttachment::png_base64("BBBB")],
+    )];
+    let b = a.body("sys", &msgs, &[]);
+    let content = b["messages"][0]["content"].as_array().unwrap();
+    assert_eq!(content.len(), 2);
+    assert_eq!(content[0], json!({"type": "text", "text": "describe this"}));
+    assert_eq!(
+        content[1],
+        json!({
+            "type": "image",
+            "source": {
+                "type": "base64",
+                "media_type": "image/png",
+                "data": "BBBB"
+            }
+        })
+    );
+}
+
+#[test]
+fn vl_config_defaults_to_qwen3_vl_8b_when_llm_url_is_set() {
+    let c = LlmConfig::vl_from_vars(vars(&[
+        ("READYHAI_LLM_URL", "http://localhost:8000/v1"),
+        ("READYHAI_LLM_API_KEY", "llm-key"),
+    ]))
+    .unwrap();
+    assert_eq!(c.model, "qwen3-vl-8b");
+    assert_eq!(c.base_url().unwrap(), "http://localhost:8000/v1");
+    assert_eq!(c.api_key.as_ref().map(ApiKey::expose), Some("llm-key"));
+
+    let override_cfg = LlmConfig::vl_from_vars(vars(&[
+        ("READYHAI_LLM_URL", "http://localhost:8000/v1"),
+        ("READYHAI_VL_URL", "http://10.0.0.2:9000/v1"),
+        ("READYHAI_VL_MODEL", "custom-vl"),
+        ("READYHAI_LLM_API_KEY", "llm-key"),
+        ("READYHAI_VL_API_KEY", "vl-key"),
+    ]))
+    .unwrap();
+    assert_eq!(override_cfg.model, "custom-vl");
+    assert_eq!(
+        override_cfg.base_url().unwrap(),
+        "http://10.0.0.2:9000/v1"
+    );
+    assert_eq!(
+        override_cfg.api_key.as_ref().map(ApiKey::expose),
+        Some("vl-key")
+    );
+
+    assert!(
+        LlmConfig::vl_from_vars(vars(&[("READYHAI_VL_URL", "https://vl.example.com/v1")]))
+            .is_err()
+    );
 }

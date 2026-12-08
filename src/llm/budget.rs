@@ -319,10 +319,7 @@ pub(crate) fn raw_once(
             let mut b = anthropic_body(
                 model,
                 system,
-                &[Msg {
-                    role: "user".into(),
-                    content: prompt.into(),
-                }],
+                &[Msg::user(prompt)],
                 &[],
             );
             b["max_tokens"] = json!(shape.max_tokens);

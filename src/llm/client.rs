@@ -8,9 +8,51 @@ use super::catalog::{CHAT_MAX_TOKENS, ENV_API_KEY, MAX_SERVER_ERROR_RETRIES, Tra
 use super::config::LlmConfig;
 
 #[derive(Debug, Clone)]
+pub struct ImageAttachment {
+    pub mime_type: String,
+    pub base64_data: String,
+}
+
+impl ImageAttachment {
+    pub fn png_base64(data: impl Into<String>) -> Self {
+        Self {
+            mime_type: "image/png".to_string(),
+            base64_data: data.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct Msg {
     pub role: String, // "user" | "assistant"
     pub content: String,
+    pub images: Vec<ImageAttachment>,
+}
+
+impl Msg {
+    pub fn user(content: impl Into<String>) -> Self {
+        Self {
+            role: "user".to_string(),
+            content: content.into(),
+            images: Vec::new(),
+        }
+    }
+
+    pub fn assistant(content: impl Into<String>) -> Self {
+        Self {
+            role: "assistant".to_string(),
+            content: content.into(),
+            images: Vec::new(),
+        }
+    }
+
+    pub fn user_with_images(content: impl Into<String>, images: Vec<ImageAttachment>) -> Self {
+        Self {
+            role: "user".to_string(),
+            content: content.into(),
+            images,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -53,11 +95,20 @@ pub fn client(cfg: LlmConfig) -> Box<dyn ChatClient> {
 
 pub(crate) fn openai_body(model: &str, system: &str, messages: &[Msg], tools: &[ToolDef]) -> Value {
     let mut msgs = vec![json!({"role": "system", "content": system})];
-    msgs.extend(
-        messages
-            .iter()
-            .map(|m| json!({"role": m.role, "content": m.content})),
-    );
+    msgs.extend(messages.iter().map(|m| {
+        if m.images.is_empty() {
+            json!({"role": m.role, "content": m.content})
+        } else {
+            let mut parts = vec![json!({"type": "text", "text": m.content})];
+            for img in &m.images {
+                parts.push(json!({
+                    "type": "image_url",
+                    "image_url": {"url": format!("data:{};base64,{}", img.mime_type, img.base64_data)}
+                }));
+            }
+            json!({"role": m.role, "content": parts})
+        }
+    }));
     let mut b = json!({"model": model, "messages": msgs});
     if !tools.is_empty() {
         b["tools"] = tools
@@ -74,11 +125,32 @@ pub(crate) fn anthropic_body(
     messages: &[Msg],
     tools: &[ToolDef],
 ) -> Value {
+    let serialized_msgs: Vec<Value> = messages
+        .iter()
+        .map(|m| {
+            if m.images.is_empty() {
+                json!({"role": m.role, "content": m.content})
+            } else {
+                let mut parts = vec![json!({"type": "text", "text": m.content})];
+                for img in &m.images {
+                    parts.push(json!({
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": img.mime_type,
+                            "data": img.base64_data,
+                        }
+                    }));
+                }
+                json!({"role": m.role, "content": parts})
+            }
+        })
+        .collect();
     let mut b = json!({
         "model": model,
         "max_tokens": 4096,
         "system": system,
-        "messages": messages.iter().map(|m| json!({"role": m.role, "content": m.content})).collect::<Vec<_>>(),
+        "messages": serialized_msgs,
     });
     if !tools.is_empty() {
         b["tools"] = tools

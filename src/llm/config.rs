@@ -5,9 +5,10 @@ use std::time::Duration;
 
 use super::budget::call_params;
 use super::catalog::{
-    ENV_ALLOW_CLOUD, ENV_API_KEY, ENV_MODEL, ENV_MODELS, ENV_PROVIDER, ENV_TIMEOUT_SECS, ENV_URL,
-    HIGH_TIER_BUDGET, MIN_CALL_SECS, ProviderDescriptor, call_timeout_secs, clamp_thinking_budget,
-    provider, provider_ids,
+    DEFAULT_VL_MODEL, ENV_ALLOW_CLOUD, ENV_API_KEY, ENV_MODEL, ENV_MODELS, ENV_PROVIDER,
+    ENV_TIMEOUT_SECS, ENV_URL, ENV_VL_API_KEY, ENV_VL_MODEL, ENV_VL_URL, HIGH_TIER_BUDGET,
+    MIN_CALL_SECS, ProviderDescriptor, call_timeout_secs, clamp_thinking_budget, provider,
+    provider_ids,
 };
 use super::probe::probe;
 
@@ -242,6 +243,10 @@ impl LlmConfig {
         Self::from_vars(|k| std::env::var(k).ok())
     }
 
+    pub fn vl_from_env() -> Result<Self> {
+        Self::vl_from_vars(|k| std::env::var(k).ok())
+    }
+
     /// As [`LlmConfig::from_env`] over any variable lookup, so the rules can be tested without touching
     /// the process environment. Empty values count as unset (an `.env` file lists every name).
     ///
@@ -255,11 +260,42 @@ impl LlmConfig {
                 .map(|v| v.trim().to_string())
                 .filter(|v| !v.is_empty())
         };
-        let provider_id = val(ENV_PROVIDER).unwrap_or_else(|| "vllm".to_string());
         let models = val(ENV_MODEL).or_else(|| val(ENV_MODELS));
+        let url = val(ENV_URL);
+        let api_key = val(ENV_API_KEY);
+        Self::build_from_vars(&get, models.as_deref(), url, api_key)
+    }
+
+    /// Vision-language config over any variable lookup, resolving `READYHAI_VL_URL` (falling back
+    /// to `READYHAI_LLM_URL`), `READYHAI_VL_API_KEY` (falling back to `READYHAI_LLM_API_KEY`),
+    /// and `READYHAI_VL_MODEL` (falling back to [`DEFAULT_VL_MODEL`]).
+    pub fn vl_from_vars(get: impl Fn(&str) -> Option<String>) -> Result<Self> {
+        let val = |k: &str| {
+            get(k)
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        };
+        let models = val(ENV_VL_MODEL).unwrap_or_else(|| DEFAULT_VL_MODEL.to_string());
+        let url = val(ENV_VL_URL).or_else(|| val(ENV_URL));
+        let api_key = val(ENV_VL_API_KEY).or_else(|| val(ENV_API_KEY));
+        Self::build_from_vars(&get, Some(&models), url, api_key)
+    }
+
+    fn build_from_vars(
+        get: &dyn Fn(&str) -> Option<String>,
+        models: Option<&str>,
+        url_override: Option<String>,
+        api_key: Option<String>,
+    ) -> Result<Self> {
+        let val = |k: &str| {
+            get(k)
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        };
+        let provider_id = val(ENV_PROVIDER).unwrap_or_else(|| "vllm".to_string());
         let allow_cloud = matches!(get(ENV_ALLOW_CLOUD).as_deref(), Some("1") | Some("true"));
-        let mut cfg = Self::resolve(Some(&provider_id), models.as_deref(), allow_cloud)?;
-        let url = val(ENV_URL).or_else(|| cfg.provider.legacy_url_env.and_then(val));
+        let mut cfg = Self::resolve(Some(&provider_id), models, allow_cloud)?;
+        let url = url_override.or_else(|| cfg.provider.legacy_url_env.and_then(val));
         if let Some(u) = url {
             let u = if matches!(get("READYHAI_IN_CONTAINER").as_deref(), Some("1")) {
                 container_loopback_to_host(&u)
@@ -268,7 +304,7 @@ impl LlmConfig {
             };
             cfg = cfg.with_base_url(&u)?;
         }
-        if let Some(k) = val(ENV_API_KEY) {
+        if let Some(k) = api_key {
             cfg.api_key = Some(ApiKey::new(k));
         }
         if let Some(t) = val(ENV_TIMEOUT_SECS) {

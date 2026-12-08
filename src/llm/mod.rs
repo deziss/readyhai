@@ -22,15 +22,16 @@ pub use budget::{
 };
 pub use catalog::{
     ANSWER_HEADROOM, CALL_SHARE_OF_BUDGET, CATALOG, CHAT_MAX_TOKENS, CLIENT_BACKSTOP_SECS,
-    DOWNGRADE_FLOOR_TOKENS, ENV_ALLOW_CLOUD, ENV_API_KEY, ENV_MODEL, ENV_MODELS, ENV_PROVIDER,
-    ENV_TIMEOUT_SECS, ENV_URL, HIGH_TIER_BUDGET, LATENCY_PROBE_TIMEOUT, MAX_OUTPUT_TOKENS,
-    MAX_SERVER_ERROR_RETRIES, MAX_THINKING_BUDGET, MAX_TIMEOUT_DOWNGRADES, MIN_CALL_SECS,
-    MIN_THINKING_BUDGET, ProviderDescriptor, SLOW_LATENCY, STRUCTURED_TEMPERATURE, Transport,
-    call_timeout_secs, clamp_thinking_budget, max_tokens_with_thinking, provider,
+    DEFAULT_VL_MODEL, DOWNGRADE_FLOOR_TOKENS, ENV_ALLOW_CLOUD, ENV_API_KEY, ENV_MODEL, ENV_MODELS,
+    ENV_PROVIDER, ENV_TIMEOUT_SECS, ENV_URL, ENV_VL_API_KEY, ENV_VL_MODEL, ENV_VL_URL,
+    HIGH_TIER_BUDGET, LATENCY_PROBE_TIMEOUT, MAX_OUTPUT_TOKENS, MAX_SERVER_ERROR_RETRIES,
+    MAX_THINKING_BUDGET, MAX_TIMEOUT_DOWNGRADES, MIN_CALL_SECS, MIN_THINKING_BUDGET,
+    ProviderDescriptor, SLOW_LATENCY, STRUCTURED_TEMPERATURE, Transport, call_timeout_secs,
+    clamp_thinking_budget, max_tokens_with_thinking, provider,
 };
 pub use client::{
-    AnthropicClient, ChatClient, Msg, OpenAiClient, Reply, ToolCall, ToolDef, client,
-    is_timeout_error, key_configured,
+    AnthropicClient, ChatClient, ImageAttachment, Msg, OpenAiClient, Reply, ToolCall, ToolDef,
+    client, is_timeout_error, key_configured,
 };
 pub use config::{
     ApiKey, LlmConfig, container_loopback_to_host, env_requested, is_public_host, parse_model_list,
