@@ -164,6 +164,9 @@ function cdpRecorder(session, trunc) {
     push(detail.request_failures, { error: trunc(e.errorText || 'failed', 120), type: e.type || undefined }, 30);
   });
   return () => ({
+    // The flag says a DevTools session was open on this page: an empty record below then means
+    // "watched and clean", which is not the same as "never watched".
+    cdp_watch: true,
     console_positions: detail.console_positions.length ? detail.console_positions : undefined,
     blocked: detail.blocked.length ? detail.blocked : undefined,
     request_failures: detail.request_failures.length ? detail.request_failures : undefined,

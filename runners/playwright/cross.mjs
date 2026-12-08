@@ -36,7 +36,7 @@ async function crossPage(ctx, engine, url) {
   // `contextOn` is qa.mjs's helper: it makes a fresh context and falls back to the browser's own
   // only when attached to a build that will not create one over CDP, so an attached run does not
   // fail the whole matrix on the first page.
-  const { OUT, browsers, vp, NAV_TIMEOUT, slug, trunc, INIT, contextOn, closeCtx } = ctx;
+  const { OUT, browsers, vp, NAV_TIMEOUT, slug, trunc, INIT, contextOn, closeCtx, nav } = ctx;
   const res = { engine, overflow: false, small_targets: 0, console_errors: 0, page_errors: 0 };
   const samples = [];
   const remember = (m) => { if (samples.length < 3) samples.push(trunc(m, 200)); };
@@ -50,7 +50,9 @@ async function crossPage(ctx, engine, url) {
   page.on('console', (m) => { if (m.type() === 'error') { res.console_errors++; remember(`console: ${m.text()}`); } });
   page.on('pageerror', (e) => { res.page_errors++; remember(`exception: ${String(e?.message ?? e)}`); });
   try {
-    await page.goto(url, { waitUntil: 'load' });
+    // `nav` is identity except in the attached engine, which cannot resolve the container's
+    // address for the target.
+    await page.goto(nav ? nav(url) : url, { waitUntil: 'load' });
     await page.waitForTimeout(500);
     Object.assign(res, await measure(page));
     // Viewport-sized (not fullPage) and animation-free: identical pixel dimensions are what makes

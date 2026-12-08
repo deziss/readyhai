@@ -122,7 +122,8 @@ pub struct UiPage {
     /// Chromium-only runs, which keeps older reports and fixtures byte-compatible.
     #[serde(default)]
     pub browser_results: BTreeMap<String, BrowserPageResult>,
-    /// Console/exception messages with the source position the browser gave (attached CDP only).
+    /// Console/exception messages with the source position the browser gave (Chromium's DevTools
+    /// session; see `cdp_watch`).
     /// `None` means the browser did not offer that detail — not that the page logged nothing.
     #[serde(default)]
     pub console_positions: Option<Vec<UiConsolePosition>>,
@@ -132,6 +133,10 @@ pub struct UiPage {
     /// Request-level failures reported by the network stack, which have no HTTP status to log.
     #[serde(default)]
     pub request_failures: Option<Vec<UiRequestFailure>>,
+    /// True when the runner had a DevTools session watching this page (attached over CDP, or any
+    /// Chromium pass that collects vitals). Distinguishes "watched and clean" from "never watched".
+    #[serde(default)]
+    pub cdp_watch: Option<bool>,
 }
 
 /// A console error plus where the browser said it came from. `at` is absent when the browser did

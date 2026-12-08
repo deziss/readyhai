@@ -432,6 +432,22 @@ throttling. The report states which browser answered and that it was yours. Metr
 cannot produce are reported as not measured, never as 0. Firefox and WebKit still come from the
 runner image: they expose no CDP endpoint to attach to.
 
+While attached, the browser opens the URL exactly as you typed it on the command line — an attached
+browser sits next to you, where container-only hostnames do not resolve — and every page it crawls
+is reported under that same address. On Linux there is one more hop to get right: a modern Chrome
+answers its DevTools endpoint on `127.0.0.1` whatever you pass to `--remote-debugging-address`, and
+it refuses requests that name it through a host which is not an IP or `localhost`, so the container's
+`host.docker.internal` route never reaches it. Forward the port on the docker bridge *IP* and name
+that instead (`ip -4 addr show docker0` for the address):
+
+```bash
+socat TCP-LISTEN:9223,fork,bind=172.23.0.1,reuseaddr TCP:127.0.0.1:9222 &
+READYHAI_CDP_URL=http://172.23.0.1:9223 readyhai qa http://localhost:3000
+```
+
+If the endpoint cannot be reached, the UI section says so and names the two causes; nothing is
+reported as crawled. Windows and macOS normally need neither step. Details: [qa.md](qa.md#ui-testing-srcqairs--runnersplaywrightqamjs).
+
 ### roles.toml
 Test accounts for `readyhai qa --roles` (or `READYHAI_ROLES`). Keep it outside the target repo, `chmod 600`. Per `[[role]]`: `name` (`[A-Za-z0-9_-]`, unique), `auth` (`bearer|basic|header|cookie|none`), `token_env`, `header_name` (default `X-API-Key`), `username_env`/`password_env`, `storage_state` (path relative to roles.toml), `allow`/`deny` glob lists. Values are env-var **names**; secrets are read at request time. Schema and example: [qa.md](qa.md#rolestoml).
 

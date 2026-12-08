@@ -118,8 +118,10 @@ test('attachDevtoolsSession records the DevTools-only detail', async () => {
   assert.ok(cdp, 'a session that opens is used');
   assert.deepEqual(f.sends.sort(), ['Log.enable', 'Network.enable', 'Runtime.enable']);
   // Nothing seen yet is reported as absent keys once serialised (undefined), never an empty list
-  // or a zero, so Rust reads "not measured" rather than "clean".
-  assert.deepEqual(JSON.parse(JSON.stringify(cdp.collect())), {});
+  // or a zero, so Rust reads "not measured" rather than "clean". The `cdp_watch` flag survives the
+  // round trip because it is a real measurement: it says a DevTools session watched this page, so
+  // the empty record means "watched and clean", not "nobody looked".
+  assert.deepEqual(JSON.parse(JSON.stringify(cdp.collect())), { cdp_watch: true });
 
   f.session.emit('Log.entryAdded', { entry: { level: 'error', text: 'boom', url: 'https://a/app.js', lineNumber: 4, columnNumber: 2, source: 'rendering' } });
   f.session.emit('Runtime.exceptionThrown', { exceptionDetails: { text: 'Uncaught', url: 'app.js', lineNumber: 0, columnNumber: 7, exception: { description: 'Uncaught TypeError: x' } } });

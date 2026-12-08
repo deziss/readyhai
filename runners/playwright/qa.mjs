@@ -22,11 +22,37 @@ const expired = () => Date.now() > deadline;
 const modes = new Set(input.modes || ['crawl']);
 const base = new URL(input.base_url);
 const origin = base.origin;
+// The target's original address. `base_url` is the address a *container* uses for the target
+// (`host.docker.internal` for a localhost server), but an attached browser runs on the operator's
+// machine, where that name does not resolve. Rust passes the untouched URL alongside it.
+const NAV_BASE = typeof input.attach_base_url === 'string' && /^https?:\/\//.test(input.attach_base_url)
+  ? new URL(input.attach_base_url)
+  : null;
 const maxPages = Math.max(1, input.max_pages || 20);
 const nonprod = input.nonprod === true;
 const NAV_TIMEOUT = 20000;
 const trunc = (s, n = 300) => String(s ?? '').slice(0, n);
 const norm = (u) => { try { const x = new URL(u); x.hash = ''; return x.href; } catch { return null; } };
+
+/**
+ * Translates a target URL between the two addresses the same server has.
+ *
+ * `base_url` is what the *runner container* uses (`host.docker.internal:8899` for a localhost
+ * server, which is correct for an engine the image launches itself). An attached browser is not
+ * in that container: it is the operator's own browser on the host, where `host.docker.internal`
+ * does not resolve, so navigating there fails with ERR_NAME_NOT_RESOLVED and the crawl collects
+ * nothing. Attached pages are therefore driven through the target's original address.
+ *
+ * `toNav` goes container-address → address-the-browser-can-open; `toRep` does the reverse, so the
+ * report, page identity, artifact names and same-origin checks all keep using the one address the
+ * Rust side maps back to the user's real target.
+ */
+const swap = (u, from, to) => (u && u.startsWith(from) ? to + u.slice(from.length) : u);
+const toNav = (u) => (ATTACHED && NAV_BASE ? swap(u, base.origin, NAV_BASE.origin) : u);
+const toRep = (u) => (ATTACHED && NAV_BASE ? swap(u, NAV_BASE.origin, base.origin) : u);
+const sameTarget = (u) => {
+  try { const o = new URL(u).origin; return o === origin || o === NAV_BASE?.origin; } catch { return false; }
+};
 const VIEWPORTS = (input.viewports?.length ? input.viewports : [[375, 812], [768, 1024], [1366, 768]]).map((v) =>
   Array.isArray(v) ? { width: v[0], height: v[1] } : { width: v.width ?? v.w, height: v.height ?? v.h });
 const DANGER = /logout|log-out|signout|delete|remove|destroy|\bpay\b|payment|checkout|purchase|unsubscribe/i;
@@ -292,6 +318,13 @@ async function startup() {
       note(`browser ${name} didn't run, so everything in it is untested: ${trunc(e.message, 200)}`);
       if (name === 'chromium' && CDP) {
         note('the CDP endpoint could not be reached: start the browser with --remote-debugging-port=9222, or unset READYHAI_CDP_URL to let the runner launch its own chromium');
+        // The distinctive Linux shape of that failure: the container addresses the host by name,
+        // and a modern Chrome answers its DevTools endpoint on 127.0.0.1 only while also refusing
+        // any request that names it through another host. Both come out as "endpoint unreachable"
+        // from inside the container, so say what to do about it.
+        if (CDP.includes('host.docker.internal')) {
+          note('on Linux the runner reaches the host by name (host.docker.internal): Chrome binds its DevTools endpoint to 127.0.0.1 however you start it and refuses a request that names it another way ("Host header is specified and is not an IP address or localhost"), so a name never works. Forward the port on the docker bridge IP instead, e.g. socat TCP-LISTEN:9223,fork,bind=<docker0 IP>,reuseaddr TCP:127.0.0.1:9222, and point READYHAI_CDP_URL at that IP.');
+        }
       }
     }
   }
@@ -464,11 +497,12 @@ while (queue.length && result.pages.length < maxPages && !expired()) {
   page.on('console', (m) => { if (m.type() === 'error' && rec.console_errors.length < 30) rec.console_errors.push(trunc(m.text())); });
   page.on('pageerror', (e) => { if (rec.page_errors.length < 30) rec.page_errors.push(trunc(e?.message ?? e)); });
   page.on('response', (r) => { if (r.status() >= 400 && rec.failed_requests.length < 50) rec.failed_requests.push({ url: trunc(r.url(), 300), status: r.status() }); });
-  // DevTools detail (source positions, CSP-blocked responses, request failures) is a bonus of the
-  // attached browser; unavailable on other engines, where the fields stay absent rather than empty.
+  // DevTools detail (source positions, CSP-blocked responses, request failures) comes from the
+  // page's own DevTools session: Chromium opens one whenever vitals run or a browser is attached.
+  // Other engines cannot, so the fields stay absent rather than empty there.
   const cdp = (wantVitals || ATTACHED) ? await attachDevtoolsSession(page, trunc) : undefined;
   try {
-    const resp = await page.goto(url, { waitUntil: 'load' });
+    const resp = await page.goto(toNav(url), { waitUntil: 'load' });
     rec.status = resp ? resp.status() : 0;
     await page.waitForTimeout(500);
 
@@ -494,8 +528,10 @@ while (queue.length && result.pages.length < maxPages && !expired()) {
       prevState = stateNode;
     }
     for (const h of await page.$$eval('a[href]', (as) => as.map((a) => a.href))) {
-      const n = norm(h);
-      if (n && /^https?:/.test(n) && new URL(n).origin === origin && !seen.has(n) && seen.size < maxPages * 5) { seen.add(n); queue.push(n); }
+      // Links come back with whatever address the page was opened at. Attached, that is the
+      // target's own address, so it is normalised back to the reported one before queueing.
+      const n = toRep(norm(h));
+      if (n && /^https?:/.test(n) && sameTarget(n) && !seen.has(n) && seen.size < maxPages * 5) { seen.add(n); queue.push(n); }
     }
     if (wantVitals) {
       rec.vitals = await page.evaluate(() => {
@@ -564,10 +600,11 @@ function badValues(f) {
 async function formsMode() {
   if (!nonprod) { note('forms skipped: target is not tagged nonprod'); return; }
   const c = await newCtx();
-  // Safety net: never talk to another origin while submitting forms.
+  // Safety net: never talk to another origin while submitting forms. Attached, the pages live at
+  // the target's own address, so both addresses of the same server count as the target.
   await c.route('**/*', (r) => {
     const u = r.request().url();
-    if (u.startsWith('data:') || u.startsWith('blob:') || new URL(u).origin === origin) return r.continue();
+    if (u.startsWith('data:') || u.startsWith('blob:') || sameTarget(u)) return r.continue();
     return r.abort();
   });
   let tests = 0;
@@ -575,7 +612,7 @@ async function formsMode() {
     if (expired() || tests > 150) break;
     const page = await c.newPage();
     try {
-      await page.goto(pr.url, { waitUntil: 'load' });
+      await page.goto(toNav(pr.url), { waitUntil: 'load' });
       const forms = await page.evaluate(() => [...document.forms].map((f, i) => ({
         i, action: f.action, method: (f.method || 'get').toLowerCase(), id: f.id, text: (f.innerText || '').slice(0, 200),
         submit: [...f.querySelectorAll('button,input[type=submit]')].map((b) => (b.innerText || b.value || '')).join(' '),
@@ -587,7 +624,7 @@ async function formsMode() {
         if (expired()) break;
         const fsel = f.id ? `form#${f.id}` : `form:nth-of-type(${f.i + 1})`;
         let act; try { act = new URL(f.action); } catch { continue; }
-        if (act.origin !== origin) { note(`form ${fsel} on ${pr.path} skipped: cross-origin action`); continue; }
+        if (!sameTarget(act.href)) { note(`form ${fsel} on ${pr.path} skipped: cross-origin action`); continue; }
         if (DANGER.test(act.pathname + ' ' + f.submit) || DANGER.test(pr.url)) { note(`form ${fsel} on ${pr.path} skipped: destructive-looking action`); continue; }
         let n = 0;
         for (const field of f.fields) {
@@ -596,7 +633,7 @@ async function formsMode() {
             tests++;
             const rec = { page: pr.url, form: fsel, field: field.name, value_kind: kind, value: kind === 'over_maxlength' ? `${val.length} chars` : val, client_blocked: false, server_status: null, error_shown: false, gap: false };
             try {
-              await page.goto(pr.url, { waitUntil: 'load' });
+              await page.goto(toNav(pr.url), { waitUntil: 'load' });
               const form = page.locator('form').nth(f.i);
               for (const o of f.fields) {
                 const loc = form.locator(`[name="${o.name}"]`).first();
@@ -722,8 +759,8 @@ async function runStep(page, s, healedLog = []) {
   switch (key) {
     case 'goto': {
       const u = new URL(s.goto, origin);
-      if (u.origin !== origin) throw new Error(`cross-origin goto refused: ${u.origin}`);
-      await page.goto(u.href, { waitUntil: 'load' }); break;
+      if (!sameTarget(u.href)) throw new Error(`cross-origin goto refused: ${u.origin}`);
+      await page.goto(toNav(u.href), { waitUntil: 'load' }); break;
     }
     case 'click': {
       const sel = s.selector || s.click;
@@ -882,6 +919,7 @@ if (wantCross) {
     OUT, result, browsers, expired, note, slug, trunc, INIT, NAV_TIMEOUT,
     contextOn,
     closeCtx,
+    nav: toNav,
     vp: crossViewport(input),
     wanted: BROWSERS,
     engineOrder: ['chromium', ...BROWSERS.filter((b) => b !== 'chromium')],

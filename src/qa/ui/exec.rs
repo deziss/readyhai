@@ -135,6 +135,10 @@ pub fn run(ctx: &Ctx) -> Result<CheckOutput> {
         "cdp_url": attach_cdp.as_deref(),
         "cdp_browser": endpoint.map(|e| e.label()),
         "cdp_default_profile": endpoint.is_some_and(|e| e.default_profile),
+        // The target's real address, which the runner needs only when Chromium is *attached*: an
+        // attached browser runs next to the operator, where `host.docker.internal` does not
+        // resolve, so it navigates here instead while the report keeps the address above.
+        "attach_base_url": url,
     });
     let _ = std::fs::remove_file(out.join("qa-ui.json"));
     std::fs::write(

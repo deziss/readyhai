@@ -10,7 +10,7 @@ Executes headless browser exploration (responsive layout, axe-core accessibility
 - `builder/`: Pure transformations compiling raw runner metrics into `TestCase`, `TestResult`, `Defect`, and `CoverageMatrix` data models:
   - `pages.rs`: Evaluates responsive horizontal overflows, axe-core a11y violations, Core Web Vitals (LCP/CLS), and screenshot pixel diffs.
   - `cross_browser.rs`: Compares each selected engine's render, console-error count and status against Chromium, and keeps an engine that never ran as an `untested` row.
-  - `devtools.rs`: The metrics only a *reused* browser can report — console messages with the browser's own source position, subresources the browser blocked, requests that died in the network stack, and the extra timings (FCP/DCL/load/TBT/heap/slowest resource) folded into the vitals case. A page where nothing was collected is `Untested`, never clean.
+  - `devtools.rs`: The metrics a DevTools session adds on top of Playwright's own listeners — console messages with the browser's own source position, subresources the browser blocked, requests that died in the network stack, and the extra timings (FCP/DCL/load/TBT/heap/slowest resource) folded into the vitals case. Chromium answers a session whether the runner launched it or it is the operator's; Firefox and WebKit do not. `cdp_watch` says a session was open, so a watched page with nothing recorded is a `Pass` and a page nobody watched is `Untested` — never clean by absence.
   - `journeys.rs`: Detects client/server form validation gaps, evaluates multi-persona journeys with resilient self-healing locators, and detects Markov state graph navigation dead ends.
   - `mod.rs`: Combines section builders into `build()`.
 - `browsers/`: Resolves the engine matrix (`READYHAI_UI_BROWSERS`) and decides whether Chromium is the runner's own or **the operator's already-running browser**.
@@ -29,7 +29,7 @@ Executes headless browser exploration (responsive layout, axe-core accessibility
 - `browsers/tests.rs`, `browsers/reuse/tests.rs`: engine list, endpoint validation and note wording; endpoint parsing (`DevToolsActivePort`, `/json/version`), precedence (explicit beats detected, opt-in off ⇒ nothing) and the localhost/no-credential limits.
 - `tests.rs`: Test suite verifying report deserialization, visual baselines, and fault tolerance.
 - `tests_lighthouse.rs`: Tests for the Lighthouse finding engine and its exec-side wiring, split out of `tests.rs` to keep both files inside the line limit.
-- `tests_devtools.rs`: Tests for the reused-browser metrics — no CDP data means `Untested`, one network failure stays noise while three are a defect, a warm browser's extra timings show up without a headless run inventing them.
+- `tests_devtools.rs`: Tests for the DevTools-session metrics — a page no engine watched is `Untested` while a watched page with nothing recorded is a `Pass`, one network failure stays noise while three are a defect, a warm browser's extra timings show up without a headless run inventing them.
 - `tests_wire.rs`: Tests for the rollup math and the wire contract — means over audited pages only, untested engines carrying no numbers, the 0–1 fraction becoming a percentage, knob precedence, and the exact JSON field names.
 - `tests_vl.rs`: Tests for the VL rater driven through the in-crate HTTP mock (`crate::llm::mock`) — JSON parsing, clamping, defect mapping, and the "unparseable output is an error, never a rating" rule.
 
@@ -39,7 +39,8 @@ Executes headless browser exploration (responsive layout, axe-core accessibility
 3. **Resilient Locators**: Journey step failures report self-healing locator telemetry to prioritize stable DOM attributes.
 4. **Advisory stays advisory**: the VL rating and the defects derived from it carry `VL_PROVENANCE` (`qwen3-vl-8b`), can add P3/P4 findings, and never change a verdict, pass a case or gate a run.
 5. **Never a 0 for a measurement that did not happen**: `wire.rs` emits `None`, serde omits it, and the renderers print "not measured" or an `untested` cell. Runner-side the same rule holds: every DevTools-derived metric in `runners/playwright/devtools.mjs` returns `undefined` rather than 0, and `UiVitals` keeps those fields `Option`.
-6. **Reuse is opt-in and always disclosed**: a browser found by detection is reported by name and version, with a warning when it belongs to a stock (logged-in) profile, and the note states its timings are warm and un-throttled. Lighthouse deliberately keeps its own Chrome, so it is never attached.
+6. **Two addresses, one target**: the report, page identity and artifact names always use the address derived from the URL the operator typed (`base_url`, rewritten for the container), while an *attached* browser navigates the operator's original URL (`attach_base_url`) — a browser on their machine cannot resolve container-only names. The translation lives in `runners/playwright/qa.mjs` (`toNav`/`toRep`) and is a no-op for any browser the image launches.
+7. **Reuse is opt-in and always disclosed**: a browser found by detection is reported by name and version, with a warning when it belongs to a stock (logged-in) profile, and the note states its timings are warm and un-throttled. Lighthouse deliberately keeps its own Chrome, so it is never attached.
 
 ## Verification
 ```bash

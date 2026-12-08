@@ -1,7 +1,9 @@
-//! What a *reused real browser* learns that a throwaway headless one cannot: console messages with
-//! the source position the browser reported, subresources the browser itself blocked, and requests
-//! that died in the network stack. All of it exists only when the pass attached over CDP, so every
-//! case here is built from collected data and nothing is inferred for a run that did not collect it.
+//! What a real browser's DevTools session learns that a plain Playwright listener cannot: console
+//! messages with the source position the browser reported, subresources the browser itself blocked,
+//! and requests that died in the network stack. Chromium answers a DevTools session whether the
+//! pass attached over CDP or the runner launched headless Chromium itself (the session is open for
+//! vitals either way); Firefox and WebKit do not, so every case here is built from data that was
+//! actually collected and nothing is inferred for a pass that collected none.
 
 use super::super::model::{UiPage, UiVitals};
 use super::{B, ev};
@@ -33,20 +35,33 @@ pub fn process_devtools(b: &mut B, page: &UiPage, url: &str, path: &str, m: &mut
         "no request-level failures and no browser-blocked subresources",
     );
     if broken.is_empty() && blocked.is_empty() && logged.is_empty() {
-        // Nothing was collected, which is not the same as nothing failing: a pass would claim the
-        // network was clean when no browser was ever watching it.
+        // A watched-and-clean page is a pass; an unwatched one is not evidence of anything. The
+        // runner sets the flag only when a DevTools session really was open on this page, so a
+        // pass never claims the network was clean when no browser was ever watching it.
+        let watched = page.cdp_watch.unwrap_or(false);
         b.out.results.push(TestResult {
             case_id: id.clone(),
-            status: ResultStatus::Blocked,
-            actual: "no browser network/console detail collected (this pass was not attached to a \
-                     browser over CDP)"
-                .into(),
+            status: if watched {
+                ResultStatus::Pass
+            } else {
+                ResultStatus::Blocked
+            },
+            actual: if watched {
+                "browser watched the network log; no failed or blocked subresources".into()
+            } else {
+                "no browser network/console detail collected (this engine does not expose a DevTools session)"
+                    .into()
+            },
             duration_ms: 0,
             attempts: 1,
             evidence: vec![],
             defect_id: None,
         });
-        m.set(path, "devtools", Cell::Untested);
+        m.set(
+            path,
+            "devtools",
+            if watched { Cell::Pass } else { Cell::Untested },
+        );
         return;
     }
     let evidence: Vec<Evidence> = broken

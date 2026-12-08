@@ -28,15 +28,33 @@ fn cell(b: &Built, row: &str, col: &str) -> Cell {
 }
 
 #[test]
-fn a_headless_page_with_no_cdp_data_is_untested_not_clean() {
+fn a_page_no_engine_watched_is_untested_not_clean() {
     let b = build_json(
         r#"{"pages":[{"url":"http://x/","path":"/","status":200,"vitals":{"lcp_ms":900,"cls":0.0}}]}"#,
     );
     let r = result(&b, "ui./.devtools");
     assert_eq!(r.status, ResultStatus::Blocked, "{r:?}");
-    assert!(r.actual.contains("not attached"), "{r:?}");
+    assert!(
+        r.actual.contains("does not expose a DevTools session"),
+        "{r:?}"
+    );
     assert!(r.defect_id.is_none());
     assert_eq!(cell(&b, "/", "devtools"), Cell::Untested);
+}
+
+#[test]
+fn a_watched_page_with_nothing_failed_passes() {
+    // The runner watched the network log and saw nothing wrong. That is a pass, not
+    // "untested" — the distinction matters because a clean page is the common case.
+    let b = build_json(
+        r#"{"pages":[{"url":"http://x/","path":"/","status":200,"cdp_watch":true,
+            "vitals":{"lcp_ms":900,"cls":0.0}}]}"#,
+    );
+    let r = result(&b, "ui./.devtools");
+    assert_eq!(r.status, ResultStatus::Pass, "{r:?}");
+    assert!(r.actual.contains("watched the network log"), "{r:?}");
+    assert!(r.defect_id.is_none());
+    assert_eq!(cell(&b, "/", "devtools"), Cell::Pass);
 }
 
 #[test]
