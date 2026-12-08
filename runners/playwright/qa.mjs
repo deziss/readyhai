@@ -12,6 +12,7 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createHash, randomBytes } from 'node:crypto';
 import { crossBrowserMode, crossViewport } from './cross.mjs';
+import { attachDevtoolsSession, collectVitalsExtras, vitalsExtras } from './devtools.mjs';
 
 const OUT = process.env.QA_OUT || '/out';
 const inputPath = process.argv[2] || `${OUT}/qa-ui-input.json`;
@@ -44,8 +45,14 @@ const BROWSERS = [...new Set((Array.isArray(input.browsers) && input.browsers.le
 // A CDP endpoint means "drive the browser the operator already started": real console output,
 // real devtools timings, and the target sees one browser instead of three headless ones.
 const CDP = typeof input.cdp_url === 'string' && /^https?:\/\//.test(input.cdp_url) ? input.cdp_url : null;
+// Who answered the endpoint, decided in Rust from /json/version. The runner quotes it rather than
+// guessing a brand from a UA string it cannot see over CDP.
+const CDP_BROWSER = typeof input.cdp_browser === 'string' && input.cdp_browser ? input.cdp_browser : 'a Chromium-based browser';
 // Playwright cannot trace over a CDP connection, so journeys lose their trace when attached.
 let TRACING = true;
+// True while chromium is a connection to somebody else's browser: automation must then reuse that
+// browser's existing context, not open a second window beside it.
+let ATTACHED = false;
 
 // ---------------------------------------------------------------- discover mode (XHR capture)
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
@@ -271,7 +278,13 @@ async function startup() {
       if (name === 'chromium' && CDP) {
         map.set(name, await chromium.connectOverCDP(CDP, { timeout: 20000 }));
         TRACING = false;
-        note(`chromium attached to an existing browser over CDP at ${CDP}: console output, page errors and timings come from that browser and the target saw one browser, not three headless ones. Journey traces are unavailable over CDP.`);
+        ATTACHED = true;
+        // Named from /json/version in Rust (or from READYHAI_CDP_URL's host), because over CDP the
+        // runner cannot see which product it is talking to.
+        note(`chromium attached to your own browser (${CDP_BROWSER}) over CDP at ${CDP}: console output, page errors, blocked requests and the web-vitals numbers come from that warm, un-throttled browser, so they are not comparable with the Lighthouse lab audit. The target saw one browser, not three headless ones. Journey traces are unavailable over CDP.`);
+        if (input.cdp_default_profile === true) {
+          note('the attached browser is a *default* profile, so this pass may have run inside your logged-in session: prefer a dedicated profile via --user-data-dir');
+        }
       } else {
         map.set(name, await ENGINES[name].launch({ headless: true, args: ENGINE_ARGS[name] }));
       }
@@ -305,21 +318,63 @@ const INIT = () => {
     new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__rh.longtask += e.duration; }).observe({ type: 'longtask', buffered: true });
   } catch {}
 };
+/**
+ * A context to automate in. Normally a fresh one, so the pass gets its own cookies, cache and HTTP
+ * headers. Attached over CDP a fresh context is still the right answer (an off-the-record window
+ * inside *their* browser, not a second browser), but an older Chromium build can refuse to make one
+ * over CDP — then its existing context is used, and two consequences are disclosed instead of being
+ * smuggled in: measurements share that browser's cache/session, and the trace headers are *not*
+ * installed there, because they would be sent from the operator's own future tabs to unrelated sites.
+ */
+let sharedDisclosed = false;
+function discloseShared() {
+  if (sharedDisclosed) return;
+  sharedDisclosed = true;
+  note('the attached browser would not create a separate automation context, so its existing context was reused: timings come from that shared cache/session and the traceparent headers were skipped');
+}
+
+/**
+ * Returns `{ c, shared }` and marks the context `c.own` so `closeCtx` below can tell a context
+ * ReadyHai made from the operator's own. `shared` is true when the browser's own context had to be
+ * used, which the caller acts on (no trace headers, no storage state).
+ */
+async function contextOn(b, extra = {}) {
+  try {
+    const c = await b.newContext(extra);
+    c.own = true;
+    return { c, shared: false };
+  } catch (e) {
+    const c = b.contexts()[0];
+    if (!c) throw e;
+    discloseShared();
+    c.own = false;
+    return { c, shared: true };
+  }
+}
+
 async function newCtx(extra = {}, engine = null) {
   const b = browsers.get(engine) || primary;
-  const c = await b.newContext({ viewport: { width: 1280, height: 800 }, ...extra });
+  const { c, shared } = await contextOn(b, { viewport: { width: 1280, height: 800 }, ...extra });
   c.setDefaultNavigationTimeout(NAV_TIMEOUT);
   c.setDefaultTimeout(NAV_TIMEOUT);
   const traceId = genTraceId();
   const spanId = genSpanId();
-  await c.setExtraHTTPHeaders({
-    'traceparent': `00-${traceId}-${spanId}-01`,
-    'tracestate': 'readyhai=runner:playwright',
-    'baggage': `readyhai.client=playwright,readyhai.target=${origin}`,
-  });
+  if (!shared) {
+    await c.setExtraHTTPHeaders({
+      'traceparent': `00-${traceId}-${spanId}-01`,
+      'tracestate': 'readyhai=runner:playwright',
+      'baggage': `readyhai.client=playwright,readyhai.target=${origin}`,
+    });
+  }
   await c.addInitScript(INIT);
+  if (shared && extra.storageState) {
+    note('a persona storage state could not be applied: the attached browser gave no separate context, so that journey ran in the browser\'s own session instead of the persona');
+  }
   return c;
 }
+
+/** Closes a context ReadyHai created; a borrowed one (the attached browser's own) is left open. */
+const closeCtx = (c) => (c && c.own === false ? Promise.resolve() : c.close());
 
 const browsers = await startup();
 const primary = browsers.get('chromium') || browsers.values().next().value;
@@ -409,6 +464,9 @@ while (queue.length && result.pages.length < maxPages && !expired()) {
   page.on('console', (m) => { if (m.type() === 'error' && rec.console_errors.length < 30) rec.console_errors.push(trunc(m.text())); });
   page.on('pageerror', (e) => { if (rec.page_errors.length < 30) rec.page_errors.push(trunc(e?.message ?? e)); });
   page.on('response', (r) => { if (r.status() >= 400 && rec.failed_requests.length < 50) rec.failed_requests.push({ url: trunc(r.url(), 300), status: r.status() }); });
+  // DevTools detail (source positions, CSP-blocked responses, request failures) is a bonus of the
+  // attached browser; unavailable on other engines, where the fields stay absent rather than empty.
+  const cdp = (wantVitals || ATTACHED) ? await attachDevtoolsSession(page, trunc) : undefined;
   try {
     const resp = await page.goto(url, { waitUntil: 'load' });
     rec.status = resp ? resp.status() : 0;
@@ -446,6 +504,9 @@ while (queue.length && result.pages.length < maxPages && !expired()) {
         const size = rs.reduce((t, e) => t + (e.transferSize || 0), 0) + (nav?.transferSize || 0);
         return { lcp_ms: Math.round(window.__rh?.lcp || 0), cls: +(window.__rh?.cls || 0).toFixed(4), longtask_ms: Math.round(window.__rh?.longtask || 0), transfer_bytes: size, requests: rs.length + 1 };
       });
+      // The DevTools-only additions (FCP, TBT, DCL/load, heap, slowest resources). Each is present
+      // only when this browser could derive it, so nothing here invents a 0 for an unmeasured metric.
+      Object.assign(rec.vitals, vitalsExtras(await page.evaluate(collectVitalsExtras).catch(() => null)));
     }
     if (wantA11y) {
       try {
@@ -458,13 +519,17 @@ while (queue.length && result.pages.length < maxPages && !expired()) {
     }
     if (wantResp) await responsive(page, rec);
     if (wantVisual) await visual(page, rec);
+    // JSON.stringify drops the undefined keys `collect()` returns for "nothing seen", so an
+    // unavailable DevTools field is absent in the output rather than an empty list.
+    if (cdp) Object.assign(rec, cdp.collect());
   } catch (e) {
     rec.page_errors.push(trunc(`navigation failed: ${String(e?.message ?? e).split('\n')[0]}`));
   }
+  if (cdp) await cdp.detach();
   result.pages.push(rec);
   await page.close();
 }
-await ctx.close();
+await closeCtx(ctx);
 if (expired()) note('global deadline reached; results partial');
 
 // ---------------------------------------------------------------- forms (nonprod only)
@@ -572,7 +637,7 @@ async function formsMode() {
     } catch (e) { note(`forms on ${pr.path}: ${trunc(e.message, 100)}`); }
     await page.close();
   }
-  await c.close();
+  await closeCtx(c);
 }
 
 // ---------------------------------------------------------------- journeys & self-healing locators
@@ -744,7 +809,7 @@ async function journeysMode() {
       if (initError) {
         rec.status = 'blocked';
         rec.message = initError;
-        for (const c of contexts.values()) await c.close().catch(() => {});
+        for (const c of contexts.values()) await closeCtx(c).catch(() => {});
         result.journeys.push(rec);
         continue;
       }
@@ -772,7 +837,7 @@ async function journeysMode() {
         }
       }
 
-      for (const c of contexts.values()) await c.close().catch(() => {});
+      for (const c of contexts.values()) await closeCtx(c).catch(() => {});
       result.journeys.push(rec);
       continue;
     }
@@ -800,7 +865,7 @@ async function journeysMode() {
         try { await c.tracing.stop({ path: `${OUT}/traces/${base_}.zip` }); rec.trace = `traces/${base_}.zip`; } catch {}
       }
       if (rec.status !== 'fail') await c.tracing.stop().catch(() => {});
-      await c.close();
+      await closeCtx(c);
       result.journeys.push(rec);
     }
   }
@@ -815,6 +880,8 @@ const wantCross = modes.has('cross_browser') && BROWSERS.length > 1;
 if (wantCross) {
   await crossBrowserMode({
     OUT, result, browsers, expired, note, slug, trunc, INIT, NAV_TIMEOUT,
+    contextOn,
+    closeCtx,
     vp: crossViewport(input),
     wanted: BROWSERS,
     engineOrder: ['chromium', ...BROWSERS.filter((b) => b !== 'chromium')],

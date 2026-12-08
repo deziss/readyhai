@@ -153,6 +153,28 @@ enum Cmd {
         /// Operator settings file: tool/plugin toggles ([integrations], [[toggle]])
         #[arg(long, env = "READYHAI_SETTINGS")]
         settings: Option<PathBuf>,
+        /// Browser engines to render UI pages with, comma separated: chromium, firefox, webkit.
+        /// Wins over READYHAI_UI_BROWSERS, which is only consulted when this flag is absent. An
+        /// unknown name is reported and dropped — it never replaces the engines that can run.
+        #[arg(long = "browsers", value_name = "LIST", value_delimiter = ',')]
+        browsers: Vec<String>,
+        /// Score every UI page with Lighthouse. `--lighthouse` forces it on, `--lighthouse=off`
+        /// forces it off; absent, READYHAI_LIGHTHOUSE decides, and absent that the profile decides
+        /// (on for Standard and deeper, off for Quick — the scanner throttles the app).
+        #[arg(
+            long = "lighthouse",
+            value_name = "on|off",
+            num_args = 0..=1,
+            default_missing_value = "on",
+            require_equals = true,
+            value_parser = clap::builder::BoolishValueParser::new()
+        )]
+        lighthouse: Option<bool>,
+        /// Rate the UI screenshots with the vision LLM (READYHAI_VL_URL / READYHAI_VL_MODEL,
+        /// qwen3-vl-8b by default). Advisory only: the rating and its findings can never change a
+        /// verdict. Without a VL endpoint the report says the rating was skipped, never score 0.
+        #[arg(long = "vl-ui")]
+        vl_ui: bool,
     },
     /// Test-account roles for `qa --roles`
     Roles {
@@ -465,6 +487,9 @@ fn run() -> anyhow::Result<u8> {
             no_tools,
             plugins,
             settings,
+            browsers,
+            lighthouse,
+            vl_ui,
         } => {
             let opts = ScanOpts {
                 target: url,
@@ -481,6 +506,9 @@ fn run() -> anyhow::Result<u8> {
                 roles,
                 journeys,
                 qa: true,
+                browsers,
+                lighthouse,
+                vl_ui,
                 ..Default::default()
             };
             let id = engine::new_run_id();

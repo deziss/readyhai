@@ -5,9 +5,12 @@ pub mod exporters;
 pub mod helpers;
 pub mod html;
 pub mod markdown;
+pub mod ui_sections;
 
 #[cfg(test)]
 pub(crate) mod tests;
+#[cfg(test)]
+pub(crate) mod tests_ui;
 
 #[allow(unused_imports)]
 pub use dispatch::{QA_FORMATS, owner_user, render_pdf, write_formats};

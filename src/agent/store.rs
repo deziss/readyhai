@@ -455,6 +455,9 @@ pub fn convert_engine_run_to_agent_report(r: &crate::model::Run) -> AgentRunRepo
         attestation: None,
         graph_telemetry: None,
         since_last_run: None,
+        // The QA report goes out verbatim: this endpoint is how a UI/UX rating, a
+        // Lighthouse audit or a cross-browser table reaches an API consumer at all.
+        qa: r.qa.clone(),
     }
 }
 
@@ -623,6 +626,28 @@ mod tests {
         let d = std::env::temp_dir().join(format!("rh-store-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
+    }
+
+    /// The Studio tab reads QA numbers through this endpoint. If the converter dropped the QA
+    /// report, the UI/UX rating, Lighthouse and cross-browser sections would exist only in the
+    /// HTML/Markdown files, so this pins that they reach the API — and that a non-QA run still
+    /// omits the key entirely instead of claiming an empty report.
+    #[test]
+    fn a_core_engine_qa_report_reaches_the_api_report() {
+        let mut run = crate::qa::report::tests::sample_run(crate::qa::model::Recommendation::Go);
+        run.checks = vec![];
+        let rep = convert_engine_run_to_agent_report(&run);
+        let qa = rep.qa.as_ref().expect("the QA report is carried through");
+        assert!(qa.ui_ux_rating.is_some() && qa.lighthouse.is_some());
+        let v = serde_json::to_value(&rep).unwrap();
+        assert_eq!(v["qa"]["cross_browser"]["engines"][2]["status"], "untested");
+
+        run.qa = None;
+        let v = serde_json::to_value(convert_engine_run_to_agent_report(&run)).unwrap();
+        assert!(
+            v.get("qa").is_none(),
+            "a run with no QA phase omits the key rather than faking one"
+        );
     }
 
     /// A stored, computed run whose only case fails an authz check (NO_GO).

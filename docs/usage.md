@@ -272,7 +272,16 @@ Expected native findings for `user-service` (from the audit): no `USER` and no `
 readyhai qa <url> [--repo DIR] [--spec FILE|URL] [--roles roles.toml] [--journeys FILE] [--scope scope.toml]
                   [--profile quick|standard|deep] [--policy P] [--config C] [--baseline B]
                   [--format LIST] [--out DIR] [--no-tools] [--plugins DIR]
+                  [--browsers LIST] [--lighthouse[=off]] [--vl-ui]
 ```
+
+The three UI/UX knobs and what beats what:
+
+| Flag | Does | Precedence |
+|---|---|---|
+| `--browsers chromium,firefox,webkit` | Drives each crawled page in every listed engine (`chromium`, `firefox`, `webkit`) | The flag wins; `READYHAI_UI_BROWSERS` is read only when the flag is absent. An unknown name is named in the report and dropped; it never replaces the engines that can run |
+| `--lighthouse` / `--lighthouse=off` | Lab-audits the key routes with Lighthouse | A value pinned in `READYHAI_LIGHTHOUSE` wins over the flag either way (it is the kill-switch); otherwise the flag decides, and otherwise the profile does (on from `standard` up, off for `quick`) |
+| `--vl-ui` | Rates this run's screenshots with the vision LLM | Needs `READYHAI_VL_URL` (or `READYHAI_LLM_URL`). Without an endpoint the report records that the rating was skipped — it never shows score 0 |
 
 `--roles` also reads `READYHAI_ROLES`, `--scope` reads `READYHAI_SCOPE`. The same scope policy applies as for `scan`: a public host needs no entry, an internal host must be listed, a host listed `prod` gets read-only tests. Full guide: [qa.md](qa.md).
 

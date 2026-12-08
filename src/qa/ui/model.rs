@@ -13,6 +13,59 @@ pub struct UiReport {
     pub state_graph: Option<UiStateGraph>,
     #[serde(default)]
     pub notes: Vec<String>,
+    /// Advisory VL vision-model UI/UX rating; `None` when no VL endpoint was configured.
+    #[serde(default)]
+    pub vl_rating: Option<UiUxRatingReport>,
+}
+
+/// Combined UI/UX score from the VL rater. Advisory: model text never changes a verdict.
+/// Uncaptured scores stay `None` — a missing number is never reported as a 0.
+#[derive(Debug, Clone, Default, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
+pub struct UiUxRatingReport {
+    #[serde(deserialize_with = "crate::qa::ui::vl_score::de_clamped_score")]
+    pub ui_score: Option<u8>,
+    #[serde(deserialize_with = "crate::qa::ui::vl_score::de_clamped_score")]
+    pub ux_score: Option<u8>,
+    #[serde(deserialize_with = "crate::qa::ui::vl_score::de_clamped_score")]
+    pub overall_score: Option<u8>,
+    pub grade: String,
+    pub dimensions: Option<UiUxDimensions>,
+    pub summary: String,
+    pub findings: Vec<VlUiFinding>,
+    /// `model @ viewport` for each rated shot; empty for a single-page rating.
+    pub sources: Vec<String>,
+}
+
+/// The seven rater dimensions, keys of `crate::agent::prompts::ui_ux::UI_UX_DIMENSIONS`.
+#[derive(Debug, Clone, Default, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
+pub struct UiUxDimensions {
+    #[serde(deserialize_with = "crate::qa::ui::vl_score::de_clamped_score")]
+    pub visual_hierarchy: Option<u8>,
+    #[serde(deserialize_with = "crate::qa::ui::vl_score::de_clamped_score")]
+    pub layout_and_spacing: Option<u8>,
+    #[serde(deserialize_with = "crate::qa::ui::vl_score::de_clamped_score")]
+    pub typography_and_readability: Option<u8>,
+    #[serde(deserialize_with = "crate::qa::ui::vl_score::de_clamped_score")]
+    pub color_and_contrast: Option<u8>,
+    #[serde(deserialize_with = "crate::qa::ui::vl_score::de_clamped_score")]
+    pub responsiveness_and_cross_browser: Option<u8>,
+    #[serde(deserialize_with = "crate::qa::ui::vl_score::de_clamped_score")]
+    pub accessibility_and_clarity: Option<u8>,
+    #[serde(deserialize_with = "crate::qa::ui::vl_score::de_clamped_score")]
+    pub navigation_and_flow: Option<u8>,
+}
+
+/// One observation from the VL rater — untrusted prose, never a verdict on its own.
+#[derive(Debug, Clone, Default, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
+pub struct VlUiFinding {
+    pub severity: String,
+    pub category: String,
+    pub title: String,
+    pub observation: String,
+    pub recommendation: String,
 }
 
 #[derive(Debug, Default, Deserialize, Clone)]
@@ -25,7 +78,7 @@ pub struct UiStateGraph {
     pub dead_ends: Vec<String>,
 }
 
-#[allow(dead_code)]
+#[allow(dead_code)] // carried in the model; not rendered yet
 #[derive(Debug, Default, Deserialize, Clone)]
 pub struct UiStateNode {
     pub id: String,
@@ -40,7 +93,7 @@ pub struct UiStateNode {
     pub dead_end: bool,
 }
 
-#[allow(dead_code)]
+#[allow(dead_code)] // carried in the model; not rendered yet
 #[derive(Debug, Default, Deserialize, Clone)]
 pub struct UiStateTransition {
     pub from: String,
@@ -69,6 +122,46 @@ pub struct UiPage {
     /// Chromium-only runs, which keeps older reports and fixtures byte-compatible.
     #[serde(default)]
     pub browser_results: BTreeMap<String, BrowserPageResult>,
+    /// Console/exception messages with the source position the browser gave (attached CDP only).
+    /// `None` means the browser did not offer that detail — not that the page logged nothing.
+    #[serde(default)]
+    pub console_positions: Option<Vec<UiConsolePosition>>,
+    /// Responses the browser itself refused (CSP, extension, request interception).
+    #[serde(default)]
+    pub blocked: Option<Vec<UiBlockedResponse>>,
+    /// Request-level failures reported by the network stack, which have no HTTP status to log.
+    #[serde(default)]
+    pub request_failures: Option<Vec<UiRequestFailure>>,
+}
+
+/// A console error plus where the browser said it came from. `at` is absent when the browser did
+/// not say, and is never guessed.
+#[derive(Debug, Default, Deserialize, Clone)]
+pub struct UiConsolePosition {
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub at: Option<String>,
+    #[serde(default)]
+    pub source: Option<String>,
+}
+
+/// A request the browser blocked before it reached the target.
+#[derive(Debug, Default, Deserialize, Clone)]
+pub struct UiBlockedResponse {
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub reason: String,
+}
+
+/// A request that failed at the network layer (`net::ERR_…`), so it never produced a response.
+#[derive(Debug, Default, Deserialize, Clone)]
+pub struct UiRequestFailure {
+    #[serde(default)]
+    pub error: String,
+    #[serde(default)]
+    pub r#type: Option<String>,
 }
 
 /// What one browser engine saw on one page. `error` is set instead of measurements when the
@@ -127,12 +220,48 @@ pub struct UiAxe {
     pub target: String,
 }
 
+/// What the browser measured on one page. `lcp_ms`/`cls` keep their historic non-optional shape
+/// because the existing report branches on `lcp_ms <= 0.0` for "not measurable". Everything added
+/// for the DevTools harvest is `Option`: an absent number is rendered "not measured", never 0, and
+/// a browser that cannot produce a metric must not look like it produced a fast one. `builder::devtools`
+/// renders each addition only when the browser actually reported it.
 #[derive(Debug, Default, Deserialize)]
 pub struct UiVitals {
     #[serde(default)]
     pub lcp_ms: f64,
     #[serde(default)]
     pub cls: f64,
+    /// First contentful paint (paint timing entry).
+    #[serde(default)]
+    pub fcp_ms: Option<f64>,
+    /// Total blocking time: longtask time beyond the 50 ms each task costs nobody.
+    #[serde(default)]
+    pub tbt_ms: Option<f64>,
+    #[serde(default)]
+    pub dom_content_loaded_ms: Option<f64>,
+    #[serde(default)]
+    pub load_ms: Option<f64>,
+    /// `performance.memory` — Chromium only, so usually absent in Firefox/WebKit.
+    #[serde(default)]
+    pub js_heap_used_bytes: Option<u64>,
+    #[serde(default)]
+    pub js_heap_total_bytes: Option<u64>,
+    /// Slowest resources this page loaded (duration, transfer size). Empty when the runner reported
+    /// none, which is also the case for a page whose resource timing buffer was already full.
+    #[serde(default)]
+    pub slow_resources: Vec<UiSlowResource>,
+}
+
+/// One resource the browser said it spent time on, longest first.
+#[derive(Debug, Default, Deserialize, Clone)]
+pub struct UiSlowResource {
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub duration_ms: Option<f64>,
+    /// 0 legitimately means "served from cache", so it is only ever read next to `duration_ms`.
+    #[serde(default)]
+    pub transfer_bytes: Option<u64>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -180,7 +309,7 @@ pub struct UiJourney {
     pub healed_locators: Vec<UiHealedLocator>,
 }
 
-#[allow(dead_code)]
+#[allow(dead_code)] // carried in the model; not rendered yet
 #[derive(Debug, Default, Deserialize, Clone)]
 pub struct UiHealedLocator {
     #[serde(default)]

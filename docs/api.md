@@ -76,7 +76,7 @@ All rows except `/health` require the bearer token.
 | GET | `/api/agent/status` | LLM health, latency, active model, `configured_models` (primary first, then fallbacks), `api_key_configured`, capabilities |
 | POST | `/api/agent/run` | Autonomous multi-agent QA run; returns the complete `AgentRunReport` |
 | GET | `/api/agent/runs` | All historical agent runs with scores, verdict, test counts |
-| GET | `/api/agent/runs/{id}` | Detailed report and execution traces for one agent run |
+| GET | `/api/agent/runs/{id}` | Detailed report and execution traces for one agent run. For a `readyhai qa` / `scan` run it also carries that run's QA report verbatim in `qa` (including `qa.ui_ux_rating`, `qa.lighthouse` and `qa.cross_browser`); the key is absent when the run had no QA phase |
 | DELETE | `/api/agent/runs/{id}` | Delete an agent run (and a core run of the same id); `409` while that run is executing |
 | POST | `/api/agent/runs/{id}/cancel` | Ask a running agent run to stop at its next step; `202 {"id","status":"cancelling"}`, `404` unknown id, `409` when the run is not running. No body |
 | POST | `/api/agent/runs/{id}/approve`, `/reject` | Sign-off; body `{"notes": "..."}` (max 2000 chars). The approver is the authenticated principal; a `user` field in the body is ignored. A `running` run cannot be signed off; a `cancelled` or `failed` run can only be rejected |

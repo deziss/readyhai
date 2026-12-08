@@ -8,9 +8,15 @@ Generates, renders, and exports QA run reports across formats: HTML (Jinja2 with
 - `helpers.rs`: Escaping, CSV formula injection defense, markdown sanitization, base64 data URIs.
 - `html.rs`: MiniJinja HTML template renderer (`qa-report.html.j2`), evidence staging, coverage matrices.
 - `markdown.rs`: Standalone Markdown report generator.
+- `ui_sections.rs`: The one wording for the three UI/UX sections (`ui_ux_rating`, `lighthouse`,
+  `cross_browser`). HTML, Markdown and the REST payload all render from these views, so they
+  cannot disagree, and an unmeasured value is the string `not measured` in every one of them.
 - `exporters.rs`: Issue tracker and test management exports (Jira, GitLab, TestRail, Xray).
 - `dispatch.rs`: Multi-format output dispatcher and Docker-based headless PDF renderer.
-- `tests.rs`: Comprehensive unit tests covering sanitization, exports, and injection defense.
+- `tests.rs`: Unit tests covering sanitization, exports, and injection defense, plus the sample
+  run fixtures (`sample_run`, `sample_qa`) shared with `tests_ui.rs`.
+- `tests_ui.rs`: Tests for the three UI/UX sections, incl. hostile model/page text and the
+  published JSON key names. `sample_qa` mounts its `hostile_*` fixtures, so treat the two as a pair.
 
 ## Public Interfaces
 - `qa_html(run: &Run, report_date: Option<&str>) -> Result<String>`

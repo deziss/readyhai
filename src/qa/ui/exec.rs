@@ -6,10 +6,14 @@ use super::builder::build;
 use super::image::{HINT, container_base, is_missing_image, origin, playwright_image, set_mode};
 use super::lh_run::{LhOpts, lh_disclosure, lh_enabled, lighthouse_run, merge_lighthouse};
 use super::lighthouse::Thresholds;
-use super::model::UiReport;
+use super::model::{UiReport, UiUxRatingReport};
+use super::vl_defects::defects_from_vl_rating;
+use super::vl_eval::{VL_SKIP_NOTE, rate_ui_ux_dir, vl_available};
+use super::wire;
 use crate::checks::Check;
 use crate::ctx::Ctx;
 use crate::model::{CheckOutput, CheckStatus, Finding, Profile, TargetKind};
+use crate::qa::model::Defect;
 use crate::tools::ToolSpec;
 
 /// Removes out/secrets on drop, so role cookies never outlive the run (even on error).
@@ -48,21 +52,26 @@ pub fn run(ctx: &Ctx) -> Result<CheckOutput> {
     std::fs::create_dir_all(&out)?;
 
     let standard = ctx.profile >= Profile::Standard;
-    // Engine matrix + optional CDP attach to the operator's own browser (READYHAI_CDP_URL):
-    // a reused browser gives real console/performance/devtools signal and the target sees one
-    // browser instead of three headless ones, which is the point of the attach.
+    // Engine matrix, and where Chromium comes from: either the runner image, or — when the operator
+    // opted in — a browser they already started, found through its DevTools endpoint. A reused
+    // browser gives real console/devtools/performance signal and the target sees one browser
+    // instead of three headless ones, which is the whole point of the attach.
+    // `--browsers` first, READYHAI_UI_BROWSERS second: an explicit flag on the command line wins,
+    // and the variable is what decides when the flag was absent.
     let sel = super::browsers::selection(
-        std::env::var("READYHAI_UI_BROWSERS").ok().as_deref(),
+        wire::engine_list(&qa.browsers)
+            .as_deref()
+            .or(std::env::var("READYHAI_UI_BROWSERS").ok().as_deref()),
         ctx.profile,
     );
-    let cdp = super::browsers::cdp_url(std::env::var("READYHAI_CDP_URL").ok().as_deref());
+    // `READYHAI_CDP_URL` wins outright; otherwise detection only runs with READYHAI_USE_USER_BROWSER
+    // set, and never beyond localhost.
+    let reuse = super::browsers::reuse::detect(std::env::var("READYHAI_CDP_URL").ok());
     // A localhost CDP endpoint is the host's browser, so the container needs the host gateway.
-    let attach = cdp.is_some();
-    let attach_local = cdp.as_deref().is_some_and(super::image::is_local);
-    let gw = gw || attach && attach_local;
-    let attach_cdp = cdp
-        .as_deref()
-        .map(|u| super::browsers::cdp_url_for_container(u, attach_local));
+    let endpoint = reuse.endpoint();
+    let attach_local = endpoint.is_some_and(|e| super::image::is_local(&e.url));
+    let gw = gw || attach_local;
+    let attach_cdp = endpoint.map(|e| super::browsers::cdp_url_for_container(&e.url, attach_local));
     let mut modes = vec!["crawl", "responsive", "a11y", "vitals"];
     if sel.engines.len() > 1 {
         modes.push("cross_browser");
@@ -120,9 +129,12 @@ pub fn run(ctx: &Ctx) -> Result<CheckOutput> {
         "nonprod": qa.nonprod, "roles": roles, "journeys": journeys,
         "visual_baseline_dir": "/out/visual-baseline", "axe": true,
         "browsers": sel.engines,
-        // The operator's browser listens on the host, so a localhost endpoint has to be
-        // rewritten or the runner inside the container can never reach it.
+        // The operator's browser listens on the host, so a localhost endpoint has to be rewritten
+        // or the runner inside the container can never reach it. `cdp_browser` carries who answered
+        // so the runner's own note names it instead of guessing from the version string.
         "cdp_url": attach_cdp.as_deref(),
+        "cdp_browser": endpoint.map(|e| e.label()),
+        "cdp_default_profile": endpoint.is_some_and(|e| e.default_profile),
     });
     let _ = std::fs::remove_file(out.join("qa-ui.json"));
     std::fs::write(
@@ -177,38 +189,48 @@ pub fn run(ctx: &Ctx) -> Result<CheckOutput> {
     };
     let env_label = format!("{env}: {url}");
     let mut built = build(&rep, &env_label, &unmap);
-    built
-        .notes
-        .push(super::browsers::note(&sel, attach_cdp.is_some()));
+    built.notes.push(super::browsers::note(&sel, &reuse));
     built.notes.extend(notes);
 
     // Lighthouse runs in its own container with a Chrome it launched itself: it needs to control
     // the process for CPU throttling, and the operator's READYHAI_CDP_URL browser would measure
     // that profile's extensions and cache instead of the product.
     let th = Thresholds::from_env();
-    if !lh_enabled(
-        std::env::var("READYHAI_LIGHTHOUSE").ok().as_deref(),
-        standard,
-    ) {
-        built.notes.push(if standard {
-            "UI Lighthouse not run: disabled by READYHAI_LIGHTHOUSE. Performance, best practices \
-             and SEO are untested, not passing."
-                .into()
-        } else {
-            "UI Lighthouse not run: it needs the standard profile (READYHAI_LIGHTHOUSE=1 forces \
-             it on). Performance, best practices and SEO are untested, not passing."
-                .into()
-        });
-    } else {
+    let lh_env = std::env::var("READYHAI_LIGHTHOUSE").ok();
+    // lh_run's gate answers for READYHAI_LIGHTHOUSE and the profile; the flag only decides on top
+    // of it, and never against a value the operator pinned in the environment.
+    let gate = lh_enabled(lh_env.as_deref(), standard);
+    let lh_on = wire::lh_choice(qa.lighthouse, lh_env.as_deref(), gate);
+    if !lh_on {
+        built.notes.push(wire::lh_skip_note(
+            qa.lighthouse,
+            lh_env.as_deref(),
+            standard,
+        ));
+    }
+    let mut lh_wire = None;
+    if lh_on {
         let opts = LhOpts::new(&cbase, &rep);
         let mut lh_notes_out = vec![];
         if let Some(lh) = lighthouse_run(ctx, &out, gw, &opts, &mut lh_notes_out) {
             built.notes.extend(lh_disclosure(&lh, &th, opts.throttled));
             merge_lighthouse(&mut built, &lh, &env_label, &unmap, &th);
+            lh_wire = Some(wire::lighthouse_wire(&lh));
         } else {
             built.notes.extend(lh_notes_out);
         }
     }
+
+    // Vision-model UI/UX rating (advisory), then the structured rollups the report and the API
+    // both read. Built here, in Rust, once: no renderer redoes this arithmetic.
+    let (vl_rating, vl_defects) = vl_rating(
+        qa.vl_ui,
+        &out.join("shots"),
+        rep.vl_rating.clone(),
+        &mut built.notes,
+    );
+    let cross_browser = wire::cross_browser_wire(&rep, &sel);
+    built.defects.extend(vl_defects);
 
     // Evidence → run_dir/artifacts/ui/, and first-run baseline.
     let art = ctx.run_dir.join("artifacts").join("ui");
@@ -252,6 +274,9 @@ pub fn run(ctx: &Ctx) -> Result<CheckOutput> {
             c.coverage.set(r, col, cell);
         }
         c.notes.extend(built.notes);
+        c.ui_ux_rating = vl_rating;
+        c.lighthouse = lh_wire;
+        c.cross_browser = cross_browser;
     });
     Ok(CheckOutput::findings(findings))
 }
@@ -268,4 +293,71 @@ pub fn checks() -> Vec<Check> {
         .qa()
         .tool("playwright"),
     ]
+}
+
+/// Labels a rating as model prose so no renderer can present it as a measurement.
+fn carry(r: &UiUxRatingReport, notes: &mut Vec<String>) -> (Option<UiUxRatingReport>, Vec<Defect>) {
+    notes.push(format!(
+        "UI/UX rating came from the vision model ({}): advisory only.",
+        crate::qa::ui::vl_eval::VL_PROVENANCE
+    ));
+    (Some(r.clone()), vec![])
+}
+
+/// Optional vision-model rating of this run's screenshots.
+///
+/// Advisory by contract: the rating and the defects derived from it are model prose, so they carry
+/// [`VL_PROVENANCE`] and can never flip a verdict. A run with no VL endpoint records the skip
+/// instead of inventing a score, and a rating that failed to parse is reported as a failure —
+/// never as a UI that scored 0.
+fn vl_rating(
+    enabled: bool,
+    shots_dir: &Path,
+    engine: Option<UiUxRatingReport>,
+    notes: &mut Vec<String>,
+) -> (Option<UiUxRatingReport>, Vec<Defect>) {
+    // A rating the UI engine itself produced is measured output and is carried either way.
+    let from_engine = engine.map(|r| carry(&r, notes));
+    if !enabled {
+        return from_engine.unwrap_or((None, vec![]));
+    }
+    if !vl_available() {
+        notes.push(VL_SKIP_NOTE.into());
+        return from_engine.unwrap_or((None, vec![]));
+    }
+    match rate_ui_ux_dir(shots_dir) {
+        Ok(Some(rating)) => {
+            // Findings are filed against the first rated shot; the rating lists every source.
+            let page = rating
+                .sources
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "rated screenshots".into());
+            let defects = defects_from_vl_rating(&rating, &page);
+            notes.push(format!(
+                "UI/UX rating came from the vision model ({}): advisory only, it adds advice and \
+                 cannot change the verdict.",
+                crate::qa::ui::vl_eval::VL_PROVENANCE
+            ));
+            (Some(rating), defects)
+        }
+        Ok(None) => {
+            if let Some(x) = from_engine {
+                return x;
+            }
+            notes.push(
+                "VL UI/UX rating skipped: no screenshot in this run was usable (the UI produced \
+                 none, or every capture was too large to read). No score exists."
+                    .into(),
+            );
+            (None, vec![])
+        }
+        Err(e) => {
+            notes.push(format!("VL UI/UX rating failed: {e:#}"));
+            if let Some(x) = from_engine {
+                return x;
+            }
+            (None, vec![])
+        }
+    }
 }

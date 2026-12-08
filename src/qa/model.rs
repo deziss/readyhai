@@ -377,6 +377,11 @@ pub struct QaCollector {
     pub merged: std::collections::BTreeMap<String, Vec<(String, String)>>,
     /// Rules a probe actually executed (pass or fail), used for WSTG coverage reporting.
     pub executed_rules: std::collections::BTreeSet<String>,
+    /// UI/UX rollups (VL rating, Lighthouse, cross-browser). Built once by the UI check and
+    /// carried into the report; `None` means that engine did not run, never that it scored 0.
+    pub ui_ux_rating: Option<crate::qa::ui::model::UiUxRatingReport>,
+    pub lighthouse: Option<crate::qa::ui::wire::LighthouseWire>,
+    pub cross_browser: Option<crate::qa::ui::wire::CrossBrowserWire>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -401,6 +406,15 @@ pub struct QaReport {
     pub risks: Vec<Risk>,
     pub exit_criteria: Vec<ExitCriterion>,
     pub notes: Vec<String>,
+    /// UI/UX rollups, built once by the UI check. Absent when that engine did not run — which is never reported as a 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_ux_rating: Option<crate::qa::ui::model::UiUxRatingReport>,
+    /// Lighthouse lab audit, 0–100 per category; absent when Lighthouse did not run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lighthouse: Option<crate::qa::ui::wire::LighthouseWire>,
+    /// Per-engine comparison; absent when fewer than two engines were driven.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cross_browser: Option<crate::qa::ui::wire::CrossBrowserWire>,
 }
 
 #[cfg(test)]

@@ -129,6 +129,20 @@ fn coverage_ctx(m: &CoverageMatrix) -> Value {
     json!({"columns": m.columns, "rows": rows, "truncated": m.rows.len().saturating_sub(MAX), "total": m.rows.len()})
 }
 
+/// The three UI/UX sections, as template data. `super::ui_sections` owns the wording, so the
+/// HTML report, the Markdown report and the API agree on what an unmeasured value says.
+fn to_ctx(v: impl serde::Serialize) -> Value {
+    serde_json::to_value(v).unwrap_or(Value::Null)
+}
+
+fn ui_sections_ctx(q: &crate::qa::model::QaReport) -> Value {
+    json!({
+        "ui_ux_rating": to_ctx(super::ui_sections::rating_view(q.ui_ux_rating.as_ref())),
+        "lighthouse": to_ctx(super::ui_sections::lighthouse_view(q.lighthouse.as_ref())),
+        "cross_browser": to_ctx(super::ui_sections::cross_browser_view(q.cross_browser.as_ref())),
+    })
+}
+
 pub fn qa_html(run: &Run, out: Option<&Path>) -> Result<String> {
     let q = run.qa.as_ref().ok_or_else(|| anyhow!("not a QA run"))?;
     let mut env = Environment::new();
@@ -180,6 +194,7 @@ pub fn qa_html(run: &Run, out: Option<&Path>) -> Result<String> {
         .map(|f| json!({"severity": f.severity.as_str(), "title": f.title, "location": f.location, "rule": f.rule}))
         .collect();
     let (rec, rec_class) = rec_text(q.recommendation);
+    let sections = ui_sections_ctx(q);
     let ctx = json!({
         "target": run.target.raw, "run_id": run.id, "date": run.started.get(..10).unwrap_or(&run.started),
         "version": run.version, "profile": lc(&run.profile), "mode": q.mode, "environment": q.environment,
@@ -188,6 +203,9 @@ pub fn qa_html(run: &Run, out: Option<&Path>) -> Result<String> {
         "scope": q.scope, "out_of_scope": q.out_of_scope, "roles": q.roles, "areas": areas, "techniques": techniques,
         "counts": q.counts, "bar": bar(&q.counts),
         "coverage": coverage_ctx(&q.coverage), "defects": defects,
+        "ui_ux_rating": sections["ui_ux_rating"],
+        "lighthouse": sections["lighthouse"],
+        "cross_browser": sections["cross_browser"],
         "risks": q.risks, "exit": q.exit_criteria,
         "categories": run.categories, "top_findings": non_qa,
         "errors": run.errors.iter().take(10).map(|e| json!({"count": e.count, "source": e.source, "signature": e.signature, "example": e.example})).collect::<Vec<_>>(),

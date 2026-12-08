@@ -1772,6 +1772,7 @@ fn hostile_report() -> AgentRunReport {
         attestation: None,
         graph_telemetry: None,
         since_last_run: None,
+        qa: None,
     };
     let mk = |id: &str, status: &str| CaseExecutionResult {
         blocked_reason: None,

@@ -40,6 +40,7 @@ pub fn markdown(run: &Run) -> Result<String> {
     }
     let c = &q.counts;
     m.push_str(&format!("## Results\n\n| Planned | Executed | Passed | Failed | Blocked | Skipped | Flaky |\n|---|---|---|---|---|---|---|\n| {} | {} | {} | {} | {} | {} | {} |\n\n", c.planned, c.executed, c.passed, c.failed, c.blocked, c.skipped, c.flaky));
+    m.push_str(&ui_sections_md(q));
     let ds = defects_sorted(q);
     m.push_str(&format!("## Defects ({})\n\n", ds.len()));
     if !ds.is_empty() {
@@ -107,4 +108,159 @@ pub fn markdown(run: &Run) -> Result<String> {
         md_inline(&run.version)
     ));
     Ok(m)
+}
+
+/// Table header + separator for `n` extra columns after the first.
+fn md_head(cols: &[&str]) -> String {
+    let mut h = String::from("|");
+    for c in cols {
+        h.push_str(&format!(" {c} |"));
+    }
+    h.push_str("\n|");
+    for _ in cols {
+        h.push_str("---|");
+    }
+    h.push('\n');
+    h
+}
+
+/// One Markdown table row: every cell escaped, so nothing can forge a row boundary.
+fn md_row(cells: &[String]) -> String {
+    let mut r = String::from("|");
+    for c in cells {
+        r.push_str(&format!(" {} |", md_cell(c)));
+    }
+    r.push('\n');
+    r
+}
+
+/// The UI/UX rating, Lighthouse and cross-browser sections in Markdown.
+///
+/// Every value that came from a model, a page or an engine goes through `md_cell`/`md_lines`, so no
+/// untrusted text can inject a heading, a table row or raw HTML. A number that was never measured
+/// prints "not measured" and a section that never ran says so — never 0, never silently absent.
+fn ui_sections_md(q: &crate::qa::model::QaReport) -> String {
+    use super::ui_sections as us;
+    let mut m = String::new();
+
+    m.push_str("## UI/UX rating\n\n");
+    match us::rating_view(q.ui_ux_rating.as_ref()) {
+        None => m.push_str("Not measured — no vision-model rating was produced for this run.\n\n"),
+        Some(r) => {
+            m.push_str(&format!(
+                "_Advisory only — rated by a model ({}), from this run's screenshots. It never changes a verdict._\n\n",
+                md_inline(r.provenance)
+            ));
+            m.push_str(&md_head(&["UI", "UX", "Overall", "Grade"]));
+            m.push_str(&md_row(&[r.ui, r.ux, r.overall, r.grade]));
+            if !r.dims.is_empty() {
+                m.push('\n');
+                m.push_str(&md_head(&["Dimension", "Score"]));
+                for d in &r.dims {
+                    m.push_str(&md_row(&[d.label.clone(), d.n.clone()]));
+                }
+            }
+            m.push('\n');
+            if !r.summary.trim().is_empty() {
+                m.push_str(&format!("{}\n\n", md_lines(&r.summary)));
+            }
+            if r.findings.is_empty() {
+                m.push_str("The model reported no findings.\n\n");
+            } else {
+                m.push_str(&md_head(&[
+                    "Severity",
+                    "Category",
+                    "Finding",
+                    "Observed",
+                    "Recommendation",
+                ]));
+                for f in &r.findings {
+                    m.push_str(&md_row(&[
+                        f.severity.clone(),
+                        f.category.clone(),
+                        f.title.clone(),
+                        f.observation.clone(),
+                        f.recommendation.clone(),
+                    ]));
+                }
+                m.push('\n');
+            }
+            if !r.sources.is_empty() {
+                m.push_str(&format!(
+                    "Rated from: {}\n\n",
+                    r.sources
+                        .iter()
+                        .map(|s| md_inline(s))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
+        }
+    }
+
+    m.push_str("## Lighthouse\n\n");
+    match us::lighthouse_view(q.lighthouse.as_ref()) {
+        None => m.push_str("Not measured — Lighthouse did not run for this target.\n\n"),
+        Some(l) => {
+            // The mean row and the per-page rows use the same columns; a category that was
+            // never scored shows "not measured" in both.
+            let mut cols: Vec<&str> = l.labels.to_vec();
+            cols.insert(0, "Pages audited");
+            if let Some(head) = &l.head {
+                m.push_str(&md_head(&cols));
+                let mut vals: Vec<String> = head.clone();
+                vals.insert(0, l.pages.len().to_string());
+                m.push_str(&md_row(&vals));
+                m.push('\n');
+            }
+            if l.pages.is_empty() {
+                m.push_str(&format!("{}\n\n", md_lines(&l.note)));
+            } else {
+                let mut page_cols: Vec<&str> = l.labels.to_vec();
+                page_cols.insert(0, "Page");
+                m.push_str(&md_head(&page_cols));
+                for p in &l.pages {
+                    let mut cells = vec![p.url.clone()];
+                    cells.extend(p.cells.iter().cloned());
+                    m.push_str(&md_row(&cells));
+                }
+                m.push('\n');
+            }
+            m.push_str(&format!("{}\n\n", md_lines(&l.note)));
+        }
+    }
+
+    m.push_str("## Cross-browser\n\n");
+    match us::cross_browser_view(q.cross_browser.as_ref()) {
+        None => m.push_str(
+            "Not measured — fewer than two browser engines were driven, so there is no comparison.\n\n",
+        ),
+        Some(c) => {
+            m.push_str(&md_head(&[
+                "Engine",
+                "Status",
+                "Max diff vs Chromium",
+                "Pages",
+                "Console errors",
+                "Page errors",
+            ]));
+            for e in &c.engines {
+                m.push_str(&md_row(&[
+                    e.engine.clone(),
+                    e.status.clone(),
+                    e.diff.clone(),
+                    e.pages.clone(),
+                    e.console_errors.clone(),
+                    e.page_errors.clone(),
+                ]));
+            }
+            m.push_str(&format!(
+                "\nCompared on {} page{}. {}\n\n",
+                c.pages,
+                if c.pages == 1 { "" } else { "s" },
+                md_lines(&c.note)
+            ));
+        }
+    }
+    m
 }

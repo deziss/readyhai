@@ -395,6 +395,9 @@ mod tests {
                 detail: String::new(),
             }],
             notes: vec![],
+            ui_ux_rating: None,
+            lighthouse: None,
+            cross_browser: None,
         }
     }
 

@@ -356,5 +356,10 @@ pub fn build(mut col: QaCollector, run: &Run, qa: &QaCtx, mode: &str) -> QaRepor
         risks: col.risks,
         exit_criteria,
         notes,
+        // UI/UX rollups the UI check measured; `None` here means that engine never ran, and the
+        // notes say why, so a report can never read "absent" as "scored nothing, passed".
+        ui_ux_rating: col.ui_ux_rating,
+        lighthouse: col.lighthouse,
+        cross_browser: col.cross_browser,
     }
 }

@@ -1,8 +1,10 @@
 mod cross_browser;
+mod devtools;
 mod journeys;
 mod pages;
 
 pub use cross_browser::process_cross_browser;
+// consumed through `super::devtools` from `pages.rs`
 pub use journeys::{process_forms, process_journeys, process_state_graph};
 pub use pages::process_pages;
 

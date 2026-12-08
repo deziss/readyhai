@@ -243,6 +243,7 @@ pub(crate) fn blank_report(
         attestation: None,
         graph_telemetry: None,
         since_last_run: None,
+        qa: None,
     }
 }
 

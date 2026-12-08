@@ -4,6 +4,8 @@ use crate::model::{Category, Severity};
 use crate::qa::model::*;
 use std::collections::BTreeMap;
 
+use super::devtools;
+
 pub fn process_pages(
     b: &mut B,
     rep: &UiReport,
@@ -207,8 +209,29 @@ pub fn process_pages(
                     b.out.defects[i].cases.push(id.clone());
                     failed.get_or_insert(b.out.defects[i].clone());
                 }
-                let act = format!("LCP {:.0} ms, CLS {:.3}", v.lcp_ms, v.cls);
-                b.result(&id, failed.as_ref(), act, vec![]);
+                let mut act = format!("LCP {:.0} ms, CLS {:.3}", v.lcp_ms, v.cls);
+                // A browser attached over CDP reports more than the headless baseline: FCP, DCL,
+                // load, TBT, heap and the slowest subresource. Shown as extra detail on the same
+                // case, and absent entirely when the runner did not collect it.
+                let extra = devtools::vitals_detail(v).unwrap_or_default();
+                let evidence: Vec<Evidence> = if extra.is_empty() {
+                    vec![]
+                } else {
+                    act.push_str(&format!("; {extra}"));
+                    vec![ev(
+                        EvidenceKind::Other,
+                        "devtools/vitals",
+                        &format!("{url}: {extra}"),
+                    )]
+                };
+                // A page can paint quickly and still freeze while it boots, so long-task time is
+                // judged separately from LCP.
+                let tbt = devtools::blocking_defect(b, v, &url, &path, &id);
+                let failed = match (failed, tbt) {
+                    (a, Some(t)) => a.or(Some(t)),
+                    (a, None) => a,
+                };
+                b.result(&id, failed.as_ref(), act, evidence);
                 m.set(
                     &path,
                     "vitals",
@@ -220,6 +243,9 @@ pub fn process_pages(
                 );
             }
         }
+
+        // Browser-level network/console detail, only collected when attached over CDP.
+        devtools::process_devtools(b, p, &url, &path, m);
 
         // visual
         if !p.shots.is_empty() {

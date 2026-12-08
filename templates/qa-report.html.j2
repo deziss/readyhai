@@ -96,6 +96,47 @@ footer{color:var(--muted);font-size:.8rem;margin:2rem 0}
 {% if coverage.truncated %}<p class="k">Showing 60 of {{ coverage.total }} rows; {{ coverage.truncated }} more are in the JSON report.</p>{% endif %}
 {% else %}<p class="k">No coverage recorded.</p>{% endif %}
 
+<h2 class="break">UI/UX rating (advisory)</h2>
+{% if ui_ux_rating %}
+<div class="adv"><b class="t">Model advice &mdash; {{ ui_ux_rating.provenance }}</b>
+<p>Scored by a vision model from the screenshots of this run. Advisory only: it never changes the verdict, and every number below came from the model, not from a measurement.</p>
+<div class="tw"><table>
+<tr><th>UI</th><th>UX</th><th>Overall</th><th>Grade</th>{% for d in ui_ux_rating.dims %}<th class="c">{{ d.label }}</th>{% endfor %}</tr>
+<tr>{% for v in [ui_ux_rating.ui, ui_ux_rating.ux, ui_ux_rating.overall, ui_ux_rating.grade] %}<td class="n">{{ v }}</td>{% endfor %}{% for d in ui_ux_rating.dims %}<td class="n">{{ d.n }}</td>{% endfor %}</tr>
+</table></div>
+{% if ui_ux_rating.summary %}<p>{{ ui_ux_rating.summary }}</p>{% endif %}
+{% if ui_ux_rating.findings %}<div class="tw"><table>
+<tr><th>Severity</th><th>Category</th><th>Finding</th><th>Observed</th><th>Recommendation</th></tr>
+{% for f in ui_ux_rating.findings %}<tr><td>{{ f.severity }}</td><td>{{ f.category }}</td><td>{{ f.title }}</td><td>{{ f.observation }}</td><td>{{ f.recommendation }}</td></tr>{% endfor %}
+</table></div>{% else %}<p class="k">The model reported no findings.</p>{% endif %}
+{% if ui_ux_rating.sources %}<p class="k">Rated from: {{ ui_ux_rating.sources|join(", ") }}</p>{% endif %}
+</div>
+{% else %}<p class="k">Not measured &mdash; no vision-model rating was produced for this run. Check the notes for why.</p>{% endif %}
+
+<h2>Lighthouse</h2>
+{% if lighthouse %}
+{% if lighthouse.head %}
+<div class="tw"><table>
+<tr><th>Audited</th>{% for c in lighthouse.labels %}<th class="c">{{ c }}</th>{% endfor %}</tr>
+<tr><td>{{ lighthouse.pages|length }} page{{ "s" if lighthouse.pages|length != 1 else "" }}</td>{% for v in lighthouse.head %}<td class="n">{{ v }}</td>{% endfor %}</tr>
+</table></div>
+{% if lighthouse.pages %}<div class="tw"><table>
+<tr><th>Page</th>{% for c in lighthouse.labels %}<th class="c">{{ c }}</th>{% endfor %}</tr>
+{% for p in lighthouse.pages %}<tr><td>{{ p.url }}</td>{% for v in p.cells %}<td class="n">{{ v }}</td>{% endfor %}</tr>{% endfor %}
+</table></div>{% endif %}
+{% if lighthouse.note %}<p class="k">{{ lighthouse.note }}</p>{% endif %}
+{% else %}<p class="k">{{ lighthouse.note }}</p>{% endif %}
+{% else %}<p class="k">Not measured &mdash; Lighthouse did not run for this target.</p>{% endif %}
+
+<h2>Cross-browser</h2>
+{% if cross_browser %}
+<div class="tw"><table>
+<tr><th>Engine</th><th>Status</th><th class="c">Max diff vs Chromium</th><th class="c">Pages</th><th class="c">Console errors</th><th class="c">Page errors</th></tr>
+{% for e in cross_browser.engines %}<tr><td>{{ e.engine }}</td><td class="{% if e.untested %}untested{% else %}{{ 'fail' if e.status == 'regression' else 'pass' }}{% endif %}">{{ e.status }}</td><td class="n">{{ e.diff }}</td><td class="n">{{ e.pages }}</td><td class="n">{{ e.console_errors }}</td><td class="n">{{ e.page_errors }}</td></tr>{% endfor %}
+</table></div>
+<p class="k">Compared on {{ cross_browser.pages }} page{{ "s" if cross_browser.pages != 1 else "" }}.{{ " " ~ cross_browser.note if cross_browser.note }}</p>
+{% else %}<p class="k">Not measured &mdash; fewer than two browser engines were driven, so there is no comparison.</p>{% endif %}
+
 <h2 class="break">Defects ({{ defects|length }})</h2>
 {% if defects %}
 <div class="tw"><table>

@@ -323,6 +323,9 @@ Any write route not explicitly classified is treated Admin-only (fail closed). T
 | `READYHAI_LLM_MODEL` | `qa`, `agent` | Model, or a comma-separated list (`READYHAI_LLM_MODELS` is an alias, read when this is unset). The first is primary; when a call to it fails (an error after its retries, a non-success status, an empty answer) the next one is tried, in order, within the same call. If every model fails the error names them all. Defaults per provider: `qwen3.8-flash-next` (vllm), `qwen2.5-coder` (ollama), `gpt-4.1`, `claude-sonnet-5-5`, `anthropic/claude-sonnet-5-5`. |
 | `READYHAI_LLM_ALLOW_CLOUD` | `qa`, `agent` | `1` / `true` required to send findings off-box: for cloud providers, **and** when `READYHAI_LLM_URL` points a local provider at a public host. Otherwise the config is refused with a message saying so. Not public: loopback, private (RFC 1918), link-local, unique-local and `100.64.0.0/10` addresses; `.local`, `.lan`, `.internal` (so `host.docker.internal`), `.localhost` and `.home.arpa` names; single-label names (`localhost`, `gpu-box`). Names are judged by spelling, never resolved. |
 | `READYHAI_LLM_TIMEOUT_SECS` | `qa`, `agent` | One fixed per-call timeout in whole seconds (1 to 3600). Unset or empty: each call gets `clamp(20 + max_tokens / 40, 30, 300)` seconds, so a 2k-token summary gets about 70 s and a 35k-token reasoning call 300 s. A call that times out is **not** repeated as it was: it is sent again with half the `max_tokens` (floor 1024) and no `reasoning_effort`, at most twice, and then the next model in `READYHAI_LLM_MODEL` is tried; a 5xx is retried once, then the next model; 429 honours `Retry-After`. The agent also sends one 1-token completion at the start of a run: its latency is shown in the run's LLM status, and an answer slower than 10 s (or none in time) caps the planner's thinking at the High tier (8192 tokens) with a run note. Gate and triage calls never reason (2048 tokens). |
+| `READYHAI_VL_URL` | `qa --vl-ui` | Base URL of the **vision-language** endpoint that rates UI screenshots (same URL rules and the same cloud guard as `READYHAI_LLM_URL`). Falls back to `READYHAI_LLM_URL`; with neither, `--vl-ui` records that the rating was skipped and no score is reported. |
+| `READYHAI_VL_MODEL` | `qa --vl-ui` | Vision model to rate with (default `qwen3-vl-8b`). A comma list works as it does for `READYHAI_LLM_MODEL`. |
+| `READYHAI_VL_API_KEY` | `qa --vl-ui` | Key for the vision endpoint; falls back to `READYHAI_LLM_API_KEY`. Never logged nor reported. |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY` | `qa`, `agent` | Provider keys, read only when that provider is selected and `READYHAI_LLM_API_KEY` is unset. |
 
 Empty values count as unset, so an `.env` file can list every name. `GET /api/agent/status` shows the primary `model`, the full `configured_models` list and whether a key is set (`api_key_configured`), never the key.
@@ -336,9 +339,12 @@ See [offline.md](offline.md#lan-llm-mode).
 | `READYHAI_ROLES` | `qa` | roles.toml path (fallback for `--roles`). |
 | `READYHAI_LICENSE_DENY` | `qa.release.licenses` | Extra denied licences, comma separated (added to `[license] deny`). |
 | `READYHAI_PLAYWRIGHT_IMAGE` | `qa.ui`, `tool.playwright`, PDF | Runner image. Else the local `readyhai/playwright-runner:local`, else `ghcr.io/deziss/readyhai-playwright-runner:latest`. |
-| `READYHAI_UI_BROWSERS` | `qa.ui` | Comma-separated engines for the UI cross-browser matrix: `chromium`, `firefox`, `webkit` (aliases `chrome`). Overrides the profile default (`Deep` = all three, otherwise Chromium only). Every engine re-visits every page, so it multiplies the load on the target. Unknown names are reported and ignored. |
+| `READYHAI_UI_BROWSERS` | `qa.ui` | Comma-separated engines for the UI cross-browser matrix: `chromium`, `firefox`, `webkit` (aliases `chrome`). Overrides the profile default (`Deep` = all three, otherwise Chromium only). `--browsers` wins over this variable, which is read only when the flag is absent. Every engine re-visits every page, so it multiplies the load on the target. Unknown names are reported and ignored. |
 | `READYHAI_CDP_URL` | `qa.ui` | `http://host:port` DevTools endpoint of an already-running Chromium-family browser to drive instead of launching one (`--remote-debugging-port=9222`). A localhost port is rewritten to the Docker host gateway. Playwright traces are unavailable while attached; the browser is left open. Lighthouse never uses this browser (see `READYHAI_LIGHTHOUSE`). |
-| `READYHAI_LIGHTHOUSE` | `qa.ui` | Lighthouse lab audit of key routes. On by default from the Standard profile up, off below it: `0` turns it off, `1` forces it on for Quick. It runs as a second container invocation on a Chrome Lighthouse launches itself — CPU throttling needs a browser it started, and an attached profile would measure that profile's extensions instead of the product — and it reloads each page several times, so it costs extra minutes. When off, the note says performance, best practices and SEO are untested, not passing. See [qa.md](qa.md#ui-testing-srcqairs--runnersplaywrightqamjs). |
+| `READYHAI_USE_USER_BROWSER` | `qa.ui` | `1`/`true`/`yes`/`on`: find a browser you already started instead of only using an explicit `READYHAI_CDP_URL`. With it set, ReadyHai reads each candidate profile's `DevToolsActivePort` file and then probes `GET /json/version` on localhost only (the conventional debug ports plus `READYHAI_CDP_PORTS`, 300 ms timeout each). Off by default, so scanning a third-party site never silently runs inside your logged-in browser. The report names which browser answered. See [Reusing your own browser](#reusing-your-own-browser-qaui). |
+| `READYHAI_CDP_PORTS` | `qa.ui` | Extra localhost ports to probe for a DevTools endpoint, comma/space separated (the conventional `9222,9223,9229,9333` are always probed first). Numbers outside 1024–29999, and `80`/`443`/`8080`/`8443`, are dropped: a typo can never point the probe at a real service. |
+| `READYHAI_CDP_USER_DIRS` | `qa` (`qa.ui`) | Extra Chromium `--user-data-dir` directories to look for a `DevToolsActivePort` file in (`:`-separated on Unix, `;` on Windows). Only that one file is read — never the profile database, cookies or history. |
+| `READYHAI_LIGHTHOUSE` | `qa.ui` | Lighthouse lab audit of key routes. On by default from the Standard profile up, off below it: `0` turns it off, `1` forces it on for Quick. **A value pinned here wins over `--lighthouse` either way** — the flag can only decide when this variable is unset or unparseable, because this is the kill-switch. When the audit is skipped either way, the note says which knob skipped it. It runs as a second container invocation on a Chrome Lighthouse launches itself — CPU throttling needs a browser it started, and an attached profile would measure that profile's extensions instead of the product — and it reloads each page several times, so it costs extra minutes. When off, the note says performance, best practices and SEO are untested, not passing. See [qa.md](qa.md#ui-testing-srcqairs--runnersplaywrightqamjs). |
 | `READYHAI_LH_MIN_PERF`, `READYHAI_LH_MIN_A11Y`, `READYHAI_LH_MIN_BP`, `READYHAI_LH_MIN_SEO` | `qa.ui` | Lighthouse category score bars, in that order (default `0.80`, `0.90`, `0.80`, `0.80`). `0.8`, `80` and `80%` all mean 80%. Unparseable or out-of-range input keeps the default on purpose, so a typo in the environment cannot silently switch an audit off. |
 | `READYHAI_LH_MAX_PAGES` | `qa.ui` | Routes Lighthouse audits per run: the site root plus discovered pages (default 3, hard cap 10). Pages past the cap are noted as untested, not audited. |
 | `READYHAI_LH_DESKTOP` | `qa.ui` | `1` audits with desktop emulation instead of Lighthouse's throttled mobile profile. Those scores are then not comparable to Lighthouse mobile numbers, and the report says so. |
@@ -389,6 +395,42 @@ A run is bounded by a `RunBudget`: steps (executed cases), requests (every HTTP 
 The lead divides these into per-area slices; the rate limit stays global. A limit that binds ends the run early, records why (`stopped`) and marks the unrun cases SKIPPED, which lowers coverage.
 
 ## QA configuration
+
+### Reusing your own browser (`qa.ui`)
+The UI pass normally launches throwaway headless browsers inside the runner container. Attaching to
+a Chromium-family browser **you** started instead costs the target fewer connections (one warm
+browser instead of up to three headless ones), costs the machine no second browser, and is the only
+way a run sees a real profile's console output, blocked requests and timings.
+
+Set `READYHAI_USE_USER_BROWSER=1`, or name the endpoint outright with `READYHAI_CDP_URL` (which
+always wins and never needs the scan). Then start the browser with a **dedicated profile**:
+
+```bash
+# Linux
+google-chrome --remote-debugging-port=9222 --user-data-dir="$HOME/.readyhai-cdp"
+# macOS
+"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+  --remote-debugging-port=9222 --user-data-dir="$HOME/.readyhai-cdp"
+# Windows (PowerShell)
+& "$env:ProgramFiles\Google\Chrome\Application\chrome.exe" --remote-debugging-port=9222 --user-data-dir="$env:LOCALAPPDATA\readyhai-cdp"
+```
+
+Why the dedicated profile matters: a DevTools endpoint grants full control of that browser, so a
+scan of somebody else's site must not run inside your logged-in session. ReadyHai therefore:
+
+* never reads the profile database, cookies or history (only the one-line `DevToolsActivePort` file);
+* sends no cookie, header or credential to the endpoint — a probe is one bare `GET /json/version`;
+* never contacts a remote host on its own: detection is localhost-only, and a non-local endpoint is
+  possible solely by typing `READYHAI_CDP_URL` yourself;
+* will not reuse a browser from an ordinary daily-use profile without saying so — if the endpoint it
+  found belongs to a stock profile directory, the report note states that the pass may have run
+  inside your logged-in session.
+
+Because it is a warm, un-throttled, extension-carrying browser, its LCP/FCP/TBT numbers are **not**
+comparable with the Lighthouse lab audit, which deliberately runs in a Chrome of its own under CPU
+throttling. The report states which browser answered and that it was yours. Metrics that browser
+cannot produce are reported as not measured, never as 0. Firefox and WebKit still come from the
+runner image: they expose no CDP endpoint to attach to.
 
 ### roles.toml
 Test accounts for `readyhai qa --roles` (or `READYHAI_ROLES`). Keep it outside the target repo, `chmod 600`. Per `[[role]]`: `name` (`[A-Za-z0-9_-]`, unique), `auth` (`bearer|basic|header|cookie|none`), `token_env`, `header_name` (default `X-API-Key`), `username_env`/`password_env`, `storage_state` (path relative to roles.toml), `allow`/`deny` glob lists. Values are env-var **names**; secrets are read at request time. Schema and example: [qa.md](qa.md#rolestoml).

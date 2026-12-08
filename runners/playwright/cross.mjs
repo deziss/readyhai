@@ -33,11 +33,16 @@ const measure = (page) => page.evaluate(() => {
 });
 
 async function crossPage(ctx, engine, url) {
-  const { OUT, browsers, vp, NAV_TIMEOUT, slug, trunc, INIT } = ctx;
+  // `contextOn` is qa.mjs's helper: it makes a fresh context and falls back to the browser's own
+  // only when attached to a build that will not create one over CDP, so an attached run does not
+  // fail the whole matrix on the first page.
+  const { OUT, browsers, vp, NAV_TIMEOUT, slug, trunc, INIT, contextOn, closeCtx } = ctx;
   const res = { engine, overflow: false, small_targets: 0, console_errors: 0, page_errors: 0 };
   const samples = [];
   const remember = (m) => { if (samples.length < 3) samples.push(trunc(m, 200)); };
-  const c = await browsers.get(engine).newContext({ viewport: vp });
+  const open = contextOn || (async (b, o) => { const c = await b.newContext(o); c.own = true; return { c, shared: false }; });
+  const dispose = closeCtx || ((c) => c.close());
+  const { c } = await open(browsers.get(engine), { viewport: vp });
   c.setDefaultNavigationTimeout(NAV_TIMEOUT);
   c.setDefaultTimeout(NAV_TIMEOUT);
   await c.addInitScript(INIT);
@@ -60,7 +65,7 @@ async function crossPage(ctx, engine, url) {
     res.error = trunc(String(e?.message ?? e).split('\n')[0], 200);
   }
   if (samples.length) res.samples = samples;
-  await c.close();
+  await dispose(c);
   return res;
 }
 

@@ -198,12 +198,14 @@ pub fn scan(opts: &ScanOpts, run_id: &str) -> Result<Run> {
         if !nonprod {
             notes.push("QA: host is tagged env = \"prod\" in scope.toml — read-only testing (no writes, forms, load or fault injection)".into());
         }
-        Some(crate::qa::QaCtx::new(
-            roles,
-            opts.openapi.clone(),
-            opts.journeys.clone(),
-            nonprod,
-        ))
+        let mut qctx =
+            crate::qa::QaCtx::new(roles, opts.openapi.clone(), opts.journeys.clone(), nonprod);
+        // UI knobs travel from the CLI to the UI check through the QA context (assigning them
+        // here is what keeps `QaCtx::new`'s signature stable for its other callers).
+        qctx.browsers = opts.browsers.clone();
+        qctx.lighthouse = opts.lighthouse;
+        qctx.vl_ui = opts.vl_ui;
+        Some(qctx)
     } else {
         None
     };

@@ -321,6 +321,12 @@ pub struct AgentRunReport {
     /// by itself (only an explicit, unexpired acceptance does).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since_last_run: Option<crate::agent::memory::SinceLastRun>,
+    /// The core engine's QA report, when this run was one (None for an agent run or a scan with
+    /// no QA phase). Carried through verbatim so `GET /api/agent/runs/{id}` exposes the UI/UX
+    /// rating, Lighthouse and cross-browser sections the report files also render. Advisory data
+    /// keeps its provenance inside; copying it changes no verdict.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qa: Option<crate::qa::model::QaReport>,
 }
 
 // ---------------------------------------------------------------- the lead and its area workers

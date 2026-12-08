@@ -38,6 +38,13 @@ pub struct QaCtx {
     pub collector: Mutex<QaCollector>,
     pub max_requests: usize,
     pub rps: f64,
+    /// Browser engines asked for with `--browsers`. Empty when the flag was absent, which leaves
+    /// the decision to `READYHAI_UI_BROWSERS` and the profile.
+    pub browsers: Vec<String>,
+    /// `--lighthouse`: `None` = undecided (env, then profile), `Some(true/false)` = the operator.
+    pub lighthouse: Option<bool>,
+    /// `--vl-ui`: rate the screenshots with the VL endpoint. Advisory only, never a verdict.
+    pub vl_ui: bool,
     requests: AtomicUsize,
     last: Mutex<Option<Instant>>,
 }
@@ -57,6 +64,12 @@ impl QaCtx {
             collector: Mutex::new(QaCollector::default()),
             max_requests: 2000,
             rps: 5.0,
+            // CLI knobs default to "the operator said nothing": the env var and the profile
+            // decide. The orchestrator assigns them from ScanOpts right after construction,
+            // which keeps every test call site of `new` unchanged.
+            browsers: Vec::new(),
+            lighthouse: None,
+            vl_ui: false,
             requests: AtomicUsize::new(0),
             last: Mutex::new(None),
         }

@@ -3,6 +3,7 @@ use super::exporters::{gitlab_json, jira_csv, jira_description, testrail_csv, xr
 use super::helpers::{b64, csv_field, jira_code, jira_priority, jira_text, md_fence, md_inline};
 use super::html::qa_html;
 use super::markdown::markdown;
+use super::tests_ui::{hostile_cross_browser, hostile_lighthouse, hostile_rating};
 use crate::model::{Category, FindingStatus, Profile, Run, Severity, Target, TargetKind, Verdict};
 use crate::qa::model::{
     Area, CaseSource, Cell, CoverageMatrix, Defect, Evidence, EvidenceKind, ExitCriterion,
@@ -95,6 +96,9 @@ pub(crate) fn sample_qa(rec: Recommendation) -> QaReport {
             detail: "1 open".into(),
         }],
         notes: vec!["perf p95=120ms".into()],
+        ui_ux_rating: Some(hostile_rating()),
+        lighthouse: Some(hostile_lighthouse()),
+        cross_browser: Some(hostile_cross_browser()),
     }
 }
 
