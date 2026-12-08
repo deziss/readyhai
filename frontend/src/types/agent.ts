@@ -1,3 +1,5 @@
+import type { QaUiAudit } from "@/types/scans";
+
 export type ModelTier = "low" | "medium" | "high" | "max" | "max_pro";
 
 /** Why a case could not produce evidence (BLOCKED / NOT_APPLICABLE). Backend spelling. */
@@ -456,4 +458,10 @@ export interface AgentRunRecord {
   requester_ip?: string | null;
   requester_ip_type?: string | null;
   allowlist_guidance?: string | null;
+  /**
+   * UI/UX sections of the QA report, nested under `qa` the way `Run.qa` serializes them. The agent
+   * endpoint (`AgentRunReport`) does not emit `qa` yet, so this stays undefined and the UI/UX tab
+   * shows its "did not run" state until the backend adds the field.
+   */
+  qa?: QaUiAudit | null;
 }

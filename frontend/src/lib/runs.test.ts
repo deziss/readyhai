@@ -20,6 +20,7 @@ import {
   numOrNull,
   runCases,
   runEndedEarly,
+  runUiAudit,
   signOffBlockedReason,
 } from "./runs";
 import { NOT_EVALUATED_LEDGER } from "./testFixtures";
@@ -309,5 +310,32 @@ describe("case results with the new statuses", () => {
     } as AgentRunRecord);
     expect(cases[0].status).toBe("NOT_APPLICABLE");
     expect(cases[0].blocked_reason).toBe("no_surface");
+  });
+});
+
+describe("runUiAudit", () => {
+  const RATING = { overall_score: 78, grade: "C" };
+  const LIGHTHOUSE = { performance: 46 };
+  const CROSS = { engines: [{ engine: "chromium", status: "pass" }] };
+
+  it("reads all three sections from the nested qa object", () => {
+    const run = { id: "r1", qa: { ui_ux_rating: RATING, lighthouse: LIGHTHOUSE, cross_browser: CROSS } };
+    expect(runUiAudit(run)).toEqual({ uiUxRating: RATING, lighthouse: LIGHTHOUSE, crossBrowser: CROSS });
+  });
+
+  it("yields three nulls for a run with no qa object, so the panel says \"did not run\"", () => {
+    expect(runUiAudit({ id: "r1" })).toEqual({ uiUxRating: null, lighthouse: null, crossBrowser: null });
+    expect(runUiAudit({ id: "r2", qa: null })).toEqual({ uiUxRating: null, lighthouse: null, crossBrowser: null });
+  });
+
+  it("keeps the sections a run reported and nulls the ones it did not", () => {
+    const audit = runUiAudit({ qa: { lighthouse: LIGHTHOUSE } });
+    expect(audit.lighthouse).toEqual(LIGHTHOUSE);
+    expect(audit.uiUxRating).toBeNull();
+    expect(audit.crossBrowser).toBeNull();
+  });
+
+  it("never invents a UI/UX section from unrelated run fields", () => {
+    expect(runUiAudit({ readiness_score: 90, gate_verdict: "GO" }).uiUxRating).toBeNull();
   });
 });

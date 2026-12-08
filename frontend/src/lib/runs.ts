@@ -10,6 +10,7 @@ import type {
   TestCaseResult,
   ThreatFinding,
 } from "@/types/agent";
+import type { CrossBrowserSummary, LighthouseReport, UiUxRating } from "@/types/scans";
 
 /**
  * Helpers that turn backend run data into UI data WITHOUT inventing values.
@@ -390,6 +391,27 @@ export function runDefectCount(run: AgentRunRecord): number | null {
 
 export function runId(run: AgentRunRecord): string | null {
   return run.id || run.run_id || null;
+}
+
+/** The three UI/UX sections the UI/UX tab renders; each stays null when the run did not report it. */
+export interface RunUiAudit {
+  uiUxRating: UiUxRating | null;
+  lighthouse: LighthouseReport | null;
+  crossBrowser: CrossBrowserSummary | null;
+}
+
+/**
+ * UI/UX sections of a run's QA report. They nest under `qa` (that is how `Run.qa` serializes), and
+ * the agent run endpoint may omit `qa` entirely, so a missing section stays null and the panel shows
+ * "did not run" instead of a zero score.
+ */
+export function runUiAudit(run: AgentRunRecord): RunUiAudit {
+  const qa = run.qa;
+  return {
+    uiUxRating: qa?.ui_ux_rating ?? null,
+    lighthouse: qa?.lighthouse ?? null,
+    crossBrowser: qa?.cross_browser ?? null,
+  };
 }
 
 /**

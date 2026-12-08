@@ -31,8 +31,10 @@ import {
   runDefectCount,
   runId as getRunId,
   runThreats,
+  runUiAudit,
   strOrNull,
 } from "@/lib/runs";
+import type { RunUiAudit } from "@/lib/runs";
 import type {
   AgentRunRecord,
   ModelTier,
@@ -73,6 +75,9 @@ export default function Home() {
   const [threats, setThreats] = useState<ThreatFinding[]>([]);
   const [evidenceLedger, setEvidenceLedger] = useState<EvidenceLedger | null>(null);
   const [defectCount, setDefectCount] = useState<number | null>(null);
+  // UI/UX (rating / Lighthouse / cross-browser) sections of the loaded run. Backend-gated: the agent
+  // run endpoint does not emit `qa` yet, so these stay null and the UI/UX tab shows "did not run".
+  const [uiAudit, setUiAudit] = useState<RunUiAudit>({ uiUxRating: null, lighthouse: null, crossBrowser: null });
   const [currentRunId, setCurrentRunId] = useState<string | null>(null);
   const [activeTasks, setActiveTasks] = useState<ActiveTaskItem[]>([]);
 
@@ -373,6 +378,7 @@ export default function Home() {
     setThreats([]);
     setEvidenceLedger(null);
     setDefectCount(null);
+    setUiAudit({ uiUxRating: null, lighthouse: null, crossBrowser: null });
     setDiscoveredData(null);
 
     const id = getRunId(run);
@@ -409,6 +415,8 @@ export default function Home() {
 
     setThreats(runThreats(fullRun));
     setDefectCount(runDefectCount(fullRun));
+    // UI/UX sections come from the nested `qa` object; null sections render "did not run".
+    setUiAudit(runUiAudit(fullRun));
 
     // Evidence ledger: only what the backend reported. No default score, verdict or pillar text.
     setEvidenceLedger(buildLedger(fullRun));
@@ -615,6 +623,9 @@ export default function Home() {
                 isCrawling={isCrawling}
                 onTestEndpoint={handleTestEndpoint}
                 onOpenAgentHistory={() => setActiveView("agent_history")}
+                uiUxRating={uiAudit.uiUxRating}
+                lighthouse={uiAudit.lighthouse}
+                crossBrowser={uiAudit.crossBrowser}
               />
             </div>
           </div>

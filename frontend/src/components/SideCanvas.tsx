@@ -19,6 +19,7 @@ import {
   X,
   Search,
   Play,
+  LayoutTemplate,
 } from "lucide-react";
 import type {
   AgentRunRecord,
@@ -44,6 +45,8 @@ import { VerdictBadge } from "./VerdictBadge";
 import { NextStepsCard, PillarCard } from "./LedgerPanels";
 import { Scenarios } from "./Scenarios";
 import { AutoRemediationCard } from "./AutoRemediationCard";
+import { UiUxAuditPanel } from "./UiUxAuditPanel";
+import type { CrossBrowserSummary, LighthouseReport, UiUxRating } from "@/types/scans";
 
 interface SideCanvasProps {
   testCases: TestCaseResult[];
@@ -60,6 +63,12 @@ interface SideCanvasProps {
   isCrawling?: boolean;
   onTestEndpoint?: (path: string, method?: string) => Promise<void>;
   onOpenAgentHistory?: () => void;
+  /** UI/UX rating from the QA scan; absent when the scan did not rate the UI. */
+  uiUxRating?: UiUxRating | null;
+  /** Lighthouse lab audit; absent when Lighthouse did not run. */
+  lighthouse?: LighthouseReport | null;
+  /** Cross-browser comparison; absent when only one engine was driven. */
+  crossBrowser?: CrossBrowserSummary | null;
 }
 
 /** "NO_GO" / "PASS" / "critical" -> "No go" / "Pass" / "Critical". */
@@ -91,8 +100,13 @@ export function SideCanvas({
   isCrawling = false,
   onTestEndpoint,
   onOpenAgentHistory,
+  uiUxRating,
+  lighthouse,
+  crossBrowser,
 }: SideCanvasProps) {
-  const [activeTab, setActiveTab] = useState<"scenarios" | "routes" | "ledger" | "triage" | "history">("scenarios");
+  const [activeTab, setActiveTab] = useState<"scenarios" | "routes" | "ledger" | "triage" | "uiux" | "history">(
+    "scenarios"
+  );
   const [testingPath, setTestingPath] = useState<string | null>(null);
   const [isTestingAll, setIsTestingAll] = useState(false);
   const [testAllProgress, setTestAllProgress] = useState<{ current: number; total: number; path: string } | null>(null);
@@ -160,6 +174,7 @@ export function SideCanvas({
     { id: "routes", label: "Discovered routes", icon: Network, count: discoveredRoutes.length },
     { id: "ledger", label: "Evidence ledger", icon: ShieldCheck },
     { id: "triage", label: "Threat triage", icon: AlertTriangle, count: threats.length, countTone: "bg-rh-nogo/15 text-rh-nogo" },
+    { id: "uiux", label: "UI/UX", icon: LayoutTemplate },
     { id: "history", label: "Runs history", icon: Clock },
   ];
 
@@ -586,6 +601,13 @@ export function SideCanvas({
               ))}
             </div>
           )}
+        </div>
+      )}
+
+      {/* UI/UX rating, Lighthouse and cross-browser comparison */}
+      {activeTab === "uiux" && (
+        <div className="p-4 min-h-0 overflow-y-auto flex-1 flex flex-col gap-3" role="tabpanel">
+          <UiUxAuditPanel uiUxRating={uiUxRating} lighthouse={lighthouse} crossBrowser={crossBrowser} />
         </div>
       )}
 
