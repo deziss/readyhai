@@ -336,6 +336,8 @@ See [offline.md](offline.md#lan-llm-mode).
 | `READYHAI_ROLES` | `qa` | roles.toml path (fallback for `--roles`). |
 | `READYHAI_LICENSE_DENY` | `qa.release.licenses` | Extra denied licences, comma separated (added to `[license] deny`). |
 | `READYHAI_PLAYWRIGHT_IMAGE` | `qa.ui`, `tool.playwright`, PDF | Runner image. Else the local `readyhai/playwright-runner:local`, else `ghcr.io/deziss/readyhai-playwright-runner:latest`. |
+| `READYHAI_UI_BROWSERS` | `qa.ui` | Comma-separated engines for the UI cross-browser matrix: `chromium`, `firefox`, `webkit` (aliases `chrome`). Overrides the profile default (`Deep` = all three, otherwise Chromium only). Every engine re-visits every page, so it multiplies the load on the target. Unknown names are reported and ignored. |
+| `READYHAI_CDP_URL` | `qa.ui` | `http://host:port` DevTools endpoint of an already-running Chromium-family browser to drive instead of launching one (`--remote-debugging-port=9222`). A localhost port is rewritten to the Docker host gateway. Playwright traces are unavailable while attached; the browser is left open. |
 | `READYHAI_GITHUB_TOKEN` | `tool.scorecard` | GitHub token for OpenSSF Scorecard (passed to the container by name as `GITHUB_AUTH_TOKEN`). Without it the check is skipped. |
 | `READYHAI_OFFLINE` | all | `1`/`true`: no pulls, no DB updates, no `bundle export`; the LAN LLM still works (mode `offline+lan-llm`). |
 | `READYHAI_BUNDLE_TOOLS` | `bundle export` | Comma-separated tool names to restrict the bundle. |

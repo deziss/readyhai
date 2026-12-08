@@ -356,3 +356,146 @@ fn test_multi_persona_journey_reporting() {
     assert_eq!(res.status, ResultStatus::Pass);
     assert_eq!(res.actual, "all steps passed");
 }
+
+#[test]
+fn cross_browser_diff_and_errors_emit_qa_ui_findings() {
+    let json = r#"{
+      "pages": [{
+        "url": "http://localhost:3000/",
+        "path": "/",
+        "status": 200,
+        "browser_results": {
+          "chromium": { "engine": "chromium", "overflow": false, "console_errors": 0, "shot": "shots/chromium-1366.png" },
+          "firefox":  { "engine": "firefox",  "overflow": true,  "console_errors": 1, "shot": "shots/firefox-1366.png", "diff_ratio_vs_chromium": 0.14 },
+          "webkit":   { "engine": "webkit",   "overflow": false, "console_errors": 0, "shot": "shots/webkit-1366.png",  "diff_ratio_vs_chromium": 0.02 }
+        }
+      }]
+    }"#;
+    let rep: UiReport = serde_json::from_str(json).unwrap();
+    let built = build(&rep, "http://localhost:3000", &|s| s.to_string());
+    assert!(built
+        .defects
+        .iter()
+        .any(|d| d.rule == "qa.ui.cross_browser_regression"));
+    assert!(
+        built
+            .defects
+            .iter()
+            .any(|d| d.rule == "qa.ui.cross_browser_error")
+    );
+}
+
+#[test]
+fn a_browser_that_failed_to_launch_is_reported_not_silently_dropped() {
+    let json = r#"{
+      "pages": [{
+        "url": "http://localhost:3000/",
+        "path": "/",
+        "status": 200,
+        "browser_results": {
+          "chromium": { "engine": "chromium", "overflow": false },
+          "webkit":   { "engine": "webkit", "error": "browserType.launch: Executable doesn't exist" }
+        }
+      }]
+    }"#;
+    let rep: UiReport = serde_json::from_str(json).unwrap();
+    let built = build(&rep, "http://localhost:3000", &|s| s.to_string());
+    // An unrunnable engine is an untested cell, never a pass, and must carry the reason.
+    let note = built.notes.join("\n");
+    assert!(note.contains("webkit"), "{note}");
+    assert!(note.contains("didn't run"), "{note}");
+    assert!(
+        !built
+            .defects
+            .iter()
+            .any(|d| d.rule == "qa.ui.cross_browser_error"),
+        "a launch failure is not a page error"
+    );
+}
+
+#[test]
+fn a_single_chromium_result_does_not_invent_cross_browser_findings() {
+    let json = r#"{
+      "pages": [{
+        "url": "http://localhost:3000/",
+        "path": "/",
+        "status": 200,
+        "browser_results": { "chromium": { "engine": "chromium", "overflow": false } }
+      }]
+    }"#;
+    let rep: UiReport = serde_json::from_str(json).unwrap();
+    let built = build(&rep, "http://localhost:3000", &|s| s.to_string());
+    assert!(
+        !built
+            .defects
+            .iter()
+            .any(|d| d.rule.starts_with("qa.ui.cross_browser")),
+        "one engine cannot show a cross-browser defect"
+    );
+}
+
+#[test]
+fn real_multi_browser_report_is_a_stable_contract() {
+    // Captured from an actual `node qa.mjs` run (host Chrome attached over CDP + the runner's
+    // Firefox, with WebKit unavailable): the shape the runner really emits, not a wish.
+    let text = include_str!("../../../tests/fixtures/qa-ui/multi-browser.json");
+    let rep: UiReport = serde_json::from_str(text).unwrap();
+    let b = build(&rep, "nonprod", &|s| {
+        s.replace("host.docker.internal:8899", "127.0.0.1:8899")
+    });
+
+    let reg = b
+        .defects
+        .iter()
+        .find(|d| d.rule == "qa.ui.cross_browser_regression")
+        .expect("firefox renders differently from chromium");
+    assert_eq!(reg.severity, Severity::Medium);
+    assert!(reg.component.contains("8899"), "{}", reg.component);
+    assert!(reg.actual.contains("9.2%"), "{}", reg.actual);
+    assert!(
+        reg.evidence.iter().any(|e| e.path.contains("diff")),
+        "the pixel diff must be evidence"
+    );
+
+    let err = b
+        .defects
+        .iter()
+        .find(|d| d.rule == "qa.ui.cross_browser_error")
+        .expect("firefox-only page error");
+    assert_eq!(err.severity, Severity::High);
+    assert!(err.actual.contains("firefox"), "{}", err.actual);
+    assert!(err.actual.contains("1 page error"), "{}", err.actual);
+    assert!(
+        err.actual.contains("undefined.boom"),
+        "the defect must name the error, not just count it: {}",
+        err.actual
+    );
+
+    // Exactly one finding per engine per question: no double-counting, and webkit's failed
+    // launch invents nothing.
+    let rules: Vec<&str> = b.defects.iter().map(|d| d.rule.as_str()).collect();
+    let count = |r: &str| rules.iter().filter(|x| **x == r).count();
+    assert_eq!(count("qa.ui.cross_browser_regression"), 1);
+    assert_eq!(count("qa.ui.cross_browser_error"), 1);
+
+    let note = b.notes.join("\n");
+    assert!(note.contains("webkit didn't run"), "{note}");
+    assert!(note.contains("untested"), "{note}");
+
+    // The engine question is its own coverage column, and it failed here.
+    let col = b
+        .coverage
+        .columns
+        .iter()
+        .position(|c| c == "cross_browser")
+        .expect("cross_browser column");
+    let row = b.coverage.rows.iter().position(|r| r == "/").unwrap();
+    assert!(
+        b.coverage
+            .cells
+            .iter()
+            .any(|(r, c, cell)| *r == row && *c == col && *cell == Cell::Fail),
+        "{:?}",
+        b.coverage.cells
+    );
+}

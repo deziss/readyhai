@@ -7,10 +7,11 @@
 // request and response. Values, cookies and Authorization are never recorded.
 // Input : {base_url,modes:["discover"],max_pages,max_requests,deadline_ms,writes,allowed_hosts[]}
 // Output: /out/xhr.json
-import { chromium } from 'playwright';
+import { chromium, firefox, webkit } from 'playwright';
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createHash, randomBytes } from 'node:crypto';
+import { crossBrowserMode, crossViewport } from './cross.mjs';
 
 const OUT = process.env.QA_OUT || '/out';
 const inputPath = process.argv[2] || `${OUT}/qa-ui-input.json`;
@@ -28,6 +29,23 @@ const norm = (u) => { try { const x = new URL(u); x.hash = ''; return x.href; } 
 const VIEWPORTS = (input.viewports?.length ? input.viewports : [[375, 812], [768, 1024], [1366, 768]]).map((v) =>
   Array.isArray(v) ? { width: v[0], height: v[1] } : { width: v.width ?? v.w, height: v.height ?? v.h });
 const DANGER = /logout|log-out|signout|delete|remove|destroy|\bpay\b|payment|checkout|purchase|unsubscribe/i;
+
+// ---------------------------------------------------------------- browser engines
+// The engines the runner image ships. `chrome`/`edge`/`safari` are intentionally absent: the
+// image cannot start them, so asking for them is disclosed, never silently swapped.
+const ENGINES = { chromium, firefox, webkit };
+const ENGINE_ARGS = {
+  chromium: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu'],
+  firefox: ['--disable-dev-shm-usage'],
+  webkit: ['--disable-dev-shm-usage'],
+};
+const BROWSERS = [...new Set((Array.isArray(input.browsers) && input.browsers.length ? input.browsers : ['chromium'])
+  .map((b) => String(b).toLowerCase()))];
+// A CDP endpoint means "drive the browser the operator already started": real console output,
+// real devtools timings, and the target sees one browser instead of three headless ones.
+const CDP = typeof input.cdp_url === 'string' && /^https?:\/\//.test(input.cdp_url) ? input.cdp_url : null;
+// Playwright cannot trace over a CDP connection, so journeys lose their trace when attached.
+let TRACING = true;
 
 // ---------------------------------------------------------------- discover mode (XHR capture)
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
@@ -72,7 +90,7 @@ async function discoverMode() {
   };
   // a hung page must not lose what was seen: write the partial report and leave
   const watchdog = setTimeout(() => { rep.notes.push('watchdog: deadline exceeded, report is partial'); flush(); process.exit(0); }, left() + 20000);
-  const browser = await chromium.launch({ headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu'] });
+  const browser = await chromium.launch({ headless: true, args: ENGINE_ARGS.chromium });
   const c = await browser.newContext({ viewport: { width: 1280, height: 800 }, ignoreHTTPSErrors: true });
   c.setDefaultNavigationTimeout(15000);
   c.setDefaultTimeout(15000);
@@ -240,7 +258,45 @@ const slug = (u) => {
   return s;
 };
 
-const browser = await chromium.launch({ headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu'] });
+// Starts every requested engine. An engine that cannot start is reported, never dropped
+// quietly: a page that no engine visited is untested, not passed.
+async function startup() {
+  const map = new Map();
+  for (const name of BROWSERS) {
+    if (!ENGINES[name]) {
+      note(`browser '${name}' is not an engine this runner can drive (${Object.keys(ENGINES).join('/')}); it was not tested`);
+      continue;
+    }
+    try {
+      if (name === 'chromium' && CDP) {
+        map.set(name, await chromium.connectOverCDP(CDP, { timeout: 20000 }));
+        TRACING = false;
+        note(`chromium attached to an existing browser over CDP at ${CDP}: console output, page errors and timings come from that browser and the target saw one browser, not three headless ones. Journey traces are unavailable over CDP.`);
+      } else {
+        map.set(name, await ENGINES[name].launch({ headless: true, args: ENGINE_ARGS[name] }));
+      }
+    } catch (e) {
+      note(`browser ${name} didn't run, so everything in it is untested: ${trunc(e.message, 200)}`);
+      if (name === 'chromium' && CDP) {
+        note('the CDP endpoint could not be reached: start the browser with --remote-debugging-port=9222, or unset READYHAI_CDP_URL to let the runner launch its own chromium');
+      }
+    }
+  }
+  if (!map.size) {
+    note('no browser engine could be started; nothing was crawled');
+    writeFileSync(`${OUT}/qa-ui.json`, JSON.stringify(result, null, 2));
+    process.exit(0);
+  }
+  return map;
+}
+
+async function shutdown(map) {
+  for (const [, b] of map) {
+    // Over CDP this disconnects; the operator's own browser and its tabs stay open.
+    try { await b.close(); } catch {}
+  }
+}
+
 const INIT = () => {
   window.__rh = { lcp: 0, cls: 0, longtask: 0 };
   try {
@@ -249,8 +305,9 @@ const INIT = () => {
     new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__rh.longtask += e.duration; }).observe({ type: 'longtask', buffered: true });
   } catch {}
 };
-async function newCtx(extra = {}) {
-  const c = await browser.newContext({ viewport: { width: 1280, height: 800 }, ...extra });
+async function newCtx(extra = {}, engine = null) {
+  const b = browsers.get(engine) || primary;
+  const c = await b.newContext({ viewport: { width: 1280, height: 800 }, ...extra });
   c.setDefaultNavigationTimeout(NAV_TIMEOUT);
   c.setDefaultTimeout(NAV_TIMEOUT);
   const traceId = genTraceId();
@@ -263,6 +320,9 @@ async function newCtx(extra = {}) {
   await c.addInitScript(INIT);
   return c;
 }
+
+const browsers = await startup();
+const primary = browsers.get('chromium') || browsers.values().next().value;
 
 // ---------------------------------------------------------------- crawl + per-page modes
 let axeSource = null;
@@ -728,7 +788,7 @@ async function journeysMode() {
       if (role.storage_state_path && existsSync(role.storage_state_path)) opts.storageState = role.storage_state_path;
       else if (role.storage_state_path) { rec.status = 'blocked'; rec.message = 'storageState missing for role'; result.journeys.push(rec); continue; }
       const c = await newCtx(opts);
-      await c.tracing.start({ screenshots: true, snapshots: true });
+      if (TRACING) await c.tracing.start({ screenshots: true, snapshots: true });
       const page = await c.newPage();
       let idx = 0;
       try {
@@ -746,7 +806,19 @@ async function journeysMode() {
   }
 }
 
+
 if (modes.has('forms')) await formsMode();
 if (modes.has('journeys')) await journeysMode();
-await browser.close();
+// A matrix means the matrix is reported even when an engine never started, so the test is the
+// set of engines *requested*, not the set that happened to start.
+const wantCross = modes.has('cross_browser') && BROWSERS.length > 1;
+if (wantCross) {
+  await crossBrowserMode({
+    OUT, result, browsers, expired, note, slug, trunc, INIT, NAV_TIMEOUT,
+    vp: crossViewport(input),
+    wanted: BROWSERS,
+    engineOrder: ['chromium', ...BROWSERS.filter((b) => b !== 'chromium')],
+  });
+}
+await shutdown(browsers);
 writeFileSync(`${OUT}/qa-ui.json`, JSON.stringify(result, null, 2));

@@ -65,6 +65,39 @@ pub struct UiPage {
     /// HTTP status of the navigation (0 = no response). None when the runner did not report it.
     #[serde(default)]
     pub status: Option<u16>,
+    /// Per-engine result keyed by browser name (`chromium`, `firefox`, `webkit`). Empty on
+    /// Chromium-only runs, which keeps older reports and fixtures byte-compatible.
+    #[serde(default)]
+    pub browser_results: BTreeMap<String, BrowserPageResult>,
+}
+
+/// What one browser engine saw on one page. `error` is set instead of measurements when the
+/// engine could not run the page at all, so an untested engine is never mistaken for a pass.
+#[derive(Debug, Default, Deserialize, Clone)]
+pub struct BrowserPageResult {
+    #[serde(default)]
+    pub engine: String,
+    #[serde(default)]
+    pub overflow: bool,
+    #[serde(default)]
+    pub small_targets: u32,
+    #[serde(default)]
+    pub console_errors: u32,
+    #[serde(default)]
+    pub page_errors: u32,
+    #[serde(default)]
+    pub shot: Option<String>,
+    /// Fraction of pixels differing from the Chromium screenshot at the same viewport (0..1).
+    #[serde(default)]
+    pub diff_ratio_vs_chromium: Option<f64>,
+    #[serde(default)]
+    pub diff_file: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+    /// First few console/page error messages, so a High "engine-only errors" defect states
+    /// what actually broke instead of only counting.
+    #[serde(default)]
+    pub samples: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]

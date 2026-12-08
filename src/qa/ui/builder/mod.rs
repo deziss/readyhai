@@ -1,6 +1,8 @@
+mod cross_browser;
 mod journeys;
 mod pages;
 
+pub use cross_browser::process_cross_browser;
 pub use journeys::{process_forms, process_journeys, process_state_graph};
 pub use pages::process_pages;
 
@@ -134,6 +136,7 @@ pub fn build(rep: &UiReport, env: &str, unmap: &dyn Fn(&str) -> String) -> Built
     let mut m = CoverageMatrix::default();
 
     process_pages(&mut b, rep, &mut m, unmap);
+    process_cross_browser(&mut b, rep, &mut m, unmap);
     process_forms(&mut b, rep, &mut m, unmap);
     process_journeys(&mut b, rep, &mut m);
     process_state_graph(&mut b, rep);

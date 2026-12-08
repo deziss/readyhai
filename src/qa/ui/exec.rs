@@ -46,7 +46,25 @@ pub fn run(ctx: &Ctx) -> Result<CheckOutput> {
     std::fs::create_dir_all(&out)?;
 
     let standard = ctx.profile >= Profile::Standard;
+    // Engine matrix + optional CDP attach to the operator's own browser (READYHAI_CDP_URL):
+    // a reused browser gives real console/performance/devtools signal and the target sees one
+    // browser instead of three headless ones, which is the point of the attach.
+    let sel = super::browsers::selection(
+        std::env::var("READYHAI_UI_BROWSERS").ok().as_deref(),
+        ctx.profile,
+    );
+    let cdp = super::browsers::cdp_url(std::env::var("READYHAI_CDP_URL").ok().as_deref());
+    // A localhost CDP endpoint is the host's browser, so the container needs the host gateway.
+    let attach = cdp.is_some();
+    let attach_local = cdp.as_deref().is_some_and(super::image::is_local);
+    let gw = gw || attach && attach_local;
+    let attach_cdp = cdp
+        .as_deref()
+        .map(|u| super::browsers::cdp_url_for_container(u, attach_local));
     let mut modes = vec!["crawl", "responsive", "a11y", "vitals"];
+    if sel.engines.len() > 1 {
+        modes.push("cross_browser");
+    }
     let journeys = match (&qa.journeys, standard) {
         (Some(p), true) => load_journeys(p)?,
         _ => vec![],
@@ -99,6 +117,10 @@ pub fn run(ctx: &Ctx) -> Result<CheckOutput> {
         "viewports": [[375, 812], [768, 1024], [1366, 768]],
         "nonprod": qa.nonprod, "roles": roles, "journeys": journeys,
         "visual_baseline_dir": "/out/visual-baseline", "axe": true,
+        "browsers": sel.engines,
+        // The operator's browser listens on the host, so a localhost endpoint has to be
+        // rewritten or the runner inside the container can never reach it.
+        "cdp_url": attach_cdp.as_deref(),
     });
     let _ = std::fs::remove_file(out.join("qa-ui.json"));
     std::fs::write(
@@ -121,7 +143,8 @@ pub fn run(ctx: &Ctx) -> Result<CheckOutput> {
     ts.network = true;
     ts.host_gateway = gw;
     ts.memory = "2g".into();
-    ts.timeout_secs = 660;
+    // Each extra engine re-crawls the same pages, so the budget scales with the matrix.
+    ts.timeout_secs = 660 + 240 * (sel.engines.len().saturating_sub(1)) as u64;
     ts.tmpfs = vec!["/home/pwuser:rw,size=256m,mode=1777".into()];
     ts.env = vec![("PLAYWRIGHT_BROWSERS_PATH".into(), "/ms-playwright".into())];
     let run = match ctx.docker.run(ctx, &ts) {
@@ -151,11 +174,14 @@ pub fn run(ctx: &Ctx) -> Result<CheckOutput> {
         "unclassified (writes disabled)"
     };
     let mut built = build(&rep, &format!("{env}: {url}"), &unmap);
+    built
+        .notes
+        .push(super::browsers::note(&sel, attach_cdp.is_some()));
     built.notes.extend(notes);
 
     // Evidence → run_dir/artifacts/ui/, and first-run baseline.
     let art = ctx.run_dir.join("artifacts").join("ui");
-    for sub in ["shots", "traces"] {
+    for sub in ["shots", "traces", "browsers"] {
         if let Ok(rd) = std::fs::read_dir(out.join(sub)) {
             let _ = std::fs::create_dir_all(art.join(sub));
             for e in rd.flatten() {

@@ -1,0 +1,51 @@
+{
+  "base_url": "http://127.0.0.1:8899/",
+  "modes": ["crawl", "responsive", "cross_browser"],
+  "pages": [
+    {
+      "url": "http://127.0.0.1:8899/",
+      "path": "/",
+      "status": 200,
+      "console_errors": [],
+      "page_errors": [],
+      "failed_requests": [],
+      "viewports": {
+        "375": { "scroll_width": 375, "inner_width": 375, "overflow": false, "clipped": [], "small_targets": 1 },
+        "1366": { "scroll_width": 1366, "inner_width": 1366, "overflow": false, "clipped": [], "small_targets": 1 }
+      },
+      "browser_results": {
+        "chromium": {
+          "engine": "chromium",
+          "overflow": false,
+          "small_targets": 1,
+          "console_errors": 0,
+          "page_errors": 0,
+          "scroll_width": 1366,
+          "inner_width": 1366,
+          "shot": "browsers/chromium-index-1366.png"
+        },
+        "firefox": {
+          "engine": "firefox",
+          "overflow": true,
+          "small_targets": 1,
+          "console_errors": 0,
+          "page_errors": 1,
+          "scroll_width": 1400,
+          "inner_width": 1366,
+          "shot": "browsers/firefox-index-1366.png",
+          "samples": ["exception: undefined.boom is not a function"],
+          "diff_ratio_vs_chromium": 0.0921,
+          "diff_file": "browsers/firefox-index-1366.vs-chromium.diff.png"
+        },
+        "webkit": { "engine": "webkit", "error": "engine failed to start" }
+      }
+    }
+  ],
+  "forms": [],
+  "journeys": [],
+  "state_graph": { "states": [], "transitions": [], "dead_ends": [] },
+  "notes": [
+    "chromium attached to an existing browser over CDP at http://host.docker.internal:9222: console output, page errors and timings come from that browser and the target saw one browser, not three headless ones. Journey traces are unavailable over CDP.",
+    "browser webkit didn't run, so everything in it is untested: browserType.launch: Executable doesn't exist"
+  ]
+}

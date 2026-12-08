@@ -98,6 +98,19 @@ During crawling and exploration, ReadyHai dynamically models user navigation as 
 - Maps directed transitions across states.
 - Automatically flags **Dead-End Views** (`qa.ui.dead_end`, Medium P2) where a user enters a view or modal dialog that provides no links, buttons, or escape paths back.
 
+**Cross-browser matrix (opt-in):**
+`READYHAI_UI_BROWSERS=chromium,firefox,webkit` picks the engines each crawled page is driven in (`Profile::Deep` defaults to all three; otherwise Chromium only). Each extra engine re-visits every page, so three engines is roughly three times the load on the target — enable it deliberately. At one desktop viewport per engine the runner records console errors, uncaught exceptions, horizontal overflow, tap-target counts, a screenshot and a pixel diff against Chromium (`browsers/` under the run's artifacts). Findings: `qa.ui.cross_browser_error` (High) for errors only one engine reports, `qa.ui.cross_browser_regression` (Medium) when a page differs from Chromium by more than 5% of pixels or overflows only in that engine. An engine that cannot start is reported as untested in the coverage matrix — never as a pass.
+
+**Attach to your own browser (`READYHAI_CDP_URL`):**
+Start a Chromium-family browser with a DevTools endpoint and point ReadyHai at it:
+
+```bash
+google-chrome --remote-debugging-port=9222                    # its own profile
+READYHAI_CDP_URL=http://127.0.0.1:9222 readyhai qa --target http://localhost:3000
+```
+
+The run then drives *that* browser: your profile, extensions and logged-in sessions, and you can watch the pages in real time and inspect them in devtools afterwards (only one browser hits the target instead of several headless ones). A `localhost` endpoint is rewritten to the Docker host gateway. When attached, Playwright tracing is unavailable (a Playwright-owned-context feature) — screenshots, vitals and console capture still work — and the run disconnects without closing your browser or tabs. Firefox and WebKit expose no CDP endpoint, so they always come from the runner image.
+
 **Multi-Persona Synchronized Testing:**
 Journeys support `sync_personas: ["admin", "member"]` with step-level persona routing (`persona: "admin"` vs `persona: "member"`). The engine spins up concurrent browser contexts with independent auth `storageState` files to verify real-time permission revocations, session lockouts, and cross-tenant data isolation.
 
