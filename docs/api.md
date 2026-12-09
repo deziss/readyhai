@@ -90,7 +90,7 @@ All rows except `/health` require the bearer token.
 | GET/POST | `/api/agent/crawl` | Crawl; `max_pages` default 25, maximum 100 |
 | GET | `/api/agent/requester-ip`, `/api/network/requester-ip` | Egress IP of this server (for allow-lists) |
 | GET | `/api/scans` | Last 50 scans with verdicts and report flags |
-| POST | `/api/scans` | Queue a scan: `{"target","profile"}`; `202`; same precheck as `POST /runs` |
+| POST | `/api/scans` | Queue a scan: `{"target","profile","qa_mode","browsers","lighthouse","vl_ui"}` (last four optional for UI/UX QA); `202`; same precheck as `POST /runs` |
 | GET | `/api/scans/{id}` | Complete scan report, findings, check grid |
 | GET | `/api/scans/{id}/report/{fmt}` | `html`, `sarif`, `json`, `junit` |
 | DELETE | `/api/scans/{id}` | Delete a scan; queued runs are cancelled, running runs get `409` |
@@ -300,7 +300,7 @@ Response: `repo`, `total_mutants`, `killed_mutants`, `survived_mutants`, `timed_
 
 ### Create a run
 
-Body fields (JSON): `target` (required), `profile` (`quick|standard|deep`, default quick), `openapi`, `os` (`linux|macos|windows`), `device`. Other `scan` options (`policy`, `config`, `baseline`, `no_tools`, `key`, `format`) are **not** accepted over REST; the server injects its own `scope` (`READYHAI_SCOPE`), `plugins` (`READYHAI_PLUGINS`) and allowed roots. `POST /api/scans` accepts `target` and `profile` only and goes through exactly the same checks (unknown `profile` is a `400`).
+Body fields (JSON): `target` (required), `profile` (`quick|standard|deep`, default quick), `openapi`, `os` (`linux|macos|windows`), `device`. Other `scan` options (`policy`, `config`, `baseline`, `no_tools`, `key`, `format`) are **not** accepted over REST; the server injects its own `scope` (`READYHAI_SCOPE`), `plugins` (`READYHAI_PLUGINS`) and allowed roots. `POST /api/scans` accepts `target`, `profile`, and optional UI/UX QA fields (`qa_mode`, `browsers`, `lighthouse`, `vl_ui`) and goes through the same checks (unknown `profile` is a `400`).
 
 ```bash
 curl -s -H "$H" -H 'content-type: application/json' \

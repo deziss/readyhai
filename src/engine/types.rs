@@ -38,7 +38,7 @@ pub struct ScanOpts {
     #[serde(skip)]
     pub journeys: Option<PathBuf>,
     /// Run senior-QA checks.
-    #[serde(skip)]
+    #[serde(default)]
     pub qa: bool,
     /// `qa --browsers`: engine names for the UI pass. Empty = `READYHAI_UI_BROWSERS` / profile.
     /// Serde-visible (not `skip`): `serve` round-trips `opts.json` when it requeues a run.

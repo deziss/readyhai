@@ -13,6 +13,7 @@ import { NetworkLabView } from "@/components/NetworkLabView";
 import { SettingsView } from "@/components/SettingsView";
 import { VulnsView } from "@/components/VulnsView";
 import { TrendsView } from "@/components/TrendsView";
+import { UiUxStudioView } from "@/components/UiUxStudioView";
 import { FloatingTaskWidget, ActiveTaskItem, newTaskInstanceId } from "@/components/FloatingTaskWidget";
 import DashboardView from "@/components/DashboardView";
 import { apiRequest, errorText, notify } from "@/lib/api";
@@ -639,6 +640,11 @@ export default function Home() {
           onRetestCase={handleRetestCase}
           onBackToStudio={() => setActiveView("studio")}
         />
+      </div>
+
+      {/* 2.5. UI & UX testing studio (persistent background mount) */}
+      <div className={`flex-1 min-h-0 overflow-hidden ${activeView === "ui_ux" ? "flex flex-col" : "hidden"}`}>
+        <UiUxStudioView initialTarget={target} onSelectTarget={setTarget} />
       </div>
 
       {/* 3. Scans history (persistent background mount) */}

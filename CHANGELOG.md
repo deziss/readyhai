@@ -2,6 +2,23 @@
 
 All notable changes to ReadyHai are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [3.11.0] - 2026-12-09
+
+### Added
+
+- **Top-level UI & UX Testing Studio (`frontend/src/components/UiUxStudioView.tsx`)**:
+  - Dedicated **UI & UX** navigation tab (`#nav-tab-ui-ux`) in the Studio header to configure and launch Playwright cross-browser (`Chromium`, `Firefox`, `WebKit`), Lighthouse, and `qwen3-vl-8b` / `qwen3-vl-8b-fp8` visual & UX audits directly from the browser.
+  - Lists recent web & QA runs and displays results in `UiUxAuditPanel` (VL UI/UX Scorecard, 7 dimensions, Lighthouse 4-category gauges, and Cross-Browser Matrix).
+- **Clean Header Navigation with `More` Dropdown (`frontend/src/components/Header.tsx`)**:
+  - Streamlined the primary header bar to 5 core workflows (`Dashboard`, `Agent studio`, `UI & UX`, `Scans`, `Vulns`) and grouped secondary views (`Network lab`, `Fleet`, `Settings`, `Docs`) into an accessible `More` dropdown menu.
+- **REST API UI & UX Scan Options (`src/serve/scans.rs`, `src/serve/types.rs`, `src/engine/types.rs`)**:
+  - `POST /api/scans` now accepts optional `qa_mode`, `browsers`, `lighthouse`, and `vl_ui` fields, and `ScanOpts.qa` is serialized cleanly (`#[serde(default)]`) so requeued QA runs preserve their QA mode across restarts.
+
+### Fixed
+
+- **UI & UX Run Polling & Recent Run Loading**: Fixed `UiUxStudioView` to poll and load scan results from `GET /api/scans/{id}` (instead of `/api/runs/{id}`), eliminating 404 polling errors and updating `UiUxAuditPanel` immediately upon completion.
+- **Browser Checkbox Accessibility**: Made the Chromium/Firefox/WebKit checkboxes in `UiUxStudioView` directly visible and interactable.
+
 ## [3.10.1] - 2026-12-08
 
 ### Security

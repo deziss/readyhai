@@ -159,6 +159,14 @@ pub struct TriggerScanReq {
     pub target: String,
     #[serde(default = "default_profile_str")]
     pub profile: String,
+    #[serde(default)]
+    pub qa_mode: Option<bool>,
+    #[serde(default)]
+    pub browsers: Option<Vec<String>>,
+    #[serde(default)]
+    pub lighthouse: Option<bool>,
+    #[serde(default)]
+    pub vl_ui: Option<bool>,
 }
 
 pub fn default_profile_str() -> String {

@@ -465,3 +465,17 @@ Release notes: [../CHANGELOG.md](../CHANGELOG.md) (v3.10.1). No feature work: th
 
 ### Note for the next round
 Two tests measure elapsed time with `Instant::now()` and are load-sensitive. They want a virtual clock (inject a `tokio::time::Instant`/a `Clock` trait) rather than a bigger budget; until then run the suite with `--test-threads=4` on shared hardware.
+
+## Round 16: Top-Level UI & UX Studio Tab, Header Dropdown & Scans QA Wiring (2026-12-09)
+
+Release notes: [../CHANGELOG.md](../CHANGELOG.md) (v3.11.0).
+
+### What landed
+- **Top-level `UI & UX` navigation tab (`frontend/src/components/UiUxStudioView.tsx`, `app/page.tsx`)**: Added a dedicated Studio view to configure and run web UI/UX tests (Target URL, Profile, `Chromium`/`Firefox`/`WebKit` checkboxes, Lighthouse toggle, and `qwen3-vl-8b` VL rating toggle) via `POST /api/scans` and inspect results in `UiUxAuditPanel` via `GET /api/scans/{id}`.
+- **Streamlined Header (`frontend/src/components/Header.tsx`)**: Kept the 5 primary tabs (`Dashboard`, `Agent studio`, `UI & UX`, `Scans`, `Vulns`) in the top bar and moved `Network lab`, `Fleet`, `Settings`, and `Docs` into an accessible `More` dropdown.
+- **Backend `POST /api/scans` QA options (`src/serve/scans.rs`, `src/serve/types.rs`, `src/engine/types.rs`)**: Added optional `qa_mode`, `browsers`, `lighthouse`, and `vl_ui` fields to `TriggerScanReq` and made `ScanOpts.qa` serde-visible (`#[serde(default)]`) so requeued runs preserve QA mode.
+
+### Verification status
+- `npx tsc --noEmit` and `vitest run`: **24 test files, 246 passed, 0 failed**.
+- `cargo fmt --check`, `cargo clippy --all-features --all-targets -- -D warnings`, and `cargo test --bin readyhai -- --test-threads=4` green.
+- Live Chrome verification of `http://localhost:3000`: verified `#nav-tab-ui-ux`, visible browser checkboxes, `POST /api/scans` (`202 Accepted`), `GET /api/scans/{id}` polling (`200 OK`, zero 404s), and recent-run loading.
