@@ -244,6 +244,9 @@ impl Docker {
         out: &Path,
         spec: &ToolSpec,
     ) -> Result<ToolRun> {
+        if !src.exists() {
+            mkdir_open(src);
+        }
         mkdir_open(out);
         mkdir_open(&self.cache_dir);
         let mounts = [
