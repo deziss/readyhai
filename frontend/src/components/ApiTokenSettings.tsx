@@ -77,7 +77,7 @@ export function ApiTokenSettings() {
         type="button"
         id="btn-api-token-settings"
         onClick={openDialog}
-        className={`inline-flex cursor-pointer items-center gap-1.5 rounded-sm border px-2.5 py-1 text-xs font-medium ${
+        className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-[6px] border px-2.5 text-xs font-medium transition-colors ${
           hasToken
             ? "border-rh-line text-rh-text hover:bg-rh-raised"
             : "border-rh-cond/50 bg-rh-cond/10 text-rh-cond hover:bg-rh-cond/15"

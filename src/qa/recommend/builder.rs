@@ -361,5 +361,7 @@ pub fn build(mut col: QaCollector, run: &Run, qa: &QaCtx, mode: &str) -> QaRepor
         ui_ux_rating: col.ui_ux_rating,
         lighthouse: col.lighthouse,
         cross_browser: col.cross_browser,
+        interactions_summary: col.interactions_summary,
+        browser_agent: col.browser_agent,
     }
 }

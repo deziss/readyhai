@@ -2,6 +2,7 @@
 //! turns /out/qa-ui.json into test cases, results, defects and coverage.
 
 pub mod baseline;
+pub mod browser_agent;
 pub mod browsers;
 pub mod builder;
 pub mod exec;
@@ -28,6 +29,10 @@ mod tests_wire;
 
 #[allow(unused_imports)]
 pub use baseline::{accept_visual_baseline, accept_visual_baseline_in, visual_baseline_dir};
+#[allow(unused_imports)]
+pub use browser_agent::{
+    BrowserEngineMode, ReasoningBrowserReport, ReasoningBrowserRequest, run_reasoning_browser_agent,
+};
 #[allow(unused_imports)]
 pub use browsers::{Selection, cdp_url, cdp_url_for_container, note as browser_note, selection};
 #[allow(unused_imports)]

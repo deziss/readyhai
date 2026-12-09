@@ -51,6 +51,12 @@ pub struct ScanOpts {
     /// `qa --vl-ui`: rate the captured screenshots with the configured VL endpoint (advisory).
     #[serde(default)]
     pub vl_ui: bool,
+    #[serde(default)]
+    pub interact: Option<bool>,
+    #[serde(default)]
+    pub llm_browser: Option<bool>,
+    #[serde(default)]
+    pub browser_mode: Option<String>,
     #[serde(skip)]
     pub plugins: Option<PathBuf>,
     /// Operator settings file (tool/plugin toggles). `--settings`; else READYHAI_SETTINGS.

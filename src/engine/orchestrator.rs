@@ -205,6 +205,9 @@ pub fn scan(opts: &ScanOpts, run_id: &str) -> Result<Run> {
         qctx.browsers = opts.browsers.clone();
         qctx.lighthouse = opts.lighthouse;
         qctx.vl_ui = opts.vl_ui;
+        qctx.interact = opts.interact;
+        qctx.llm_browser = opts.llm_browser;
+        qctx.browser_mode = opts.browser_mode.clone();
         Some(qctx)
     } else {
         None

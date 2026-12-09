@@ -398,6 +398,8 @@ mod tests {
             ui_ux_rating: None,
             lighthouse: None,
             cross_browser: None,
+            interactions_summary: None,
+            browser_agent: None,
         }
     }
 

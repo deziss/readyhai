@@ -8,6 +8,8 @@ import {
   Copy,
   FileCode,
   Globe,
+  Layers,
+  ListPlus,
   Loader2,
   Play,
   RefreshCw,
@@ -49,6 +51,10 @@ interface ComposerProps {
   thinkingBudget: number;
   setThinkingBudget: (b: number) => void;
   onOpenAgentHistory?: () => void;
+  onQueueTask?: () => Promise<void> | void;
+  onOrchestrateAll?: () => Promise<void> | void;
+  isQueueing?: boolean;
+  isOrchestrating?: boolean;
 }
 
 type Mode = "autonomous" | "adversarial" | "contract";
@@ -378,6 +384,10 @@ export function Composer({
   thinkingBudget,
   setThinkingBudget,
   onOpenAgentHistory,
+  onQueueTask,
+  onOrchestrateAll,
+  isQueueing = false,
+  isOrchestrating = false,
 }: ComposerProps) {
   const [activeMode, setActiveMode] = useState<Mode>("autonomous");
   const [requesterIpInfo, setRequesterIpInfo] = useState<{
@@ -729,7 +739,7 @@ export function Composer({
                 <label htmlFor="composer-thinking-budget-slider" className={LABEL}>
                   Reasoning budget
                 </label>
-                <span className="text-xs font-medium tabular-nums text-rh-primary">{thinkingBudget.toLocaleString()} tokens</span>
+                <span className="text-xs font-medium tabular-nums text-rh-primary">{thinkingBudget.toLocaleString("en-US")} tokens</span>
               </div>
               <input
                 id="composer-thinking-budget-slider"
@@ -859,6 +869,46 @@ export function Composer({
             </>
           )}
         </button>
+
+        {(onQueueTask || onOrchestrateAll) && (
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            {onQueueTask && (
+              <button
+                id="btn-queue-agent-task"
+                type="button"
+                onClick={() => void onQueueTask()}
+                disabled={isQueueing}
+                className="inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-sm border border-rh-line bg-rh-bg px-3 text-xs font-semibold text-rh-text hover:bg-rh-raised disabled:cursor-not-allowed disabled:opacity-60"
+                title="Add this Agent QA run to the Agent Studio sequential queue"
+              >
+                {isQueueing ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-rh-primary" aria-hidden="true" />
+                ) : (
+                  <ListPlus className="h-3.5 w-3.5 text-rh-primary" aria-hidden="true" />
+                )}
+                <span>Queue Agent Task</span>
+              </button>
+            )}
+
+            {onOrchestrateAll && (
+              <button
+                id="btn-orchestrate-sections"
+                type="button"
+                onClick={() => void onOrchestrateAll()}
+                disabled={isOrchestrating}
+                className="inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-sm border border-rh-primary/40 bg-rh-primary/10 px-3 text-xs font-semibold text-rh-primary hover:bg-rh-primary/20 disabled:cursor-not-allowed disabled:opacity-60"
+                title="Only Agents can execute simultaneously across all sections"
+              >
+                {isOrchestrating ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                <span className="truncate">Orchestrate All Sections (Agent Simultaneous)</span>
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </section>
   );

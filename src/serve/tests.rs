@@ -42,6 +42,7 @@ fn test_app() -> Arc<App> {
         plugins: None,
         active: Mutex::new(HashSet::new()),
         probes: Arc::new(Semaphore::new(MAX_CONCURRENT_PROBES)),
+        section_queue: crate::serve::queue::SectionQueueManager::new(engine::data_dir()),
     })
 }
 
@@ -110,6 +111,14 @@ const ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/agent/crawl"),
     ("POST", "/api/agent/crawl"),
     ("POST", "/api/agent/run"),
+    ("POST", "/api/agent/browser/run"),
+    ("POST", "/api/agent/orchestrate-sections"),
+    ("GET", "/api/sections/queues"),
+    ("GET", "/api/sections/{section}/tasks"),
+    ("POST", "/api/sections/{section}/tasks"),
+    ("POST", "/api/sections/{section}/queue/reorder"),
+    ("DELETE", "/api/sections/{section}/tasks/{id}"),
+    ("GET", "/api/sections/{section}/tasks/{id}/report/{fmt}"),
     ("GET", "/api/agent/runs"),
     ("GET", "/api/agent/runs/{id}"),
     ("DELETE", "/api/agent/runs/{id}"),
@@ -191,7 +200,9 @@ fn client() -> reqwest::blocking::Client {
 }
 
 fn concrete(path: &str) -> String {
-    path.replace("{id}", "abc").replace("{fmt}", "json")
+    path.replace("{id}", "abc")
+        .replace("{fmt}", "json")
+        .replace("{section}", "ui_ux")
 }
 
 #[test]
@@ -791,6 +802,7 @@ fn rest_agent_repo_is_confined_to_the_allowed_roots_and_needs_a_plain_ref() {
         plugins: None,
         active: Mutex::new(HashSet::new()),
         probes: Arc::new(Semaphore::new(MAX_CONCURRENT_PROBES)),
+        section_queue: crate::serve::queue::SectionQueueManager::new(engine::data_dir()),
     };
     let svc = root.join("svc");
     let mut r =
@@ -1773,6 +1785,7 @@ fn rbac_roles_govern_the_api_and_the_toggle_restores_legacy_mode() {
         plugins: None,
         active: Mutex::new(HashSet::new()),
         probes: Arc::new(Semaphore::new(MAX_CONCURRENT_PROBES)),
+        section_queue: crate::serve::queue::SectionQueueManager::new(engine::data_dir()),
     });
     let (_rt, base) = test_server_with(app);
     let c = client();
@@ -2221,6 +2234,7 @@ fn vulns_api_triage_requires_admin_when_rbac_is_on() {
         plugins: None,
         active: Mutex::new(HashSet::new()),
         probes: Arc::new(Semaphore::new(MAX_CONCURRENT_PROBES)),
+        section_queue: crate::serve::queue::SectionQueueManager::new(engine::data_dir()),
     });
     let (_rt, base) = test_server_with(app);
     let c = client();

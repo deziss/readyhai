@@ -764,3 +764,106 @@ pub async fn agent_retest(
         Err(r) => r,
     }
 }
+
+#[derive(serde::Deserialize)]
+pub struct AgentBrowserRunPayload {
+    pub target: String,
+    #[serde(default)]
+    pub goal: Option<String>,
+    #[serde(default)]
+    pub browser_mode: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub max_steps: Option<usize>,
+    #[serde(default)]
+    pub vision: Option<bool>,
+}
+
+/// `POST /api/agent/browser/run` — autonomous Observe-Decide-Act browser agent driven by a reasoning LLM
+/// (default `qwen3.8-flash-next` or configured model) on either Playwright or the user's host browser via CDP.
+pub async fn api_agent_browser_run(
+    State(app): State<Arc<App>>,
+    Json(body): Json<AgentBrowserRunPayload>,
+) -> Response {
+    let target = body.target.trim().to_string();
+    if target.is_empty() {
+        return err(StatusCode::BAD_REQUEST, "target is required");
+    }
+    let eg = match guard(&app, &target, false).await {
+        Ok(e) => e,
+        Err(r) => return r,
+    };
+    let goal = body
+        .goal
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "Explore interactive controls, click tabs/buttons, scroll, test keyboard navigation, and verify UI stability.".into());
+    let browser_mode = body.browser_mode.clone();
+    let model = body.model.clone();
+    let max_steps = body.max_steps.unwrap_or(12).clamp(1, 30);
+    let vision = body.vision.unwrap_or(false);
+    let url = eg.url;
+    let nonprod = eg.nonprod;
+
+    let res = blocking(
+        &app,
+        move || -> Result<crate::qa::ui::ReasoningBrowserReport> {
+            let mut req = crate::qa::ui::ReasoningBrowserRequest::from_env(&url, goal, nonprod);
+            req.max_steps = max_steps;
+            req.vision = vision;
+            if let Some(m) = model.filter(|s| !s.trim().is_empty()) {
+                req.llm_model = m.clone();
+                if !req.llm_models.contains(&m) {
+                    req.llm_models.insert(0, m);
+                }
+            }
+            if browser_mode.as_deref() == Some("host_cdp") {
+                let reuse = crate::qa::ui::browsers::reuse::detect_with_opt(
+                    std::env::var("READYHAI_CDP_URL").ok(),
+                    true,
+                );
+                req = req.with_reuse(&reuse);
+                req.engine_mode = crate::qa::ui::BrowserEngineMode::HostCdp;
+            } else if browser_mode.as_deref() == Some("playwright") {
+                req.engine_mode = crate::qa::ui::BrowserEngineMode::Playwright;
+                req.cdp_url = None;
+                req.cdp_browser = None;
+            }
+            let run_id = engine::new_run_id();
+            let data_dir = engine::data_dir();
+            let run_dir = engine::run_dir(&run_id);
+            std::fs::create_dir_all(run_dir.join("out"))?;
+            let ctx = crate::ctx::Ctx {
+                run_id,
+                target: crate::model::Target {
+                    kind: crate::model::TargetKind::Web,
+                    raw: url.clone(),
+                    path: None,
+                    image: None,
+                    url: Some(url),
+                    openapi: None,
+                    host: None,
+                    apk: None,
+                    device: None,
+                },
+                profile: crate::model::Profile::Standard,
+                run_dir,
+                snapshot: None,
+                facts: Default::default(),
+                docker: crate::tools::Docker::detect(&data_dir),
+                cfg: Default::default(),
+                error_lines: Default::default(),
+                nonprod,
+                qa: None,
+            };
+            crate::qa::ui::run_reasoning_browser_agent(&ctx, &req)
+        },
+    )
+    .await;
+
+    match res {
+        Ok(Ok(rep)) => Json(rep).into_response(),
+        Ok(Err(e)) => err(StatusCode::BAD_GATEWAY, format!("{e:#}")),
+        Err(r) => r,
+    }
+}

@@ -7,7 +7,9 @@ use super::eval_api::*;
 use super::exploits_api::{api_exploits_run, api_exploits_templates};
 use super::guards::err;
 use super::network_api::*;
+use super::queue::SectionQueueManager;
 use super::scans::*;
+use super::section_api::*;
 use super::settings_api::{
     api_rbac_get, api_settings_checks, api_settings_delete, api_settings_get, api_settings_put,
 };
@@ -67,6 +69,12 @@ pub fn serve(bind: &str) -> Result<()> {
         eprintln!("reaped {reaped} orphaned scanner container(s) from dead runs");
     }
 
+    let section_queue = SectionQueueManager::new(engine::data_dir());
+    let sec_resumed = section_queue.recover_on_startup();
+    if sec_resumed > 0 {
+        eprintln!("resumed {sec_resumed} queued section task(s) across server restart");
+    }
+
     let app = Arc::new(App {
         token_digest: Sha256::digest(token.as_bytes()).into(),
         principal,
@@ -77,11 +85,13 @@ pub fn serve(bind: &str) -> Result<()> {
         plugins,
         active: Mutex::new(HashSet::new()),
         probes: Arc::new(Semaphore::new(MAX_CONCURRENT_PROBES)),
+        section_queue,
     });
 
     let rt = tokio::runtime::Runtime::new()?;
     let app2 = app.clone();
     let res: Result<()> = rt.block_on(async move {
+        spawn_section_workers(app2.clone());
         let workers = worker_count();
         let rx = Arc::new(tokio::sync::Mutex::new(rx));
         for _ in 0..workers {
@@ -174,6 +184,28 @@ pub fn build_router(app: Arc<App>) -> Router {
             get(agent_crawl_get).post(agent_crawl_post),
         )
         .route("/api/agent/run", post(agent_run))
+        .route("/api/agent/browser/run", post(api_agent_browser_run))
+        .route(
+            "/api/agent/orchestrate-sections",
+            post(api_agent_orchestrate_sections),
+        )
+        .route("/api/sections/queues", get(api_sections_overview))
+        .route(
+            "/api/sections/{section}/tasks",
+            get(api_section_tasks_list).post(api_section_tasks_enqueue),
+        )
+        .route(
+            "/api/sections/{section}/queue/reorder",
+            post(api_section_queue_reorder),
+        )
+        .route(
+            "/api/sections/{section}/tasks/{id}",
+            axum::routing::delete(api_section_task_delete),
+        )
+        .route(
+            "/api/sections/{section}/tasks/{id}/report/{fmt}",
+            get(api_section_task_report),
+        )
         .route("/api/agent/runs", get(agent_runs_list))
         .route(
             "/api/agent/runs/{id}",

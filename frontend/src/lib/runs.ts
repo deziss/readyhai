@@ -393,11 +393,65 @@ export function runId(run: AgentRunRecord): string | null {
   return run.id || run.run_id || null;
 }
 
-/** The three UI/UX sections the UI/UX tab renders; each stays null when the run did not report it. */
+/** Interactive feature probes summary (clicks, scroll, keyboard navigation); absent when not run. */
+export interface InteractionsSummary {
+  clicks_tested?: number | null;
+  clicks_failed?: number | null;
+  scroll_checks?: number | null;
+  overflow_detected?: number | boolean | null;
+  key_steps?: number | null;
+  focus_traps?: number | null;
+}
+
+/** Autonomous browser reasoning agent telemetry; absent when not run. */
+export interface BrowserAgentSummary {
+  model?: string | null;
+  engine_mode?: string | null;
+  steps_executed?: number | null;
+  summary?: string | null;
+  status?: string | null;
+}
+
+/** The UI/UX sections the UI/UX tab renders; each stays null/omitted when the run did not report it. */
 export interface RunUiAudit {
   uiUxRating: UiUxRating | null;
   lighthouse: LighthouseReport | null;
   crossBrowser: CrossBrowserSummary | null;
+  interactionsSummary?: InteractionsSummary | null;
+  browserAgent?: BrowserAgentSummary | null;
+}
+
+function overflowValue(v: unknown): number | boolean | null {
+  if (typeof v === "boolean") return v;
+  return numOrNull(v);
+}
+
+function parseInteractionsSummary(raw: unknown): InteractionsSummary | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const parsed: InteractionsSummary = {
+    clicks_tested: numOrNull(r.clicks_tested),
+    clicks_failed: numOrNull(r.clicks_failed),
+    scroll_checks: numOrNull(r.scroll_checks),
+    overflow_detected: overflowValue(r.overflow_detected),
+    key_steps: numOrNull(r.key_steps),
+    focus_traps: numOrNull(r.focus_traps),
+  };
+  return Object.values(parsed).some((v) => v !== null) ? parsed : null;
+}
+
+function parseBrowserAgent(raw: unknown): BrowserAgentSummary | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const stepsCount = numOrNull(r.steps_executed) ?? (Array.isArray(r.steps) ? r.steps.length : null);
+  const parsed: BrowserAgentSummary = {
+    model: strOrNull(r.model),
+    engine_mode: strOrNull(r.engine_mode),
+    steps_executed: stepsCount,
+    summary: strOrNull(r.summary),
+    status: strOrNull(r.status) ?? strOrNull(r.verdict),
+  };
+  return Object.values(parsed).some((v) => v !== null) ? parsed : null;
 }
 
 /**
@@ -406,11 +460,15 @@ export interface RunUiAudit {
  * "did not run" instead of a zero score.
  */
 export function runUiAudit(run: AgentRunRecord): RunUiAudit {
-  const qa = run.qa;
+  const qa = run.qa as Record<string, unknown> | null | undefined;
+  const interactionsSummary = parseInteractionsSummary(qa?.interactions_summary ?? qa?.interactionsSummary);
+  const browserAgent = parseBrowserAgent(qa?.browser_agent ?? qa?.browserAgent);
   return {
-    uiUxRating: qa?.ui_ux_rating ?? null,
-    lighthouse: qa?.lighthouse ?? null,
-    crossBrowser: qa?.cross_browser ?? null,
+    uiUxRating: (qa?.ui_ux_rating as UiUxRating | undefined) ?? null,
+    lighthouse: (qa?.lighthouse as LighthouseReport | undefined) ?? null,
+    crossBrowser: (qa?.cross_browser as CrossBrowserSummary | undefined) ?? null,
+    ...(interactionsSummary !== null ? { interactionsSummary } : {}),
+    ...(browserAgent !== null ? { browserAgent } : {}),
   };
 }
 

@@ -8,14 +8,18 @@ pub mod exploits_api;
 pub mod fleet;
 pub mod guards;
 pub mod network_api;
+pub mod queue;
 pub mod rbac;
 pub mod router;
 pub mod scans;
+pub mod section_api;
 mod settings_api;
 pub mod types;
 pub mod vulns_api;
 pub mod worker;
 
+#[cfg(test)]
+mod queue_tests;
 #[cfg(test)]
 mod tests;
 

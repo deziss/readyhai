@@ -54,6 +54,7 @@ pub struct App {
     pub plugins: Option<PathBuf>,
     pub active: Mutex<HashSet<String>>,
     pub probes: Arc<Semaphore>,
+    pub section_queue: Arc<super::queue::SectionQueueManager>,
 }
 
 /// Authenticated caller, injected by the auth middleware.
@@ -167,6 +168,12 @@ pub struct TriggerScanReq {
     pub lighthouse: Option<bool>,
     #[serde(default)]
     pub vl_ui: Option<bool>,
+    #[serde(default)]
+    pub interact: Option<bool>,
+    #[serde(default)]
+    pub llm_browser: Option<bool>,
+    #[serde(default)]
+    pub browser_mode: Option<String>,
 }
 
 pub fn default_profile_str() -> String {

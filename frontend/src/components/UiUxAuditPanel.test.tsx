@@ -317,3 +317,87 @@ describe("SideCanvas UI/UX tab", () => {
     expect(screen.queryByText("Grade C")).toBeNull();
   });
 });
+
+describe("UiUxAuditPanel interactive features & browser reasoning agent", () => {
+  it("stays honest with did not run / not measured when absent or partial", () => {
+    const { container } = render(<UiUxAuditPanel />);
+    const interactionsRegion = screen.getByRole("region", { name: "Interactive Features (Clicks · Scroll · Keys)" });
+    const agentRegion = screen.getByRole("region", { name: "Browser Reasoning Agent" });
+    expect(within(interactionsRegion).getByText("Interactive Features (Clicks · Scroll · Keys) did not run")).toBeTruthy();
+    expect(within(agentRegion).getByText("Browser Reasoning Agent did not run")).toBeTruthy();
+    expect(container.textContent).not.toContain("0");
+
+    // Partial payload: only clicks_tested reported; omitted counts stay "not measured", never 0.
+    const partialAudit = runUiAudit({
+      id: "r-partial",
+      qa: {
+        interactions_summary: { clicks_tested: 7 },
+        browser_agent: { model: "qwen3-vl-8b" },
+      },
+    });
+    expect(partialAudit.interactionsSummary?.clicks_tested).toBe(7);
+    expect(partialAudit.interactionsSummary?.clicks_failed).toBeNull();
+    expect(partialAudit.interactionsSummary?.focus_traps).toBeNull();
+    expect(partialAudit.browserAgent?.model).toBe("qwen3-vl-8b");
+    expect(partialAudit.browserAgent?.steps_executed).toBeNull();
+
+    render(<UiUxAuditPanel {...partialAudit} />);
+    const interactionsPartial = screen.getAllByRole("region", {
+      name: "Interactive Features (Clicks · Scroll · Keys)",
+    })[1];
+    expect(rowValue(interactionsPartial, "Clicks tested")).toContain("7");
+    expect(rowValue(interactionsPartial, "Clicks failed")).toContain("not measured");
+    expect(rowValue(interactionsPartial, "Scroll checks")).toContain("not measured");
+    expect(rowValue(interactionsPartial, "Overflow detected")).toContain("not measured");
+    expect(rowValue(interactionsPartial, "Key steps")).toContain("not measured");
+    expect(rowValue(interactionsPartial, "Focus traps")).toContain("not measured");
+
+    const agentPartial = screen.getAllByRole("region", { name: "Browser Reasoning Agent" })[1];
+    expect(rowValue(agentPartial, "Model")).toContain("qwen3-vl-8b");
+    expect(rowValue(agentPartial, "Steps executed")).toContain("not measured");
+    expect(rowValue(agentPartial, "Status")).toContain("not measured");
+  });
+
+  it("renders populated interactive probes and browser reasoning agent telemetry from qa payload", () => {
+    const audit = runUiAudit({
+      id: "r-full",
+      qa: {
+        ui_ux_rating: RATING,
+        lighthouse: LIGHTHOUSE,
+        cross_browser: CROSS,
+        interactions_summary: {
+          clicks_tested: 18,
+          clicks_failed: 1,
+          scroll_checks: 6,
+          overflow_detected: 2,
+          key_steps: 11,
+          focus_traps: 0,
+        },
+        browser_agent: {
+          model: "qwen3-vl-8b",
+          engine_mode: "playwright-vision",
+          steps_executed: 9,
+          status: "pass",
+          summary: "Verified primary navigation, theme toggles, and modal Escape dismissal.",
+        },
+      },
+    });
+
+    render(<UiUxAuditPanel {...audit} />);
+
+    const interactionsRegion = screen.getByRole("region", { name: "Interactive Features (Clicks · Scroll · Keys)" });
+    expect(rowValue(interactionsRegion, "Clicks tested")).toContain("18");
+    expect(rowValue(interactionsRegion, "Clicks failed")).toContain("1");
+    expect(rowValue(interactionsRegion, "Scroll checks")).toContain("6");
+    expect(rowValue(interactionsRegion, "Overflow detected")).toContain("2");
+    expect(rowValue(interactionsRegion, "Key steps")).toContain("11");
+    expect(rowValue(interactionsRegion, "Focus traps")).toContain("0");
+
+    const agentRegion = screen.getByRole("region", { name: "Browser Reasoning Agent" });
+    expect(within(agentRegion).getByText("Pass")).toBeTruthy();
+    expect(rowValue(agentRegion, "Model")).toContain("qwen3-vl-8b");
+    expect(rowValue(agentRegion, "Engine mode")).toContain("playwright-vision");
+    expect(rowValue(agentRegion, "Steps executed")).toContain("9");
+    expect(within(agentRegion).getByText("Verified primary navigation, theme toggles, and modal Escape dismissal.")).toBeTruthy();
+  });
+});

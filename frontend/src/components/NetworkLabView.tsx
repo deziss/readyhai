@@ -1,8 +1,12 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
+import { ListPlus } from "lucide-react";
 import { apiRequest, notify, useApiTokenVersion } from "@/lib/api";
 import { copyTextSafely } from "@/lib/clipboard";
+import { useSectionQueue } from "@/lib/sectionQueue";
+import { SectionTaskQueuePanel } from "./SectionTaskQueuePanel";
+import type { SectionTask } from "@/types/sectionQueue";
 import {
   deepAuditKey,
   isDeepAuditFresh,
@@ -120,9 +124,51 @@ export function NetworkLabView({
       : null;
   const isPrCommentLoading = prLoadingKey === targetKey;
 
-  const [, setLabError] = useState<string | null>(null);
+  const [labError, setLabError] = useState<string | null>(null);
   const [probeIp, setProbeIp] = useState<string | null>(null);
+  const [isQueueingNetwork, setIsQueueingNetwork] = useState(false);
   const tokenVersion = useApiTokenVersion();
+
+  const loadNetworkTaskReport = useCallback(async (task: SectionTask) => {
+    if (task.status !== "done") return;
+    const res = await apiRequest<{ task?: SectionTask; result?: unknown }>(
+      `/api/sections/network_lab/tasks/${encodeURIComponent(task.id)}/report/json`,
+      { label: "Load network task report" }
+    );
+    if (!res.ok || !res.data) {
+      if (!res.ok) notify(res.error, "error");
+      return;
+    }
+    const result = res.data.result;
+    if (!result || typeof result !== "object") return;
+
+    if (task.kind === "network_deep_audit") {
+      const rep = result as DeepAuditReport;
+      const key = deepAuditKey(rep.target || task.target);
+      const entry: DeepAuditEntry = { key, ts: Date.now(), report: rep };
+      setDeepAuditEntries((prev) => ({ ...prev, [key]: entry }));
+      writeDeepAuditCache(entry);
+      if (rep.target || task.target) setTarget(rep.target || task.target);
+      setActiveTab("deep_audit");
+    } else if (task.kind === "network_multi_region") {
+      setMultiRegionReport(result as MultiRegionReport);
+      if (task.target) setTarget(task.target);
+      setActiveTab("multi_region");
+    } else if (task.kind === "network_curl") {
+      setCurlResult(result as CurlTestResponse);
+      if (task.target) setTarget(task.target);
+    } else {
+      const rep = result as RegressReport;
+      setRegressReport(rep);
+      if (rep.iterations && rep.iterations.length > 0) {
+        setSelectedIteration(rep.iterations[0]);
+      }
+      if (task.target) setTarget(task.target);
+      setActiveTab("regress");
+    }
+  }, []);
+
+  const networkQueue = useSectionQueue("network_lab", loadNetworkTaskReport);
 
   // Requester egress IP lookup
   useEffect(() => {
@@ -355,6 +401,66 @@ export function NetworkLabView({
     setTimeout(() => setCopiedText(null), 2000);
   };
 
+  async function handleQueueNetworkTask(kindOverride?: "network_regress" | "network_deep_audit" | "network_multi_region" | "network_curl") {
+    const bad = validTarget();
+    if (bad) {
+      setLabError(bad);
+      notify(bad, "error");
+      return;
+    }
+    const effectiveKind =
+      kindOverride ??
+      (activeTab === "deep_audit"
+        ? "network_deep_audit"
+        : activeTab === "multi_region"
+          ? "network_multi_region"
+          : "network_regress");
+
+    const titleMap: Record<typeof effectiveKind, string> = {
+      network_regress: `Regress (${iterations}x ${method}) · ${target}`,
+      network_deep_audit: `6-pillar deep audit · ${targetKey}`,
+      network_multi_region: `4-region edge mesh · ${target}`,
+      network_curl: `cURL probe (${method}) · ${target}`,
+    };
+
+    const payloadMap: Record<typeof effectiveKind, Record<string, unknown>> = {
+      network_regress: {
+        target,
+        method,
+        headers: getParsedHeaders(),
+        payload: customPayload.trim() ? customPayload.trim() : null,
+        iterations,
+        timeout_ms: timeoutMs,
+        throttle_profile: throttleProfile,
+        simulated_latency_ms: throttleProfile === "custom" ? customLatency : 0,
+        separate_sessions: separateSessions,
+        delay_between_ms: delayBetweenMs,
+      },
+      network_deep_audit: { target: targetKey, timeout_ms: timeoutMs },
+      network_multi_region: { target, timeout_ms: timeoutMs },
+      network_curl: {
+        target,
+        method,
+        headers: getParsedHeaders(),
+        payload: customPayload.trim() ? customPayload.trim() : null,
+        timeout_ms: timeoutMs,
+      },
+    };
+
+    setIsQueueingNetwork(true);
+    setLabError(null);
+    const enqueued = await networkQueue.enqueue({
+      title: titleMap[effectiveKind],
+      target: effectiveKind === "network_deep_audit" ? targetKey : target,
+      kind: effectiveKind,
+      payload: payloadMap[effectiveKind],
+    });
+    setIsQueueingNetwork(false);
+    if (enqueued) {
+      notify(`Added ${titleMap[effectiveKind]} to Network Lab queue`, "info");
+    }
+  }
+
   return (
     <div className="flex-1 min-h-0 flex flex-col h-full overflow-hidden bg-rh-bg text-rh-text">
       {/* Sub-header navigation tabs */}
@@ -423,6 +529,45 @@ export function NetworkLabView({
           } p-6 space-y-6`}
         >
           <div className="max-w-6xl mx-auto space-y-6">
+            {labError && (
+              <p role="alert" className="rounded-sm border border-rh-nogo/40 bg-rh-nogo/10 px-3 py-2 text-xs text-rh-nogo">
+                {labError}
+              </p>
+            )}
+
+            {/* Queue actions for the active tab + cURL */}
+            {activeTab !== "pr_gate" && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-rh-line bg-rh-surface px-3 py-2 text-xs">
+                <span className="text-rh-muted">
+                  Queue this configuration to run sequentially in Network Lab without blocking.
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    id={`btn-queue-${activeTab}`}
+                    type="button"
+                    disabled={isQueueingNetwork}
+                    onClick={() => void handleQueueNetworkTask()}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-[6px] border border-rh-line bg-rh-bg px-3 py-1.5 text-xs font-semibold text-rh-text hover:bg-rh-raised disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <ListPlus className="h-3.5 w-3.5 text-rh-primary" aria-hidden="true" />
+                    <span>Add to queue</span>
+                  </button>
+                  {activeTab === "regress" && (
+                    <button
+                      id="btn-queue-curl"
+                      type="button"
+                      disabled={isQueueingNetwork}
+                      onClick={() => void handleQueueNetworkTask("network_curl")}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-[6px] border border-rh-line bg-rh-bg px-3 py-1.5 text-xs font-medium text-rh-text hover:bg-rh-raised disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <ListPlus className="h-3.5 w-3.5 text-rh-primary" aria-hidden="true" />
+                      <span>Queue cURL probe</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
             {/* TAB 1: REGRESS */}
             {activeTab === "regress" && (
               <RegressResultsView
@@ -486,6 +631,20 @@ export function NetworkLabView({
                 copiedText={copiedText}
               />
             )}
+
+            <SectionTaskQueuePanel
+              section="network_lab"
+              sectionLabel="Network Lab"
+              queue={networkQueue.queue}
+              running={networkQueue.running}
+              history={networkQueue.history}
+              policy={networkQueue.policy}
+              onReorder={networkQueue.reorder}
+              onRemove={networkQueue.remove}
+              onRefresh={() => void networkQueue.refresh()}
+              onOpenTask={(task) => void loadNetworkTaskReport(task)}
+              compact
+            />
           </div>
         </main>
       </div>

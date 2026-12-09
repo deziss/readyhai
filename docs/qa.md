@@ -152,6 +152,8 @@ Recorded in exchange artifacts (`artifacts/api/*.json`). When `READYHAI_APM_URL`
 | forms | standard + nonprod | fills each field with boundary/invalid values and submits; skips cross-origin and destructive-looking actions (logout, delete, pay, checkout...). Accepting invalid input without a validation message is a gap | `qa.ui.validation_gap` (Medium) |
 | journeys | standard | steps per role (or multi-persona synchronized) using `storageState`; read-only journeys run anywhere, mutating ones are skipped unless nonprod. Trace/video on failure | `qa.ui.journey_failed` (High) |
 | visual | standard | screenshots per page and viewport vs stored PNGs (pixelmatch); > 0.5% pixels changed needs review | `qa.ui.visual_change` (Low) |
+| interact | standard (or `--interact`) | clicks visible non-destructive buttons/tabs/menus/toggles, checks document/container scrolling & horizontal overflow, traverses `Tab`/`Arrow`/`Escape` focus states | console/page/HTTP/trap findings + `interactions_summary` |
+| llm_browser | opt-in (`POST /api/scans` or `POST /api/agent/browser/run`) | autonomous Observe-Decide-Act browser loop via Playwright or attached `host_cdp` driven by configured reasoning model (default `qwen3.8-flash-next`) | `browser_agent` report |
 
 Visual baselines live in `<data>/baselines/<target-key>/visual/`. The first run stores the screenshots as the baseline (and records the visual case as Skipped / coverage Untested: nothing was compared); the next run compares. `baseline accept <run>` promotes that run's screenshots (`<run>/artifacts/ui/shots`, diff images excluded) to the new baseline.
 

@@ -1,12 +1,15 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
-import { Globe, LayoutTemplate, Loader2, Play, RefreshCw, Sparkles } from "lucide-react";
+import { Globe, LayoutTemplate, ListPlus, Loader2, Play, RefreshCw, Sparkles } from "lucide-react";
 import { UiUxAuditPanel } from "./UiUxAuditPanel";
+import { SectionTaskQueuePanel } from "./SectionTaskQueuePanel";
 import { apiRequest, notify } from "@/lib/api";
 import { invalidate } from "@/lib/cache";
 import { CACHE_KEYS } from "@/lib/dashboard";
 import { runUiAudit, type RunUiAudit } from "@/lib/runs";
+import { useSectionQueue } from "@/lib/sectionQueue";
+import type { SectionTask } from "@/types/sectionQueue";
 
 interface UiUxStudioViewProps {
   initialTarget: string;
@@ -42,9 +45,13 @@ export function UiUxStudioView({ initialTarget, onSelectTarget }: UiUxStudioView
   const [target, setTarget] = useState(initialTarget || "http://localhost:3000");
   const [profile, setProfile] = useState<"quick" | "standard" | "deep">("standard");
   const [browsers, setBrowsers] = useState<string[]>(["chromium", "firefox", "webkit"]);
+  const [browserMode, setBrowserMode] = useState<"playwright" | "host_cdp">("playwright");
+  const [interact, setInteract] = useState(false);
+  const [llmBrowser, setLlmBrowser] = useState(false);
   const [lighthouse, setLighthouse] = useState(true);
   const [vlUi, setVlUi] = useState(true);
   const [isRunning, setIsRunning] = useState(false);
+  const [isQueueing, setIsQueueing] = useState(false);
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
   const [runState, setRunState] = useState<string | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
@@ -93,6 +100,19 @@ export function UiUxStudioView({ initialTarget, onSelectTarget }: UiUxStudioView
     void refreshScans();
   }, [refreshScans]);
 
+  const handleQueuedUiUxDone = useCallback(
+    (task: SectionTask) => {
+      if (task.linked_run_id) {
+        void loadRunDetail(task.linked_run_id);
+      }
+      invalidate(CACHE_KEYS.scans);
+      void refreshScans();
+    },
+    [loadRunDetail, refreshScans]
+  );
+
+  const uiUxQueue = useSectionQueue("ui_ux", handleQueuedUiUxDone);
+
   useEffect(() => {
     if (!isRunning || !activeRunId) return;
     let cancelled = false;
@@ -135,17 +155,22 @@ export function UiUxStudioView({ initialTarget, onSelectTarget }: UiUxStudioView
     setRunState("queued");
     onSelectTarget?.(trimmed);
 
+    const requestPayload: Record<string, unknown> = {
+      target: trimmed,
+      profile,
+      qa_mode: true,
+      browsers,
+      lighthouse,
+      vl_ui: vlUi,
+      ...(browserMode !== "playwright" ? { browser_mode: browserMode } : {}),
+      ...(interact ? { interact: true } : {}),
+      ...(llmBrowser ? { llm_browser: true } : {}),
+    };
+
     const res = await apiRequest<{ id?: string; state?: string }>("/api/scans", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        target: trimmed,
-        profile,
-        qa_mode: true,
-        browsers,
-        lighthouse,
-        vl_ui: vlUi,
-      }),
+      body: JSON.stringify(requestPayload),
       label: "Start UI & UX test",
     });
 
@@ -161,6 +186,35 @@ export function UiUxStudioView({ initialTarget, onSelectTarget }: UiUxStudioView
     setActiveRunId(res.data.id);
     setRunState(res.data.state || "queued");
     notify(`UI & UX test queued (${res.data.id})`, "info");
+  }
+
+  async function handleQueue() {
+    const trimmed = target.trim();
+    if (!trimmed) {
+      setRunError("Target URL is required.");
+      return;
+    }
+    setRunError(null);
+    setIsQueueing(true);
+    onSelectTarget?.(trimmed);
+    const enqueued = await uiUxQueue.enqueue({
+      title: `UI & UX · ${trimmed}`,
+      target: trimmed,
+      kind: "ui_ux_audit",
+      payload: {
+        profile,
+        browsers,
+        lighthouse,
+        vl_ui: vlUi,
+        browser_mode: browserMode,
+        interact,
+        llm_browser: llmBrowser,
+      },
+    });
+    setIsQueueing(false);
+    if (enqueued) {
+      notify(`Queued UI & UX test for ${trimmed}`, "info");
+    }
   }
 
   return (
@@ -241,6 +295,22 @@ export function UiUxStudioView({ initialTarget, onSelectTarget }: UiUxStudioView
           </div>
         </fieldset>
 
+        <div className="flex flex-col gap-1.5">
+          <label htmlFor="uiux-browser-engine" className="text-ui font-medium text-rh-text">
+            Browser Engine
+          </label>
+          <select
+            id="uiux-browser-engine"
+            name="uiux-browser-engine"
+            value={browserMode}
+            onChange={(e) => setBrowserMode(e.target.value as "playwright" | "host_cdp")}
+            className="w-full rounded-sm border border-rh-line bg-rh-bg px-3 py-2 text-ui text-rh-text"
+          >
+            <option value="playwright">Playwright (in-container)</option>
+            <option value="host_cdp">Host Browser (CDP)</option>
+          </select>
+        </div>
+
         <div className="flex flex-col gap-2.5 rounded-sm border border-rh-line bg-rh-bg p-3">
           <label htmlFor="uiux-toggle-lighthouse" className="flex cursor-pointer items-center justify-between gap-2 text-ui text-rh-text">
             <span>Lighthouse audit (Perf, A11y, SEO)</span>
@@ -267,6 +337,28 @@ export function UiUxStudioView({ initialTarget, onSelectTarget }: UiUxStudioView
               className="h-4 w-4 accent-rh-primary"
             />
           </label>
+          <label htmlFor="uiux-toggle-interact" className="flex cursor-pointer items-center justify-between gap-2 text-ui text-rh-text">
+            <span>Interactive feature test (clicks, scroll, keys)</span>
+            <input
+              id="uiux-toggle-interact"
+              name="uiux-toggle-interact"
+              type="checkbox"
+              checked={interact}
+              onChange={(e) => setInteract(e.target.checked)}
+              className="h-4 w-4 accent-rh-primary"
+            />
+          </label>
+          <label htmlFor="uiux-toggle-llm-browser" className="flex cursor-pointer items-center justify-between gap-2 text-ui text-rh-text">
+            <span>Reasoning Browser Agent (e.g. qwen3.8-flash-next)</span>
+            <input
+              id="uiux-toggle-llm-browser"
+              name="uiux-toggle-llm-browser"
+              type="checkbox"
+              checked={llmBrowser}
+              onChange={(e) => setLlmBrowser(e.target.checked)}
+              className="h-4 w-4 accent-rh-primary"
+            />
+          </label>
         </div>
 
         {runError && (
@@ -275,25 +367,47 @@ export function UiUxStudioView({ initialTarget, onSelectTarget }: UiUxStudioView
           </p>
         )}
 
-        <button
-          id="btn-run-uiux"
-          type="button"
-          onClick={handleRun}
-          disabled={isRunning}
-          className="inline-flex h-10 w-full cursor-pointer items-center justify-center gap-2 rounded-sm bg-rh-primary px-4 text-sm font-semibold text-rh-bg hover:bg-rh-primary-hover disabled:cursor-not-allowed disabled:opacity-60"
-        >
-          {isRunning ? (
-            <>
-              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-              Running UI & UX ({runState || "running"})...
-            </>
-          ) : (
-            <>
-              <Play className="h-4 w-4 fill-current" aria-hidden="true" />
-              Run UI & UX test
-            </>
-          )}
-        </button>
+        <div className="flex flex-col gap-2">
+          <button
+            id="btn-run-uiux"
+            type="button"
+            onClick={handleRun}
+            disabled={isRunning}
+            className="inline-flex h-10 w-full cursor-pointer items-center justify-center gap-2 rounded-sm bg-rh-primary px-4 text-sm font-semibold text-rh-bg hover:bg-rh-primary-hover disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            {isRunning ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                Running UI & UX ({runState || "running"})...
+              </>
+            ) : (
+              <>
+                <Play className="h-4 w-4 fill-current" aria-hidden="true" />
+                Run UI & UX test
+              </>
+            )}
+          </button>
+
+          <button
+            id="btn-queue-uiux"
+            type="button"
+            onClick={() => void handleQueue()}
+            disabled={isQueueing}
+            className="inline-flex h-9 w-full cursor-pointer items-center justify-center gap-2 rounded-sm border border-rh-line bg-rh-bg px-3 text-xs font-semibold text-rh-text hover:bg-rh-raised disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            {isQueueing ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                Queueing...
+              </>
+            ) : (
+              <>
+                <ListPlus className="h-3.5 w-3.5 text-rh-primary" aria-hidden="true" />
+                Queue UI & UX test
+              </>
+            )}
+          </button>
+        </div>
 
         {/* Recent URL QA / UI-UX runs */}
         <div className="flex flex-col gap-2 border-t border-rh-line pt-3">
@@ -334,9 +448,25 @@ export function UiUxStudioView({ initialTarget, onSelectTarget }: UiUxStudioView
         </div>
       </aside>
 
-      {/* Right panel: UiUxAuditPanel */}
-      <main className="flex-1 min-h-0 overflow-y-auto rounded-md border border-rh-line bg-rh-surface p-4">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-rh-line pb-3">
+      {/* Right panel: Section queue + UiUxAuditPanel */}
+      <main className="flex flex-1 min-h-0 flex-col gap-4 overflow-y-auto rounded-md border border-rh-line bg-rh-surface p-4">
+        <SectionTaskQueuePanel
+          section="ui_ux"
+          sectionLabel="UI & UX"
+          queue={uiUxQueue.queue}
+          running={uiUxQueue.running}
+          history={uiUxQueue.history}
+          policy={uiUxQueue.policy}
+          onReorder={uiUxQueue.reorder}
+          onRemove={uiUxQueue.remove}
+          onRefresh={() => void uiUxQueue.refresh()}
+          onOpenTask={(task) => {
+            if (task.linked_run_id) void loadRunDetail(task.linked_run_id);
+          }}
+          compact
+        />
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rh-line pb-3">
           <div>
             <h2 className="text-base font-semibold text-rh-text">UI & UX Audit Results</h2>
             <p className="text-xs text-rh-muted">

@@ -130,6 +130,9 @@ pub async fn api_scans_create(
         browsers: req.browsers.unwrap_or_default(),
         lighthouse: req.lighthouse,
         vl_ui: req.vl_ui.unwrap_or(false),
+        interact: req.interact,
+        llm_browser: req.llm_browser,
+        browser_mode: req.browser_mode,
         // Operator toggles: READYHAI_SETTINGS wins; else <data>/settings.toml
         // (the file the Settings UI writes). The orchestrator re-reads per run.
         settings: super::settings_api::scan_settings_path(),

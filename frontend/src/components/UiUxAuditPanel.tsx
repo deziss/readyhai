@@ -1,6 +1,6 @@
 "use client";
 
-import { AlertTriangle, Globe, LayoutTemplate, Lighthouse } from "lucide-react";
+import { AlertTriangle, Bot, Globe, LayoutTemplate, Lighthouse, MousePointerClick } from "lucide-react";
 import type { ReactNode } from "react";
 import type {
   CrossBrowserEngineRow,
@@ -9,14 +9,19 @@ import type {
   UiUxDimensions,
   UiUxRating,
 } from "@/types/scans";
-import { numOrNull, strOrNull } from "@/lib/runs";
+import {
+  numOrNull,
+  strOrNull,
+  type BrowserAgentSummary,
+  type InteractionsSummary,
+} from "@/lib/runs";
 import { Fact, FactList } from "./ui";
 
 /**
- * The UI/UX audit panel: the vision-model rating, the Lighthouse lab scores and the cross-browser
- * comparison of one QA scan.
+ * The UI/UX audit panel: the vision-model rating, the Lighthouse lab scores, the cross-browser
+ * comparison, interactive feature probes, and browser reasoning agent telemetry of one QA scan.
  *
- * Honesty contract with the backend (the QA UI stage): each of the three sections is optional,
+ * Honesty contract with the backend (the QA UI stage): each of the sections is optional,
  * because a Quick scan rates none of them and a run without Lighthouse measures none of those
  * categories. A score the backend did not report renders as "not measured" and a section that did
  * not run says so; neither is ever drawn as a 0 or as a passing engine.
@@ -29,6 +34,10 @@ interface UiUxAuditPanelProps {
   lighthouse?: LighthouseReport | null;
   /** Per-engine comparison; absent when only one engine was driven. */
   crossBrowser?: CrossBrowserSummary | null;
+  /** Interactive feature probe summary (clicks, scroll, keyboard); absent when not run. */
+  interactionsSummary?: InteractionsSummary | null;
+  /** Autonomous browser reasoning agent telemetry; absent when not run. */
+  browserAgent?: BrowserAgentSummary | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -382,15 +391,115 @@ function CrossBrowserSection({ summary }: { summary: CrossBrowserSummary | null 
 }
 
 // ---------------------------------------------------------------------------
+// Interactive Features & Browser Reasoning Agent
+// ---------------------------------------------------------------------------
+
+function InteractionsSection({ summary }: { summary: InteractionsSummary | null }) {
+  const clicksTested = summary ? numOrNull(summary.clicks_tested) : null;
+  const clicksFailed = summary ? numOrNull(summary.clicks_failed) : null;
+  const scrollChecks = summary ? numOrNull(summary.scroll_checks) : null;
+  const rawOverflow = summary?.overflow_detected;
+  const overflowDetected =
+    typeof rawOverflow === "boolean" ? rawOverflow : summary ? numOrNull(rawOverflow) : null;
+  const overflowDisplay =
+    typeof overflowDetected === "boolean" ? (overflowDetected ? "Yes" : "No") : overflowDetected;
+  const overflowWarn =
+    typeof overflowDetected === "boolean"
+      ? overflowDetected
+      : overflowDetected !== null && overflowDetected > 0;
+  const keySteps = summary ? numOrNull(summary.key_steps) : null;
+  const focusTraps = summary ? numOrNull(summary.focus_traps) : null;
+  const hasAny = [clicksTested, clicksFailed, scrollChecks, overflowDetected, keySteps, focusTraps].some(
+    (v) => v !== null
+  );
+
+  return (
+    <Section title="Interactive Features (Clicks · Scroll · Keys)" icon={MousePointerClick}>
+      {!hasAny ? (
+        <NotRun what="Interactive Features (Clicks · Scroll · Keys)" />
+      ) : (
+        <FactList>
+          <Fact label="Clicks tested" value={clicksTested} missing="not measured" />
+          <Fact
+            label="Clicks failed"
+            value={clicksFailed}
+            missing="not measured"
+            tone={clicksFailed !== null && clicksFailed > 0 ? "nogo" : "default"}
+          />
+          <Fact label="Scroll checks" value={scrollChecks} missing="not measured" />
+          <Fact
+            label="Overflow detected"
+            value={overflowDisplay}
+            missing="not measured"
+            tone={overflowWarn ? "cond" : "default"}
+          />
+          <Fact label="Key steps" value={keySteps} missing="not measured" />
+          <Fact
+            label="Focus traps"
+            value={focusTraps}
+            missing="not measured"
+            tone={focusTraps !== null && focusTraps > 0 ? "nogo" : "default"}
+          />
+        </FactList>
+      )}
+    </Section>
+  );
+}
+
+function BrowserAgentSection({ agent }: { agent: BrowserAgentSummary | null }) {
+  const model = agent ? strOrNull(agent.model) : null;
+  const engineMode = agent ? strOrNull(agent.engine_mode) : null;
+  const stepsExecuted = agent ? numOrNull(agent.steps_executed) : null;
+  const summary = agent ? strOrNull(agent.summary) : null;
+  const status = agent ? strOrNull(agent.status) : null;
+  const hasAny = [model, engineMode, stepsExecuted, summary, status].some((v) => v !== null);
+
+  return (
+    <Section title="Browser Reasoning Agent" icon={Bot}>
+      {!hasAny ? (
+        <NotRun what="Browser Reasoning Agent" />
+      ) : (
+        <>
+          <FactList>
+            <Fact label="Model" value={model} missing="not measured" />
+            <Fact label="Engine mode" value={engineMode} missing="not measured" />
+            <Fact label="Steps executed" value={stepsExecuted} missing="not measured" />
+            <Fact
+              label="Status"
+              value={
+                status ? (
+                  <span className={`${CHIP} ${statusTone(status)}`}>{humanize(status)}</span>
+                ) : null
+              }
+              missing="not measured"
+            />
+          </FactList>
+
+          {summary && <p className="text-xs text-rh-text leading-relaxed">{summary}</p>}
+        </>
+      )}
+    </Section>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Panel
 // ---------------------------------------------------------------------------
 
-export function UiUxAuditPanel({ uiUxRating, lighthouse, crossBrowser }: UiUxAuditPanelProps) {
+export function UiUxAuditPanel({
+  uiUxRating,
+  lighthouse,
+  crossBrowser,
+  interactionsSummary,
+  browserAgent,
+}: UiUxAuditPanelProps) {
   return (
     <div className="flex flex-col gap-3">
       <RatingSection rating={uiUxRating ?? null} />
       <LighthouseSection report={lighthouse ?? null} />
       <CrossBrowserSection summary={crossBrowser ?? null} />
+      <InteractionsSection summary={interactionsSummary ?? null} />
+      <BrowserAgentSection agent={browserAgent ?? null} />
     </div>
   );
 }

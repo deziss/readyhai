@@ -479,3 +479,19 @@ Release notes: [../CHANGELOG.md](../CHANGELOG.md) (v3.11.0).
 - `npx tsc --noEmit` and `vitest run`: **24 test files, 246 passed, 0 failed**.
 - `cargo fmt --check`, `cargo clippy --all-features --all-targets -- -D warnings`, and `cargo test --bin readyhai -- --test-threads=4` green.
 - Live Chrome verification of `http://localhost:3000`: verified `#nav-tab-ui-ux`, visible browser checkboxes, `POST /api/scans` (`202 Accepted`), `GET /api/scans/{id}` polling (`200 OK`, zero 404s), and recent-run loading.
+
+## Round 17: URL Sidecar `/src` Mount Fix, Per-Section Queues, Interactive & Reasoning Browser Agent & E2E (2026-12-09)
+
+Release notes: [../CHANGELOG.md](../CHANGELOG.md) (`Unreleased` after `v3.11.0`).
+
+### What landed
+- **Docker sidecar `/src` volume fix (`src/tools/docker.rs`)**: `Docker::run_dirs` now creates `src` (`mkdir_open(src)`) when missing so URL-only scans without a cloned repository no longer fail with `exit 127` / `lstat .../runs/<id>/src: no such file or directory`.
+- **Header button spacing & React `#418` hydration fix (`QuickToggles.tsx`, `ApiTokenSettings.tsx`, `Header.tsx`, `Composer.tsx`)**: Normalized header button sizing to `h-8 w-8` with `gap-2` spacing and specified `en-US` formatting on the reasoning-budget label.
+- **Per-section task queues, sequence reordering, section history & reports (`src/serve/queue.rs`, `section_api.rs`, `SectionTaskQueuePanel.tsx`)**: Wired independent queues, `Up`/`Down`/`Top` sequence controls, section-scoped task histories, and `json`/`html`/`md` reports into `Agent studio`, `UI & UX`, `Scans`, `Network lab`, and `Vulns`, with sequential single-slot execution for user requests (`403` on user `simultaneous: true`) and concurrent cross-section execution reserved for Agents (`POST /api/agent/orchestrate-sections`).
+- **Interactive feature explorer & Reasoning Browser Agent (`runners/playwright/interact.mjs`, `browser_agent.mjs`, `src/qa/ui/browser_agent.rs`, `POST /api/agent/browser/run`)**: Added automated click/scroll/key/hover UI testing (`interact`) and an LLM Observe-Decide-Act browser agent supporting Playwright and attached User Host Browser (`host_cdp`), plus `runners/playwright/e2e_readyhai.mjs`.
+
+### Verification status
+- `cargo fmt --check`, `cargo clippy --all-features --all-targets -- -D warnings`, and `cargo test --bin readyhai -- --test-threads=1`: **1167 passed, 0 failed, 3 ignored**.
+- Frontend `npx tsc --noEmit && npm test`: **0 TS errors; 26 test files, 251 passed, 0 failed**.
+- Playwright runner unit tests `node --test interact.test.mjs devtools.test.mjs`: **11 passed, 0 failed**.
+- Live Docker E2E suite `node runners/playwright/e2e_readyhai.mjs`: **21/21 passed, 0 failed** (0 console errors, 0 hydration errors, `28x28` header toggles with `gap=7.0px`, `403` vs `202` policy enforcement, queue reordering across all 5 nav sections, and `POST /api/agent/browser/run` with `qwen3.8-flash-next` returning `source=llm`, `verdict=pass`).

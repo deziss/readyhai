@@ -116,6 +116,9 @@ pub fn action_for(method: &Method, path: &str) -> Action {
     ) || path.starts_with("/api/agent/discover")
         || path.starts_with("/api/agent/directives")
         || path.starts_with("/api/agent/crawl")
+        || path == "/api/agent/browser/run"
+        || path == "/api/agent/orchestrate-sections"
+        || path.starts_with("/api/sections/")
         || path.starts_with("/api/network/")
         || path == "/api/eval-ai"
         || path == "/api/mutate"

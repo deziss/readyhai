@@ -1,5 +1,30 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InteractionsSummaryWire {
+    pub clicks_tested: Option<usize>,
+    pub clicks_failed: Option<usize>,
+    pub scroll_checks: Option<usize>,
+    pub overflow_detected: Option<serde_json::Value>,
+    pub key_steps: Option<usize>,
+    pub focus_traps: Option<usize>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BrowserAgentSummaryWire {
+    pub model: Option<String>,
+    pub engine_mode: Option<String>,
+    pub steps_executed: Option<usize>,
+    pub summary: Option<String>,
+    pub status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<serde_json::Value>,
+}
 
 #[derive(Debug, Default, Deserialize)]
 pub struct UiReport {
@@ -21,6 +46,10 @@ pub struct UiReport {
     /// Advisory VL vision-model UI/UX rating; `None` when no VL endpoint was configured.
     #[serde(default)]
     pub vl_rating: Option<UiUxRatingReport>,
+    #[serde(default)]
+    pub interactions_summary: Option<InteractionsSummaryWire>,
+    #[serde(default)]
+    pub browser_agent: Option<BrowserAgentSummaryWire>,
 }
 
 /// Combined UI/UX score from the VL rater. Advisory: model text never changes a verdict.

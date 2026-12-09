@@ -382,6 +382,8 @@ pub struct QaCollector {
     pub ui_ux_rating: Option<crate::qa::ui::model::UiUxRatingReport>,
     pub lighthouse: Option<crate::qa::ui::wire::LighthouseWire>,
     pub cross_browser: Option<crate::qa::ui::wire::CrossBrowserWire>,
+    pub interactions_summary: Option<crate::qa::ui::model::InteractionsSummaryWire>,
+    pub browser_agent: Option<crate::qa::ui::model::BrowserAgentSummaryWire>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -415,6 +417,10 @@ pub struct QaReport {
     /// Per-engine comparison; absent when fewer than two engines were driven.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cross_browser: Option<crate::qa::ui::wire::CrossBrowserWire>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interactions_summary: Option<crate::qa::ui::model::InteractionsSummaryWire>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_agent: Option<crate::qa::ui::model::BrowserAgentSummaryWire>,
 }
 
 #[cfg(test)]

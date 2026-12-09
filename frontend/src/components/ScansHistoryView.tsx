@@ -25,11 +25,15 @@ import {
   GitBranch,
   Box,
   Terminal,
+  ListPlus,
 } from "lucide-react";
 import type { ScanSummary, ScanDetail } from "@/types/scans";
+import type { SectionTask } from "@/types/sectionQueue";
 import { apiRequest, notify, useApiTokenVersion } from "@/lib/api";
 import { copyTextSafely } from "@/lib/clipboard";
+import { useSectionQueue } from "@/lib/sectionQueue";
 import { ReportButton, ReportFrame } from "./ReportButton";
+import { SectionTaskQueuePanel } from "./SectionTaskQueuePanel";
 
 interface ScansHistoryViewProps {
   onSelectTarget?: (target: string) => void;
@@ -58,6 +62,9 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
   const [newScanTarget, setNewScanTarget] = useState("");
   const [newScanProfile, setNewScanProfile] = useState<"quick" | "standard" | "deep">("quick");
   const [isSubmittingScan, setIsSubmittingScan] = useState(false);
+  const [isQueueingScan, setIsQueueingScan] = useState(false);
+  const [quickQueueTarget, setQuickQueueTarget] = useState("");
+  const [quickQueueProfile, setQuickQueueProfile] = useState<"quick" | "standard" | "deep">("quick");
   const [scanSubmitError, setScanSubmitError] = useState<string | null>(null);
 
   // Fetch scans list
@@ -81,6 +88,48 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
   const fetchScans = () => {
     setIsLoadingList(true);
     return loadScans();
+  };
+
+  const handleQueuedScanDone = useCallback(
+    (task: SectionTask) => {
+      void loadScans();
+      if (task.linked_run_id) {
+        setSelectedScanId(task.linked_run_id);
+      }
+    },
+    [loadScans]
+  );
+
+  const scansQueue = useSectionQueue("scans", handleQueuedScanDone);
+
+  const handleQueueScan = async (targetRaw: string, profile: "quick" | "standard" | "deep", fromModal = false) => {
+    const trimmed = targetRaw.trim();
+    if (!trimmed) {
+      if (fromModal) {
+        setScanSubmitError("Enter a repository URL, image, host, or web target to queue.");
+      } else {
+        notify("Enter a repository URL, image, host, or web target to queue.", "error");
+      }
+      return;
+    }
+    setIsQueueingScan(true);
+    if (fromModal) setScanSubmitError(null);
+    const enqueued = await scansQueue.enqueue({
+      title: `Scan · ${trimmed}`,
+      target: trimmed,
+      kind: "scan",
+      payload: { profile, qa_mode: false },
+    });
+    setIsQueueingScan(false);
+    if (enqueued) {
+      notify(`Queued ${profile} scan for ${trimmed}`, "info");
+      if (fromModal) {
+        setShowScanModal(false);
+        setNewScanTarget("");
+      } else {
+        setQuickQueueTarget("");
+      }
+    }
   };
 
   // Auto-refresh when any scan is queued or running (silent: a 401 raises the token banner)
@@ -497,6 +546,63 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
 
         {/* Scan inspector */}
         <div className="flex-1 flex flex-col bg-rh-bg min-h-0 overflow-y-auto">
+          <div className="px-6 pt-5 pb-2 max-w-6xl w-full mx-auto space-y-3 shrink-0">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleQueueScan(quickQueueTarget, quickQueueProfile, false);
+              }}
+              className="flex flex-wrap items-center gap-2 rounded-[10px] border border-rh-line bg-rh-surface p-2.5 text-xs"
+            >
+              <input
+                id="input-quick-queue-scan"
+                type="text"
+                value={quickQueueTarget}
+                onChange={(e) => setQuickQueueTarget(e.target.value)}
+                placeholder="Queue scan target (repo URL, container image, host, or web URL)"
+                aria-label="Queue scan target"
+                className={`flex-1 min-w-[14rem] px-3 py-1.5 bg-rh-bg border border-rh-line rounded-[6px] text-rh-text placeholder:text-rh-muted font-mono ${inputRing}`}
+              />
+              <select
+                aria-label="Queued scan profile"
+                value={quickQueueProfile}
+                onChange={(e) => setQuickQueueProfile(e.target.value as "quick" | "standard" | "deep")}
+                className={`px-2.5 py-1.5 bg-rh-bg border border-rh-line rounded-[6px] text-rh-text cursor-pointer ${inputRing}`}
+              >
+                <option value="quick">Quick</option>
+                <option value="standard">Standard</option>
+                <option value="deep">Deep</option>
+              </select>
+              <button
+                id="btn-quick-queue-scan"
+                type="submit"
+                disabled={isQueueingScan}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] border border-rh-line bg-rh-raised hover:bg-rh-line text-rh-text font-semibold transition-colors cursor-pointer disabled:opacity-50 ${focusRing}`}
+              >
+                <ListPlus className="w-3.5 h-3.5 text-rh-primary" aria-hidden="true" />
+                <span>{isQueueingScan ? "Queueing..." : "Queue scan"}</span>
+              </button>
+            </form>
+
+            <SectionTaskQueuePanel
+              section="scans"
+              sectionLabel="Scans"
+              queue={scansQueue.queue}
+              running={scansQueue.running}
+              history={scansQueue.history}
+              policy={scansQueue.policy}
+              onReorder={scansQueue.reorder}
+              onRemove={scansQueue.remove}
+              onRefresh={() => void scansQueue.refresh()}
+              onOpenTask={(task) => {
+                if (task.linked_run_id) {
+                  setSelectedScanId(task.linked_run_id);
+                }
+              }}
+              compact
+            />
+          </div>
+
           {!selectedScanId ? (
             <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
               <ShieldCheck className="w-10 h-10 text-rh-muted mb-3" aria-hidden="true" />
@@ -1112,6 +1218,16 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
                   Cancel
                 </button>
                 <button
+                  id="btn-modal-queue-scan"
+                  type="button"
+                  disabled={isQueueingScan || isSubmittingScan}
+                  onClick={() => void handleQueueScan(newScanTarget, newScanProfile, true)}
+                  className={`flex items-center gap-1.5 px-4 py-2 rounded-[6px] border border-rh-line bg-rh-bg hover:bg-rh-raised text-rh-text font-semibold transition-colors cursor-pointer disabled:opacity-50 ${focusRing}`}
+                >
+                  <ListPlus className="w-3.5 h-3.5 text-rh-primary" aria-hidden="true" />
+                  <span>{isQueueingScan ? "Queueing..." : "Queue"}</span>
+                </button>
+                <button
                   id="btn-submit-scan"
                   type="submit"
                   disabled={isSubmittingScan}
@@ -1125,7 +1241,7 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
                   ) : (
                     <>
                       <Play className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
-                      <span>Start scan</span>
+                      <span>Run now</span>
                     </>
                   )}
                 </button>

@@ -75,6 +75,8 @@ All rows except `/health` require the bearer token.
 | GET | `/`, `/ui` | Endpoint index (JSON, including `frontend_url`); needs the bearer token like every route but `/health` |
 | GET | `/api/agent/status` | LLM health, latency, active model, `configured_models` (primary first, then fallbacks), `api_key_configured`, capabilities |
 | POST | `/api/agent/run` | Autonomous multi-agent QA run; returns the complete `AgentRunReport` |
+| POST | `/api/agent/browser/run` | In-app Observe-Decide-Act reasoning browser agent (`Playwright` or `host_cdp`, default `qwen3.8-flash-next`); body `{"target","goal","browser_mode","model","max_steps","vision"}` |
+| POST | `/api/agent/orchestrate-sections` | Agent-only simultaneous execution across all requested navigation sections (`agent_studio`, `ui_ux`, `scans`, `network_lab`, `vulns`); `202` |
 | GET | `/api/agent/runs` | All historical agent runs with scores, verdict, test counts |
 | GET | `/api/agent/runs/{id}` | Detailed report and execution traces for one agent run. For a `readyhai qa` / `scan` run it also carries that run's QA report verbatim in `qa` (including `qa.ui_ux_rating`, `qa.lighthouse` and `qa.cross_browser`); the key is absent when the run had no QA phase |
 | DELETE | `/api/agent/runs/{id}` | Delete an agent run (and a core run of the same id); `409` while that run is executing |
@@ -90,7 +92,12 @@ All rows except `/health` require the bearer token.
 | GET/POST | `/api/agent/crawl` | Crawl; `max_pages` default 25, maximum 100 |
 | GET | `/api/agent/requester-ip`, `/api/network/requester-ip` | Egress IP of this server (for allow-lists) |
 | GET | `/api/scans` | Last 50 scans with verdicts and report flags |
-| POST | `/api/scans` | Queue a scan: `{"target","profile","qa_mode","browsers","lighthouse","vl_ui"}` (last four optional for UI/UX QA); `202`; same precheck as `POST /runs` |
+| POST | `/api/scans` | Queue a scan: `{"target","profile","qa_mode","browsers","lighthouse","vl_ui","interact","llm_browser","browser_mode"}` (optional UI/UX QA knobs); `202`; same precheck as `POST /runs` |
+| GET | `/api/sections/queues` | Overview of all 5 navigation section queues (`agent_studio`, `ui_ux`, `scans`, `network_lab`, `vulns`) and user/agent concurrency policy |
+| GET / POST | `/api/sections/{section}/tasks` | List `{queue,running,history,policy}` for one section, or enqueue single/batch user tasks (`simultaneous: true` returns `403` for users) |
+| POST | `/api/sections/{section}/queue/reorder` | Reorder queued task sequence in a section (`{"order":[...]}` or `{"task_id","direction":"up\|down\|top\|bottom"}`) |
+| DELETE | `/api/sections/{section}/tasks/{id}` | Cancel a queued task or delete a finished task from that section's history (`400` if currently running) |
+| GET | `/api/sections/{section}/tasks/{id}/report/{fmt}` | Section-scoped task report (`json`, `html`, `md`) |
 | GET | `/api/scans/{id}` | Complete scan report, findings, check grid |
 | GET | `/api/scans/{id}/report/{fmt}` | `html`, `sarif`, `json`, `junit` |
 | DELETE | `/api/scans/{id}` | Delete a scan; queued runs are cancelled, running runs get `409` |

@@ -45,6 +45,9 @@ pub struct QaCtx {
     pub lighthouse: Option<bool>,
     /// `--vl-ui`: rate the screenshots with the VL endpoint. Advisory only, never a verdict.
     pub vl_ui: bool,
+    pub interact: Option<bool>,
+    pub llm_browser: Option<bool>,
+    pub browser_mode: Option<String>,
     requests: AtomicUsize,
     last: Mutex<Option<Instant>>,
 }
@@ -70,6 +73,9 @@ impl QaCtx {
             browsers: Vec::new(),
             lighthouse: None,
             vl_ui: false,
+            interact: None,
+            llm_browser: None,
+            browser_mode: None,
             requests: AtomicUsize::new(0),
             last: Mutex::new(None),
         }

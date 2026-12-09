@@ -270,10 +270,15 @@ fn port_of(ep: &CdpEndpoint) -> Option<u16> {
 /// only when the operator opted in, and an opt-in that found nothing is reported as such rather
 /// than quietly reported as an attached (or a normal) run.
 pub fn detect(explicit_url: Option<String>) -> Reuse {
+    detect_with_opt(explicit_url, false)
+}
+
+/// Same as [`detect`], optionally forcing host-browser detection when selected explicitly by the UI.
+pub fn detect_with_opt(explicit_url: Option<String>, force_enable: bool) -> Reuse {
     let asked = explicit_url.as_deref().unwrap_or("").trim() != "";
     let explicit = super::cdp_url(explicit_url.as_deref());
     let env = std::env::var(ENV_USE_USER_BROWSER).ok();
-    let on = enabled(env.as_deref());
+    let on = force_enable || enabled(env.as_deref());
     let extra = parse_ports_input(&std::env::var(ENV_CDP_PORTS).unwrap_or_default());
     let found = detect_with(
         explicit.as_deref(),

@@ -54,37 +54,43 @@ describe("UiUxStudioView", () => {
   });
 
   it("loads UI & UX audit results from GET /api/scans/{id} when a recent run is clicked", async () => {
-    mockApiRequest
-      .mockResolvedValueOnce({
-        ok: true,
-        data: {
-          scans: [
-            {
-              id: "20261209-uiux-2",
-              target: "https://example.com",
-              profile: "standard",
-              verdict: "PASS",
-              state: "done",
-            },
-          ],
-        },
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        data: {
-          id: "20261209-uiux-2",
-          verdict: "PASS",
-          finished: "2026-12-09T06:00:00Z",
-          qa: {
-            ui_ux_rating: {
-              ui_score: 88,
-              ux_score: 84,
-              overall_score: 86,
-              grade: "B",
+    mockApiRequest.mockImplementation(async (path: string) => {
+      if (path === "/api/scans") {
+        return {
+          ok: true,
+          data: {
+            scans: [
+              {
+                id: "20261209-uiux-2",
+                target: "https://example.com",
+                profile: "standard",
+                verdict: "PASS",
+                state: "done",
+              },
+            ],
+          },
+        };
+      }
+      if (path === "/api/scans/20261209-uiux-2") {
+        return {
+          ok: true,
+          data: {
+            id: "20261209-uiux-2",
+            verdict: "PASS",
+            finished: "2026-12-09T06:00:00Z",
+            qa: {
+              ui_ux_rating: {
+                ui_score: 88,
+                ux_score: 84,
+                overall_score: 86,
+                grade: "B",
+              },
             },
           },
-        },
-      });
+        };
+      }
+      return { ok: true, data: { queue: [], running: [], history: [] } };
+    });
 
     render(<UiUxStudioView initialTarget="https://example.com" />);
 

@@ -10,7 +10,7 @@ import { setPref, usePrefs, type Density, type ThemeMode } from "@/lib/prefs";
  */
 
 const BTN =
-  "inline-flex h-7 cursor-pointer items-center justify-center gap-1 rounded-[6px] border border-rh-line text-rh-muted transition-colors hover:bg-rh-raised hover:text-rh-text focus-visible:outline-2 focus-visible:outline-rh-primary";
+  "inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-[6px] border border-rh-line bg-rh-raised/40 text-rh-muted transition-colors hover:bg-rh-raised hover:text-rh-text focus-visible:outline-2 focus-visible:outline-rh-primary";
 
 const THEME_ORDER: { id: ThemeMode; label: string }[] = [
   { id: "dark", label: "Dark" },
@@ -38,7 +38,7 @@ export function QuickToggles() {
   return (
     // Hidden below md: the same two controls are on the Settings page, and at tablet
     // width the header has no room for them.
-    <div className="hidden items-center gap-1 md:flex">
+    <div className="hidden items-center gap-2 md:flex">
       <button
         type="button"
         className={BTN}

@@ -13,6 +13,8 @@ import { createRequire } from 'node:module';
 import { createHash, randomBytes } from 'node:crypto';
 import { crossBrowserMode, crossViewport } from './cross.mjs';
 import { attachDevtoolsSession, collectVitalsExtras, vitalsExtras } from './devtools.mjs';
+import { interactMode } from './interact.mjs';
+import { runReasoningBrowserAgent } from './browser_agent.mjs';
 
 const OUT = process.env.QA_OUT || '/out';
 const inputPath = process.argv[2] || `${OUT}/qa-ui-input.json`;
@@ -492,7 +494,7 @@ async function visual(page, rec) {
 const ctx = await newCtx();
 const queue = [norm(input.base_url)];
 const seen = new Set(queue);
-const wantResp = modes.has('responsive'), wantA11y = modes.has('a11y') && axeSource, wantVitals = modes.has('vitals'), wantVisual = modes.has('visual');
+const wantResp = modes.has('responsive'), wantA11y = modes.has('a11y') && axeSource, wantVitals = modes.has('vitals'), wantVisual = modes.has('visual'), wantInteract = modes.has('interact');
 let prevState = null;
 
 while (queue.length && result.pages.length < maxPages && !expired()) {
@@ -560,6 +562,17 @@ while (queue.length && result.pages.length < maxPages && !expired()) {
     }
     if (wantResp) await responsive(page, rec);
     if (wantVisual) await visual(page, rec);
+    if (wantInteract && !expired()) {
+      rec.interactions = await interactMode({
+        page,
+        sameTarget,
+        expired,
+        trunc,
+        note,
+        nonprod,
+        maxClicks: input.interact_max_clicks || 25,
+      });
+    }
     // JSON.stringify drops the undefined keys `collect()` returns for "nothing seen", so an
     // unavailable DevTools field is absent in the output rather than an empty list.
     if (cdp) Object.assign(rec, cdp.collect());
@@ -571,6 +584,19 @@ while (queue.length && result.pages.length < maxPages && !expired()) {
   await page.close();
 }
 await closeCtx(ctx);
+if (wantInteract) {
+  const interacted = result.pages.map((p) => p.interactions).filter(Boolean);
+  result.interactions_summary = {
+    pages_tested: interacted.length,
+    clicks_tested: interacted.reduce((n, i) => n + (i.summary?.clicks_tested || 0), 0),
+    clicks_failed: interacted.reduce((n, i) => n + (i.summary?.clicks_failed || 0), 0),
+    scroll_checks: interacted.reduce((n, i) => n + (i.summary?.scroll_checks || 0), 0),
+    overflow_detected: interacted.some((i) => i.summary?.overflow_detected),
+    key_steps: interacted.reduce((n, i) => n + (i.summary?.key_steps || 0), 0),
+    focus_traps: interacted.reduce((n, i) => n + (i.summary?.focus_traps || 0), 0),
+    failures_count: interacted.reduce((n, i) => n + (i.failures?.length || 0), 0),
+  };
+}
 if (expired()) note('global deadline reached; results partial');
 
 // ---------------------------------------------------------------- forms (nonprod only)
@@ -916,6 +942,30 @@ async function journeysMode() {
 
 if (modes.has('forms')) await formsMode();
 if (modes.has('journeys')) await journeysMode();
+if (modes.has('llm_browser') && (input.llm?.url || input.llm_url) && !expired()) {
+  result.browser_agent = await runReasoningBrowserAgent({
+    input: {
+      ...input,
+      llm_url: input.llm?.url || input.llm_url,
+      llm_api_key: input.llm?.api_key ?? input.llm_api_key,
+      llm_model: input.llm?.model || input.llm_model,
+      llm_models: input.llm?.models || input.llm_models,
+      llm_thinking: input.llm?.thinking ?? input.llm_thinking,
+    },
+    browsers,
+    newCtx,
+    closeCtx,
+    toNav,
+    toRep,
+    sameTarget,
+    expired,
+    trunc,
+    note,
+    outDir: OUT,
+  });
+} else if (modes.has('llm_browser') && !(input.llm?.url || input.llm_url)) {
+  note('llm_browser skipped: no input.llm.url configured');
+}
 // A matrix means the matrix is reported even when an engine never started, so the test is the
 // set of engines *requested*, not the set that happened to start.
 const wantCross = modes.has('cross_browser') && BROWSERS.length > 1;

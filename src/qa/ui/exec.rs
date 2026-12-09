@@ -64,14 +64,14 @@ pub fn run(ctx: &Ctx) -> Result<CheckOutput> {
             .or(std::env::var("READYHAI_UI_BROWSERS").ok().as_deref()),
         ctx.profile,
     );
-    // `READYHAI_CDP_URL` wins outright; otherwise detection only runs with READYHAI_USE_USER_BROWSER
-    // set, and never beyond localhost.
-    let reuse = super::browsers::reuse::detect(std::env::var("READYHAI_CDP_URL").ok());
+    // `READYHAI_CDP_URL` wins outright; otherwise detection runs when READYHAI_USE_USER_BROWSER is
+    // set OR browser_mode=="host_cdp" was chosen for this run.
+    let force_cdp = qa.browser_mode.as_deref() == Some("host_cdp");
+    let reuse =
+        super::browsers::reuse::detect_with_opt(std::env::var("READYHAI_CDP_URL").ok(), force_cdp);
     // A localhost CDP endpoint is the host's browser, so the container needs the host gateway.
     let endpoint = reuse.endpoint();
     let attach_local = endpoint.is_some_and(|e| super::image::is_local(&e.url));
-    let gw = gw || attach_local;
-    let attach_cdp = endpoint.map(|e| super::browsers::cdp_url_for_container(&e.url, attach_local));
     let mut modes = vec!["crawl", "responsive", "a11y", "vitals"];
     if sel.engines.len() > 1 {
         modes.push("cross_browser");
@@ -89,6 +89,45 @@ pub fn run(ctx: &Ctx) -> Result<CheckOutput> {
         }
         modes.push("visual");
     }
+    if qa.interact.unwrap_or(standard) {
+        modes.push("interact");
+    }
+    let mut llm_json: Option<serde_json::Value> = None;
+    let mut llm_api_key: Option<String> = None;
+    let mut llm_local = false;
+    if qa.llm_browser.unwrap_or(false) {
+        modes.push("llm_browser");
+        if let Ok(cfg) = crate::llm::LlmConfig::from_env() {
+            if let Ok(raw_url) = cfg.base_url() {
+                llm_local = super::image::is_local(&raw_url);
+                let c_url = crate::llm::container_loopback_to_host(&raw_url);
+                let model = if cfg.model.trim().is_empty() {
+                    super::browser_agent::DEFAULT_REASONING_MODEL.to_string()
+                } else {
+                    cfg.model.clone()
+                };
+                llm_json = Some(serde_json::json!({
+                    "url": c_url,
+                    "model": model,
+                    "models": cfg.model_chain(),
+                    "thinking": cfg.thinking,
+                }));
+            }
+            llm_api_key = cfg
+                .api_key
+                .as_ref()
+                .map(|k| k.expose().to_string())
+                .or_else(|| {
+                    cfg.provider
+                        .api_key_env
+                        .and_then(|e| std::env::var(e).ok())
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                });
+        }
+    }
+    let gw = gw || attach_local || llm_local;
+    let attach_cdp = endpoint.map(|e| super::browsers::cdp_url_for_container(&e.url, attach_local));
 
     // Role storageState → out/secrets (deleted by the guard).
     let secrets = out.join("secrets");
@@ -139,6 +178,7 @@ pub fn run(ctx: &Ctx) -> Result<CheckOutput> {
         // attached browser runs next to the operator, where `host.docker.internal` does not
         // resolve, so it navigates here instead while the report keeps the address above.
         "attach_base_url": url,
+        "llm": llm_json,
     });
     let _ = std::fs::remove_file(out.join("qa-ui.json"));
     std::fs::write(
@@ -165,6 +205,9 @@ pub fn run(ctx: &Ctx) -> Result<CheckOutput> {
     ts.timeout_secs = 660 + 240 * (sel.engines.len().saturating_sub(1)) as u64;
     ts.tmpfs = vec!["/home/pwuser:rw,size=256m,mode=1777".into()];
     ts.env = vec![("PLAYWRIGHT_BROWSERS_PATH".into(), "/ms-playwright".into())];
+    if let Some(key) = llm_api_key {
+        ts.env.push(("READYHAI_LLM_API_KEY".into(), key));
+    }
     let run = match ctx.docker.run(ctx, &ts) {
         Ok(r) => r,
         Err(e) if is_missing_image(&e.to_string()) => {
@@ -287,6 +330,8 @@ pub fn run(ctx: &Ctx) -> Result<CheckOutput> {
         c.ui_ux_rating = vl_rating;
         c.lighthouse = lh_wire;
         c.cross_browser = cross_browser;
+        c.interactions_summary = rep.interactions_summary;
+        c.browser_agent = rep.browser_agent;
     });
     Ok(CheckOutput::findings(findings))
 }

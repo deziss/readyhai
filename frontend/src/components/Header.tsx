@@ -213,8 +213,8 @@ export function Header({
       </div>
 
       {/* Context and settings */}
-      <div className="flex shrink-0 items-center gap-2">
-        <div className="hidden max-w-[260px] items-center gap-2 rounded-sm border border-rh-line bg-rh-raised px-2.5 py-1 text-xs 2xl:flex">
+      <div className="flex shrink-0 items-center gap-2.5">
+        <div className="hidden h-8 max-w-[260px] items-center gap-2 rounded-sm border border-rh-line bg-rh-raised px-2.5 text-xs 2xl:flex">
           <Globe className="h-3.5 w-3.5 shrink-0 text-rh-muted" aria-hidden="true" />
           <span className="text-rh-muted">Target</span>
           <span className="truncate font-mono text-rh-text" title={currentTarget}>
@@ -223,7 +223,7 @@ export function Header({
         </div>
 
         <div
-          className="hidden items-center gap-2 rounded-sm border border-rh-line bg-rh-raised px-2.5 py-1 text-xs md:flex"
+          className="hidden h-8 items-center gap-2 rounded-sm border border-rh-line bg-rh-raised px-2.5 text-xs md:flex"
           title={`Model status: ${statusKnown ? modelStatus?.status : "unknown"}`}
         >
           <span className={`h-2 w-2 shrink-0 rounded-full ${dotClass}`} aria-hidden="true" />

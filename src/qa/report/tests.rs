@@ -99,6 +99,8 @@ pub(crate) fn sample_qa(rec: Recommendation) -> QaReport {
         ui_ux_rating: Some(hostile_rating()),
         lighthouse: Some(hostile_lighthouse()),
         cross_browser: Some(hostile_cross_browser()),
+        interactions_summary: None,
+        browser_agent: None,
     }
 }
 

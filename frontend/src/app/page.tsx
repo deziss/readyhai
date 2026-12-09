@@ -15,11 +15,14 @@ import { VulnsView } from "@/components/VulnsView";
 import { TrendsView } from "@/components/TrendsView";
 import { UiUxStudioView } from "@/components/UiUxStudioView";
 import { FloatingTaskWidget, ActiveTaskItem, newTaskInstanceId } from "@/components/FloatingTaskWidget";
+import { SectionTaskQueuePanel } from "@/components/SectionTaskQueuePanel";
 import DashboardView from "@/components/DashboardView";
 import { apiRequest, errorText, notify } from "@/lib/api";
 import { invalidate, useCachedApi } from "@/lib/cache";
 import { initPrefs, pollIntervalMs, usePrefs } from "@/lib/prefs";
 import { CACHE_KEYS } from "@/lib/dashboard";
+import { useSectionQueue } from "@/lib/sectionQueue";
+import type { SectionTask } from "@/types/sectionQueue";
 import {
   buildLedger,
   canApproveVerdict,
@@ -81,6 +84,8 @@ export default function Home() {
   const [uiAudit, setUiAudit] = useState<RunUiAudit>({ uiUxRating: null, lighthouse: null, crossBrowser: null });
   const [currentRunId, setCurrentRunId] = useState<string | null>(null);
   const [activeTasks, setActiveTasks] = useState<ActiveTaskItem[]>([]);
+  const [isQueueingAgent, setIsQueueingAgent] = useState(false);
+  const [isOrchestratingAll, setIsOrchestratingAll] = useState(false);
 
   const stageTimers = useRef<number[]>([]);
   const loadSeq = useRef(0);
@@ -428,6 +433,76 @@ export default function Home() {
     setActiveView("studio");
   }
 
+  const handleOpenAgentQueueTask = useCallback(
+    (task: SectionTask) => {
+      if (task.linked_run_id) {
+        const match = runsHistory.find((r) => getRunId(r) === task.linked_run_id);
+        void handleLoadRun(match ?? ({ id: task.linked_run_id, run_id: task.linked_run_id } as AgentRunRecord));
+      }
+      refreshLists();
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [runsHistory, refreshLists]
+  );
+
+  const agentQueue = useSectionQueue("agent_studio", handleOpenAgentQueueTask);
+
+  async function handleQueueAgentTask() {
+    const trimmed = target.trim();
+    if (!trimmed) {
+      notify("Enter a target URL before queueing an agent task.", "error");
+      return;
+    }
+    setIsQueueingAgent(true);
+    const enqueued = await agentQueue.enqueue({
+      title: `Agent QA · ${trimmed}`,
+      target: trimmed,
+      kind: "agent_qa",
+      payload: {
+        spec_url: specUrl || null,
+        custom_instructions: directives,
+        profile,
+        max_steps: maxSteps,
+        thinking,
+        model_tier: modelTier,
+        thinking_budget_tokens: thinkingBudget,
+      },
+    });
+    setIsQueueingAgent(false);
+    if (enqueued) {
+      notify(`Queued Agent QA task for ${trimmed}.`, "info");
+    }
+  }
+
+  async function handleOrchestrateAllSections() {
+    const trimmed = target.trim();
+    if (!trimmed) {
+      notify("Enter a target URL before orchestrating all sections.", "error");
+      return;
+    }
+    setIsOrchestratingAll(true);
+    const r = await apiRequest<{ dispatched?: unknown[] }>("/api/agent/orchestrate-sections", {
+      method: "POST",
+      json: {
+        target: trimmed,
+        profile,
+        directives,
+      },
+      label: "Orchestrate all sections",
+    });
+    setIsOrchestratingAll(false);
+    if (!r.ok) {
+      notify(r.error, "error");
+      return;
+    }
+    const count = Array.isArray(r.data?.dispatched) ? r.data.dispatched.length : 4;
+    notify(
+      `Agent simultaneous run started across ${count} sections — only Agents can run across all sections simultaneously.`,
+      "info"
+    );
+    void agentQueue.refresh();
+  }
+
   async function handleDeleteRun(runId: string) {
     const r = await apiRequest<unknown>(`/api/agent/runs/${encodeURIComponent(runId)}`, {
       method: "DELETE",
@@ -589,6 +664,10 @@ export default function Home() {
                 thinkingBudget={thinkingBudget}
                 setThinkingBudget={setThinkingBudget}
                 onOpenAgentHistory={() => setActiveView("agent_history")}
+                onQueueTask={handleQueueAgentTask}
+                onOrchestrateAll={handleOrchestrateAllSections}
+                isQueueing={isQueueingAgent}
+                isOrchestrating={isOrchestratingAll}
               />
             </div>
           </div>
@@ -606,6 +685,20 @@ export default function Home() {
                 onSignOff={handleSignOff}
               />
             )}
+
+            <SectionTaskQueuePanel
+              section="agent_studio"
+              sectionLabel="Agent Studio"
+              queue={agentQueue.queue}
+              running={agentQueue.running}
+              history={agentQueue.history}
+              policy={agentQueue.policy}
+              onReorder={agentQueue.reorder}
+              onRemove={agentQueue.remove}
+              onRefresh={() => void agentQueue.refresh()}
+              onOpenTask={handleOpenAgentQueueTask}
+              compact
+            />
 
             {/* SideCanvas fills its parent (h-full), so this wrapper gives it a definite height. */}
             <div className="flex min-h-[28rem] flex-1 flex-col lg:min-h-[24rem] [&>*]:min-h-0 [&>*]:flex-1">

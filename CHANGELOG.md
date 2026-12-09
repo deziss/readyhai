@@ -2,6 +2,26 @@
 
 All notable changes to ReadyHai are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **Per-Section Task Queues, Sequence Reordering & Agent-Only Simultaneous Access (`src/serve/queue.rs`, `src/serve/section_api.rs`, `frontend/src/components/SectionTaskQueuePanel.tsx`)**:
+  - Persistent ordered task queues, isolated task histories, and downloadable `json`, `html`, and `md` reports for every operational navigation section (`Agent studio`, `UI & UX`, `Scans`, `Network lab`, `Vulns`) at `/api/sections/{section}/tasks`, `/api/sections/{section}/queue/reorder`, and `/api/sections/{section}/tasks/{id}/report/{fmt}`.
+  - Operators can enqueue multiple tasks without UI blocking and reorder queued execution sequences via UI buttons (`Top`, `Up`, `Down`) or `ArrowUp`/`ArrowDown` keys.
+  - Enforces that user-submitted tasks run through one sequential interactive slot across sections (`simultaneous: true` or `actor: "agent"` on user section enqueue returns `403 Forbidden`), while only Agents (`POST /api/agent/orchestrate-sections`) can run across all sections simultaneously.
+- **Interactive Browser Feature Testing (`runners/playwright/interact.mjs`)**:
+  - Exercises clickable controls (buttons, tabs, menus, checkboxes), scrollability and horizontal overflow across window and scrollable containers, keyboard navigation (`Tab` focus-trap detection, `Arrow` keys, `Escape` overlay dismissal), and hover probes. Integrated into `qa.mjs` (`interact` mode), `QaReport` (`interactions_summary`), and `UiUxAuditPanel`.
+- **In-App Reasoning Browser Agent (`runners/playwright/browser_agent.mjs`, `src/qa/ui/browser_agent.rs`, `POST /api/agent/browser/run`)**:
+  - Autonomous Observe-Decide-Act browser agent supporting both in-container Playwright (`chromium`/`firefox`/`webkit`) and User Host Browser over CDP (`host_cdp`), driven by any configured reasoning model (defaulting to `qwen3.8-flash-next` with `model_chain()` fallback). Selectable directly inside **UI & UX Studio** (`Browser Engine` + toggles) and exposed at `POST /api/agent/browser/run`.
+- **Full-Feature ReadyHai Browser E2E Suite (`runners/playwright/e2e_readyhai.mjs`)**:
+  - Verifies zero console/hydration errors, header `QuickToggles` geometry, `More` dropdown + modal keyboard navigation, all 8 navigation views, multi-task queueing and sequence reordering across all 5 section queues, policy enforcement (`403` vs `202`), and live `/api/agent/browser/run`.
+
+### Fixed
+
+- **URL-Only Docker Sidecar Volume Mount (`src/tools/docker.rs`)**: `Docker::run_dirs` now ensures the `src` mount directory (`runs/<id>/src`) exists even on URL-only scans without a cloned repository, fixing `exit 127` / `lstat .../src: no such file or directory` errors on `qa.ui`, `tool.playwright`, `tool.zap_baseline`, `tool.nuclei`, and `qa.perf`.
+- **Squeezed Header Toggle Buttons & React `#418` Hydration Mismatch (`frontend/src/components/QuickToggles.tsx`, `Header.tsx`, `ApiTokenSettings.tsx`, `Composer.tsx`)**: Added square `h-8 w-8` sizing and `gap-2` spacing on header theme/density toggles, aligned header right-bar heights (`h-8`), and fixed `toLocaleString("en-US")` in `Composer.tsx` so initial SSR hydration produces zero console errors.
+
 ## [3.11.0] - 2026-12-09
 
 ### Added

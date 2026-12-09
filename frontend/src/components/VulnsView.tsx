@@ -1,8 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Ban, FlaskConical, Loader2, RefreshCw, ShieldCheck } from "lucide-react";
+import { Ban, FlaskConical, ListPlus, Loader2, RefreshCw, ShieldCheck } from "lucide-react";
 import { apiRequest, notify, useApiTokenVersion } from "@/lib/api";
+import { useSectionQueue } from "@/lib/sectionQueue";
+import { SectionTaskQueuePanel } from "./SectionTaskQueuePanel";
 
 // Shared control styles, mirroring SettingsView / AgentHistoryView.
 const FOCUS = "focus-visible:outline-2 focus-visible:outline-rh-primary";
@@ -262,6 +264,8 @@ export function VulnsView() {
   const [verifyingFingerprint, setVerifyingFingerprint] = useState<string | null>(null);
   /** Last verdict reason/evidence per fingerprint (tooltip on the badge/Verify). */
   const [verifyNotes, setVerifyNotes] = useState<Record<string, { reason: string; evidence: string; template: string }>>({});
+  const [selectedFingerprints, setSelectedFingerprints] = useState<string[]>([]);
+  const [isQueueingVerify, setIsQueueingVerify] = useState(false);
 
   useEffect(() => {
     const t = window.setTimeout(() => setTargetParam(targetText.trim()), TARGET_DEBOUNCE_MS);
@@ -310,10 +314,17 @@ export function VulnsView() {
     loadTemplates();
   }, [loadTemplates, tokenVersion]);
 
+  const handleQueuedVerifyDone = useCallback(() => {
+    void load();
+  }, [load]);
+
+  const vulnsQueue = useSectionQueue("vulns", handleQueuedVerifyDone);
+
   function refresh() {
     setLoading(true);
     load();
     loadTemplates();
+    void vulnsQueue.refresh();
   }
 
   /**
@@ -452,6 +463,46 @@ export function VulnsView() {
     setTargetParam("");
   }
 
+  function toggleSelected(fingerprint: string) {
+    setSelectedFingerprints((prev) =>
+      prev.includes(fingerprint) ? prev.filter((fp) => fp !== fingerprint) : [...prev, fingerprint]
+    );
+  }
+
+  async function handleQueueVerification() {
+    setActionError(null);
+    setActionMessage(null);
+    const openVisible = rows.filter((v) => String(v.status).toLowerCase() === "open");
+    const targetFilter = targetText.trim();
+    const fingerprints =
+      selectedFingerprints.length > 0
+        ? selectedFingerprints
+        : openVisible.map((v) => v.fingerprint);
+
+    if (fingerprints.length === 0) {
+      const msg = "No open vulnerabilities visible or selected to queue for verification.";
+      setActionError(msg);
+      notify(msg);
+      return;
+    }
+
+    setIsQueueingVerify(true);
+    const targetVal = targetFilter || "open";
+    const enqueued = await vulnsQueue.enqueue({
+      title: `Verify ${fingerprints.length} open finding(s) · ${targetVal}`,
+      target: targetVal,
+      kind: "exploit_verify",
+      payload: { fingerprints },
+    });
+    setIsQueueingVerify(false);
+    if (enqueued) {
+      const msg = `Queued ${fingerprints.length} finding(s) for exploit verification.`;
+      setActionMessage(msg);
+      notify(msg, "info");
+      setSelectedFingerprints([]);
+    }
+  }
+
   return (
     <div className="flex-1 flex flex-col min-h-0 bg-rh-bg overflow-hidden">
       {/* Top subbar: title + counts + refresh */}
@@ -474,6 +525,21 @@ export function VulnsView() {
           )}
         </div>
         <div className="flex items-center gap-2">
+          <button
+            id="btn-queue-vuln-verification"
+            type="button"
+            onClick={() => void handleQueueVerification()}
+            disabled={busy || isQueueingVerify}
+            className={BTN_SECONDARY}
+            title="Queue visible or selected open vulnerabilities for sequential exploit verification"
+          >
+            {isQueueingVerify ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <ListPlus className="w-3.5 h-3.5 text-rh-primary" aria-hidden="true" />
+            )}
+            Queue Verification
+          </button>
           <button
             type="button"
             onClick={refresh}
@@ -569,7 +635,27 @@ export function VulnsView() {
       </div>
 
       {/* Body */}
-      <div className="flex-1 min-h-0 overflow-y-auto p-6">
+      <div className="flex-1 min-h-0 overflow-y-auto p-6 space-y-4">
+        <SectionTaskQueuePanel
+          section="vulns"
+          sectionLabel="Vulns"
+          queue={vulnsQueue.queue}
+          running={vulnsQueue.running}
+          history={vulnsQueue.history}
+          policy={vulnsQueue.policy}
+          onReorder={vulnsQueue.reorder}
+          onRemove={vulnsQueue.remove}
+          onRefresh={() => void vulnsQueue.refresh()}
+          onOpenTask={(task) => {
+            if (task.target && task.target !== "open") {
+              setTargetText(task.target);
+              setTargetParam(task.target);
+            }
+            void load();
+          }}
+          compact
+        />
+
         {loading && vulns.length === 0 ? (
           <p className="text-sm text-rh-muted">Loading findings...</p>
         ) : loadError && vulns.length === 0 ? (
@@ -601,6 +687,9 @@ export function VulnsView() {
             <table className="w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-rh-line text-rh-muted">
+                  <th className="px-3 py-2 font-medium w-8">
+                    <span className="sr-only">Select</span>
+                  </th>
                   <th className="px-3 py-2 font-medium">Severity</th>
                   <th className="px-3 py-2 font-medium">Title</th>
                   <th className="px-3 py-2 font-medium">Target</th>
@@ -640,6 +729,15 @@ export function VulnsView() {
                       key={v.fingerprint}
                       className="border-b border-rh-line/50 last:border-0 align-top"
                     >
+                      <td className="px-3 py-2">
+                        <input
+                          type="checkbox"
+                          aria-label={`Select finding ${v.fingerprint}`}
+                          checked={selectedFingerprints.includes(v.fingerprint)}
+                          onChange={() => toggleSelected(v.fingerprint)}
+                          className="h-3.5 w-3.5 accent-rh-primary cursor-pointer"
+                        />
+                      </td>
                       <td className="px-3 py-2">
                         <span className={`${CHIP} ${severityTone(String(v.severity))}`}>
                           {sentence(String(v.severity).toLowerCase()) || "Unknown"}
