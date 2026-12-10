@@ -13,7 +13,7 @@
 services:
   readyhai:
     build: .
-    image: ${READYHAI_IMAGE:-ghcr.io/deziss/readyhai:latest}
+    image: ${READYHAI_IMAGE:-ghcr.io/deziss/readyhai:3.12.0}
     container_name: readyhai
     env_file: .env
     environment:
@@ -64,7 +64,7 @@ services:
     build:
       context: ./frontend
       dockerfile: Dockerfile
-    image: ${READYHAI_FRONTEND_IMAGE:-ghcr.io/deziss/readyhai-frontend:latest}
+    image: ${READYHAI_FRONTEND_IMAGE:-ghcr.io/deziss/readyhai-frontend:3.12.0}
     container_name: readyhai-frontend
     environment:
       - NODE_ENV=production

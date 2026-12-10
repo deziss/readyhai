@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
-import { Globe, LayoutTemplate, ListPlus, Loader2, Play, RefreshCw, Sparkles } from "lucide-react";
+import { Globe, LayoutTemplate, ListPlus, Loader2, Play, Sparkles } from "lucide-react";
 import { UiUxAuditPanel } from "./UiUxAuditPanel";
 import { SectionTaskQueuePanel } from "./SectionTaskQueuePanel";
 import { apiRequest, notify } from "@/lib/api";
@@ -14,15 +14,6 @@ import type { SectionTask } from "@/types/sectionQueue";
 interface UiUxStudioViewProps {
   initialTarget: string;
   onSelectTarget?: (url: string) => void;
-}
-
-interface ScanSummaryItem {
-  id: string;
-  target: string;
-  profile: string;
-  verdict: string;
-  state: string;
-  started?: string;
 }
 
 interface RunStatusResponse {
@@ -52,6 +43,7 @@ export function UiUxStudioView({ initialTarget, onSelectTarget }: UiUxStudioView
   const [vlUi, setVlUi] = useState(true);
   const [isRunning, setIsRunning] = useState(false);
   const [isQueueing, setIsQueueing] = useState(false);
+  const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
   const [runState, setRunState] = useState<string | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
@@ -60,7 +52,6 @@ export function UiUxStudioView({ initialTarget, onSelectTarget }: UiUxStudioView
     lighthouse: null,
     crossBrowser: null,
   });
-  const [recentScans, setRecentScans] = useState<ScanSummaryItem[]>([]);
 
   useEffect(() => {
     if (initialTarget && initialTarget.startsWith("http")) {
@@ -86,54 +77,47 @@ export function UiUxStudioView({ initialTarget, onSelectTarget }: UiUxStudioView
     return { ...res.data, derivedState };
   }, []);
 
-  const refreshScans = useCallback(async () => {
-    const res = await apiRequest<{ scans?: ScanSummaryItem[] }>("/api/scans", {
-      label: "List scans",
-    });
-    if (res.ok && res.data?.scans) {
-      const urlScans = res.data.scans.filter((s) => s.target.startsWith("http"));
-      setRecentScans(urlScans.slice(0, 10));
-    }
-  }, []);
-
-  useEffect(() => {
-    void refreshScans();
-  }, [refreshScans]);
-
   const handleQueuedUiUxDone = useCallback(
     (task: SectionTask) => {
+      if (task.id === activeTaskId) {
+        setIsRunning(false);
+        setRunState(task.status);
+        if (task.status === "failed" || task.error) {
+          setRunError(task.error || "UI & UX scan failed");
+        }
+      }
       if (task.linked_run_id) {
         void loadRunDetail(task.linked_run_id);
       }
       invalidate(CACHE_KEYS.scans);
-      void refreshScans();
     },
-    [loadRunDetail, refreshScans]
+    [activeTaskId, loadRunDetail]
   );
 
   const uiUxQueue = useSectionQueue("ui_ux", handleQueuedUiUxDone);
 
   useEffect(() => {
-    if (!isRunning || !activeRunId) return;
-    let cancelled = false;
-    const timer = setInterval(async () => {
-      if (cancelled) return;
-      const detail = await loadRunDetail(activeRunId);
-      if (!detail) return;
-      if (detail.derivedState === "done" || detail.derivedState === "failed" || detail.derivedState === "error") {
-        setIsRunning(false);
-        if (detail.derivedState === "failed" || detail.derivedState === "error") {
-          setRunError(detail.error || detail.reasons?.[0] || "UI & UX scan failed");
-        }
-        invalidate(CACHE_KEYS.scans);
-        void refreshScans();
+    if (!isRunning || !activeTaskId) return;
+    const runningTask = uiUxQueue.running.find((t) => t.id === activeTaskId);
+    if (runningTask) {
+      setRunState("running");
+      if (runningTask.linked_run_id && runningTask.linked_run_id !== activeRunId) {
+        setActiveRunId(runningTask.linked_run_id);
       }
-    }, 2000);
-    return () => {
-      cancelled = true;
-      clearInterval(timer);
-    };
-  }, [isRunning, activeRunId, loadRunDetail, refreshScans]);
+      return;
+    }
+    const doneTask = uiUxQueue.history.find((t) => t.id === activeTaskId);
+    if (doneTask) {
+      setIsRunning(false);
+      setRunState(doneTask.status);
+      if (doneTask.status === "failed" || doneTask.error) {
+        setRunError(doneTask.error || "UI & UX scan failed");
+      }
+      if (doneTask.linked_run_id) {
+        void loadRunDetail(doneTask.linked_run_id);
+      }
+    }
+  }, [isRunning, activeTaskId, activeRunId, uiUxQueue.running, uiUxQueue.history, loadRunDetail]);
 
   function toggleBrowser(engine: string) {
     setBrowsers((prev) => {
@@ -142,6 +126,23 @@ export function UiUxStudioView({ initialTarget, onSelectTarget }: UiUxStudioView
       }
       return [...prev, engine];
     });
+  }
+
+  function buildEnqueueInput(trimmedTarget: string) {
+    return {
+      title: `UI & UX · ${trimmedTarget}`,
+      target: trimmedTarget,
+      kind: "ui_ux_audit",
+      payload: {
+        profile,
+        browsers,
+        lighthouse,
+        vl_ui: vlUi,
+        browser_mode: browserMode,
+        interact,
+        llm_browser: llmBrowser,
+      },
+    };
   }
 
   async function handleRun() {
@@ -155,27 +156,10 @@ export function UiUxStudioView({ initialTarget, onSelectTarget }: UiUxStudioView
     setRunState("queued");
     onSelectTarget?.(trimmed);
 
-    const requestPayload: Record<string, unknown> = {
-      target: trimmed,
-      profile,
-      qa_mode: true,
-      browsers,
-      lighthouse,
-      vl_ui: vlUi,
-      ...(browserMode !== "playwright" ? { browser_mode: browserMode } : {}),
-      ...(interact ? { interact: true } : {}),
-      ...(llmBrowser ? { llm_browser: true } : {}),
-    };
+    const enqueued = await uiUxQueue.enqueue(buildEnqueueInput(trimmed));
 
-    const res = await apiRequest<{ id?: string; state?: string }>("/api/scans", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(requestPayload),
-      label: "Start UI & UX test",
-    });
-
-    if (!res.ok || !res.data?.id) {
-      const msg = (!res.ok && res.error) || "Failed to start UI & UX test";
+    if (!enqueued) {
+      const msg = "Failed to start UI & UX test";
       setIsRunning(false);
       setRunState(null);
       setRunError(msg);
@@ -183,9 +167,17 @@ export function UiUxStudioView({ initialTarget, onSelectTarget }: UiUxStudioView
       return;
     }
 
-    setActiveRunId(res.data.id);
-    setRunState(res.data.state || "queued");
-    notify(`UI & UX test queued (${res.data.id})`, "info");
+    const created = enqueued[0];
+    if (created) {
+      setActiveTaskId(created.id);
+      if (created.linked_run_id) {
+        setActiveRunId(created.linked_run_id);
+      }
+      setRunState(created.status || "queued");
+      notify(`UI & UX test queued (${created.id})`, "info");
+    } else {
+      setIsRunning(false);
+    }
   }
 
   async function handleQueue() {
@@ -197,20 +189,7 @@ export function UiUxStudioView({ initialTarget, onSelectTarget }: UiUxStudioView
     setRunError(null);
     setIsQueueing(true);
     onSelectTarget?.(trimmed);
-    const enqueued = await uiUxQueue.enqueue({
-      title: `UI & UX · ${trimmed}`,
-      target: trimmed,
-      kind: "ui_ux_audit",
-      payload: {
-        profile,
-        browsers,
-        lighthouse,
-        vl_ui: vlUi,
-        browser_mode: browserMode,
-        interact,
-        llm_browser: llmBrowser,
-      },
-    });
+    const enqueued = await uiUxQueue.enqueue(buildEnqueueInput(trimmed));
     setIsQueueing(false);
     if (enqueued) {
       notify(`Queued UI & UX test for ${trimmed}`, "info");
@@ -408,44 +387,6 @@ export function UiUxStudioView({ initialTarget, onSelectTarget }: UiUxStudioView
             )}
           </button>
         </div>
-
-        {/* Recent URL QA / UI-UX runs */}
-        <div className="flex flex-col gap-2 border-t border-rh-line pt-3">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-rh-muted">Recent web & QA runs</span>
-            <button
-              type="button"
-              onClick={() => void refreshScans()}
-              className="inline-flex cursor-pointer items-center gap-1 text-xs text-rh-muted hover:text-rh-text"
-              title="Refresh recent runs"
-            >
-              <RefreshCw className="h-3 w-3" aria-hidden="true" />
-              Refresh
-            </button>
-          </div>
-          {recentScans.length === 0 ? (
-            <p className="text-xs text-rh-muted">No web UI/UX runs recorded yet.</p>
-          ) : (
-            <ul className="flex flex-col gap-1.5">
-              {recentScans.map((s) => (
-                <li key={s.id}>
-                  <button
-                    type="button"
-                    onClick={() => void loadRunDetail(s.id)}
-                    className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-sm border px-2.5 py-1.5 text-left text-xs ${
-                      activeRunId === s.id
-                        ? "border-rh-primary bg-rh-raised text-rh-text"
-                        : "border-rh-line bg-rh-bg text-rh-muted hover:text-rh-text"
-                    }`}
-                  >
-                    <span className="truncate font-mono">{s.target}</span>
-                    <span className="shrink-0 uppercase text-[10px] font-medium">{s.verdict}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
       </aside>
 
       {/* Right panel: Section queue + UiUxAuditPanel */}
@@ -457,11 +398,25 @@ export function UiUxStudioView({ initialTarget, onSelectTarget }: UiUxStudioView
           running={uiUxQueue.running}
           history={uiUxQueue.history}
           policy={uiUxQueue.policy}
+          paused={uiUxQueue.paused}
           onReorder={uiUxQueue.reorder}
+          onSetPosition={uiUxQueue.setPosition}
+          onTogglePause={uiUxQueue.togglePause}
+          onBatchEnqueue={uiUxQueue.enqueue}
           onRemove={uiUxQueue.remove}
           onRefresh={() => void uiUxQueue.refresh()}
           onOpenTask={(task) => {
             if (task.linked_run_id) void loadRunDetail(task.linked_run_id);
+          }}
+          defaultKind="ui_ux_audit"
+          defaultPayload={{
+            profile,
+            browsers,
+            lighthouse,
+            vl_ui: vlUi,
+            browser_mode: browserMode,
+            interact,
+            llm_browser: llmBrowser,
           }}
           compact
         />
@@ -470,7 +425,7 @@ export function UiUxStudioView({ initialTarget, onSelectTarget }: UiUxStudioView
           <div>
             <h2 className="text-base font-semibold text-rh-text">UI & UX Audit Results</h2>
             <p className="text-xs text-rh-muted">
-              {activeRunId ? `Run ${activeRunId} · ${runState ?? "loaded"}` : "Run a UI & UX test or select a recent web run to inspect Qwen3-VL ratings, Lighthouse gauges, and cross-browser diffs."}
+              {activeRunId ? `Run ${activeRunId} · ${runState ?? "loaded"}` : "Run a UI & UX test or select a completed run from History & Reports to inspect Qwen3-VL ratings, Lighthouse gauges, and cross-browser diffs."}
             </p>
           </div>
         </div>

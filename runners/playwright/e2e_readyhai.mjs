@@ -296,14 +296,14 @@ async function main() {
     // -----------------------------------------------------------------------
     // 3. Per-Section Queueing, Reorder, History & Reports + Policy Check
     // -----------------------------------------------------------------------
-    const probeRes = await apiCall("/api/sections/queues");
+    const probeRes = await apiCall("/api/agent/sections/overview");
     const apiAccessible = probeRes.status === 200;
 
     await runCheck("Policy API: user simultaneous=true returns 403; agent orchestrate-sections returns 202", async () => {
       if (!apiAccessible) {
         assert(
           probeRes.status === 401,
-          `Unexpected status ${probeRes.status} from /api/sections/queues without token`
+          `Unexpected status ${probeRes.status} from /api/agent/sections/overview without token`
         );
         return "SKIPPED (API requires READYHAI_TOKEN; set READYHAI_TOKEN to verify 403/202 live)";
       }
@@ -316,6 +316,43 @@ async function main() {
         denyRes.status === 403,
         `Expected 403 for simultaneous=true user enqueue, got ${denyRes.status}: ${denyRes.text}`
       );
+
+      // User cannot inspect global /api/sections/queues or mutate another section with mismatched header
+      const denyOverview = await apiCall("/api/sections/queues", { method: "GET" });
+      assert(
+        denyOverview.status === 403,
+        `Expected 403 for user GET /api/sections/queues, got ${denyOverview.status}`
+      );
+      const mismatchRes = await fetch(`${API_URL}/api/sections/scans/tasks`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${TOKEN}`,
+          "Content-Type": "application/json",
+          "X-ReadyHai-Section": "ui_ux",
+        },
+        body: JSON.stringify({ target: "https://example.com" }),
+      });
+      assert(
+        mismatchRes.status === 403,
+        `Expected 403 for mismatched X-ReadyHai-Section header, got ${mismatchRes.status}`
+      );
+
+      // Agent Master Control endpoints work across all 5 sections
+      const agentOv = await apiCall("/api/agent/sections/overview", { method: "GET" });
+      assert(
+        agentOv.status === 200 && Array.isArray(agentOv.json?.sections) && agentOv.json.sections.length === 5,
+        `Expected 200 and 5 sections from /api/agent/sections/overview, got ${agentOv.status}`
+      );
+      const agentPause = await apiCall("/api/agent/sections/control", {
+        method: "POST",
+        body: { action: "pause", section: "vulns" },
+      });
+      assert(agentPause.status === 200 && agentPause.json?.paused === true, "Agent pause failed");
+      const agentResume = await apiCall("/api/agent/sections/control", {
+        method: "POST",
+        body: { action: "resume", section: "vulns" },
+      });
+      assert(agentResume.status === 200 && agentResume.json?.paused === false, "Agent resume failed");
 
       const agentRes = await apiCall("/api/agent/orchestrate-sections", {
         method: "POST",
@@ -341,7 +378,7 @@ async function main() {
       await cleanupTasks(createdTasks);
       createdTasks.clear();
 
-      return "403 enforced for user simultaneous=true; 202 returned for agent orchestrate-sections";
+      return "403 enforced for user cross-section/simultaneous; 200/202 for Agent master control & orchestrate-sections";
     });
 
     for (const sec of [

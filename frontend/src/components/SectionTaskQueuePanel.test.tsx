@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { SectionTaskQueuePanel } from "./SectionTaskQueuePanel";
 import type { SectionPolicyStatus, SectionTask } from "@/types/sectionQueue";
 
@@ -9,6 +9,7 @@ const POLICY: SectionPolicyStatus = {
   active_user_section: null,
   active_user_task_id: null,
   active_agent_sections: [],
+  paused_sections: [],
 };
 
 const QUEUED: SectionTask[] = [
@@ -54,9 +55,10 @@ const HISTORY: SectionTask[] = [
 ];
 
 describe("SectionTaskQueuePanel", () => {
-  it("renders ordered queued tasks, policy note, and triggers sequence reorder", () => {
+  it("renders ordered queued tasks, policy note, and triggers sequence reorder + pause", () => {
     const onReorder = vi.fn();
     const onRemove = vi.fn();
+    const onTogglePause = vi.fn();
     render(
       <SectionTaskQueuePanel
         section="ui_ux"
@@ -65,7 +67,9 @@ describe("SectionTaskQueuePanel", () => {
         running={[]}
         history={HISTORY}
         policy={POLICY}
+        paused={false}
         onReorder={onReorder}
+        onTogglePause={onTogglePause}
         onRemove={onRemove}
       />
     );
@@ -81,6 +85,56 @@ describe("SectionTaskQueuePanel", () => {
     const moveDownButtons = screen.getAllByRole("button", { name: /Move task down/i });
     fireEvent.click(moveDownButtons[0]);
     expect(onReorder).toHaveBeenCalledWith("ui_ux-1", "down");
+
+    const moveBottomButtons = screen.getAllByRole("button", { name: /Move task to bottom/i });
+    fireEvent.click(moveBottomButtons[0]);
+    expect(onReorder).toHaveBeenCalledWith("ui_ux-1", "bottom");
+
+    fireEvent.click(screen.getByRole("button", { name: /Pause UI & UX queue/i }));
+    expect(onTogglePause).toHaveBeenCalledWith(true);
+  });
+
+  it("supports batch multi-task enqueue from Add multiple drawer", async () => {
+    const onBatchEnqueue = vi.fn().mockResolvedValue([]);
+    render(
+      <SectionTaskQueuePanel
+        section="ui_ux"
+        sectionLabel="UI & UX"
+        queue={[]}
+        running={[]}
+        history={[]}
+        policy={POLICY}
+        defaultKind="ui_ux_audit"
+        defaultPayload={{ profile: "standard" }}
+        onReorder={vi.fn()}
+        onBatchEnqueue={onBatchEnqueue}
+        onRemove={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Add multiple/i }));
+    const textarea = screen.getByLabelText(/Add multiple targets/i);
+    fireEvent.change(textarea, {
+      target: { value: "https://a.example\nhttps://b.example" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Queue batch/i }));
+
+    await waitFor(() => {
+      expect(onBatchEnqueue).toHaveBeenCalledWith([
+        {
+          title: "UI & UX · https://a.example",
+          target: "https://a.example",
+          kind: "ui_ux_audit",
+          payload: { profile: "standard" },
+        },
+        {
+          title: "UI & UX · https://b.example",
+          target: "https://b.example",
+          kind: "ui_ux_audit",
+          payload: { profile: "standard" },
+        },
+      ]);
+    });
   });
 
   it("switches to section history tab and renders Load + JSON/HTML/MD report actions", () => {

@@ -4,12 +4,15 @@ All notable changes to ReadyHai are recorded here. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+## [3.12.0] - 2026-12-10
+
 ### Added
 
-- **Per-Section Task Queues, Sequence Reordering & Agent-Only Simultaneous Access (`src/serve/queue.rs`, `src/serve/section_api.rs`, `frontend/src/components/SectionTaskQueuePanel.tsx`)**:
-  - Persistent ordered task queues, isolated task histories, and downloadable `json`, `html`, and `md` reports for every operational navigation section (`Agent studio`, `UI & UX`, `Scans`, `Network lab`, `Vulns`) at `/api/sections/{section}/tasks`, `/api/sections/{section}/queue/reorder`, and `/api/sections/{section}/tasks/{id}/report/{fmt}`.
-  - Operators can enqueue multiple tasks without UI blocking and reorder queued execution sequences via UI buttons (`Top`, `Up`, `Down`) or `ArrowUp`/`ArrowDown` keys.
-  - Enforces that user-submitted tasks run through one sequential interactive slot across sections (`simultaneous: true` or `actor: "agent"` on user section enqueue returns `403 Forbidden`), while only Agents (`POST /api/agent/orchestrate-sections`) can run across all sections simultaneously.
+- **Per-Section Task Queues, Sequence Reordering & Agent-Only Simultaneous Access (`src/serve/queue.rs`, `src/serve/section_api.rs`, `frontend/src/components/SectionTaskQueuePanel.tsx`, `AgentAllSectionsPanel.tsx`)**:
+  - Persistent ordered task queues, isolated task histories, and downloadable `json`, `html`, and `md` reports for every operational navigation section (`Agent studio`, `UI & UX`, `Scans`, `Network lab`, `Vulns`) at `/api/sections/{section}/tasks`, `/api/sections/{section}/queue/reorder`, `/api/sections/{section}/pause`, `/api/sections/{section}/resume`, and `/api/sections/{section}/tasks/{id}/report/{fmt}`.
+  - Operators can batch-add multiple tasks (`+ Add multiple` drawer) and reorder queued execution sequences via drag-and-drop, UI buttons (`Top`, `Up`, `Down`, `Bottom`), position jumps (`SetPosition`), or `ArrowUp`/`ArrowDown` keys.
+  - Enforces strict section isolation for human users (`X-ReadyHai-Section` scope check, `403` on user `GET /api/sections/queues`, `403` on `simultaneous: true` or `actor: "agent"`), while **Agent Master Control** (`AgentAllSectionsPanel` in `Agent studio`, `/api/agent/sections/overview`, `/api/agent/sections/control`, `/api/agent/orchestrate-sections`) allows Agents to inspect, pause/resume, reorder, and orchestrate all 5 sections simultaneously.
+  - `GET /api/scans?section=scans` isolates `Scans` history and badge counts from `UI & UX` runs; `FloatingTaskWidget` scopes displayed tasks to the active section.
 - **Interactive Browser Feature Testing (`runners/playwright/interact.mjs`)**:
   - Exercises clickable controls (buttons, tabs, menus, checkboxes), scrollability and horizontal overflow across window and scrollable containers, keyboard navigation (`Tab` focus-trap detection, `Arrow` keys, `Escape` overlay dismissal), and hover probes. Integrated into `qa.mjs` (`interact` mode), `QaReport` (`interactions_summary`), and `UiUxAuditPanel`.
 - **In-App Reasoning Browser Agent (`runners/playwright/browser_agent.mjs`, `src/qa/ui/browser_agent.rs`, `POST /api/agent/browser/run`)**:

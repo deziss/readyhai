@@ -82,21 +82,6 @@ export interface ExploitTemplatesResponse {
   templates: ExploitTemplate[];
 }
 
-/** One row of a POST /api/exploits/run result set. */
-interface ExploitRunResult {
-  fingerprint: string;
-  template: string;
-  verdict: string;
-  reason: string;
-  evidence: string;
-  verified_at: string;
-}
-
-interface ExploitRunResponse {
-  executed: number;
-  results: ExploitRunResult[];
-}
-
 type StatusFilter = "all" | VulnStatus;
 type SeverityFilter = "all" | VulnSeverity;
 
@@ -328,61 +313,27 @@ export function VulnsView() {
   }
 
   /**
-   * Verify one finding with `POST /api/exploits/run`. The answer carries the new
-   * stamp, so the row updates locally from the result. A 409 means the operator
-   * has not enabled exploitation: its message goes into the shared notice area.
+   * Queue one finding for exploit verification via the Vulns section queue.
    */
   async function verifyFingerprint(fingerprint: string) {
     setVerifyingFingerprint(fingerprint);
     setActionError(null);
     setActionMessage(null);
-    const r = await apiRequest<ExploitRunResponse>("/api/exploits/run", {
-      method: "POST",
-      json: { fingerprints: [fingerprint] },
-      label: "Verification run",
+    const entry = vulns.find((v) => v.fingerprint === fingerprint);
+    const targetVal = entry?.target || entry?.target_key || fingerprint;
+    const enqueued = await vulnsQueue.enqueue({
+      title: `Verify finding ${fingerprint.slice(0, 8)} · ${targetVal}`,
+      target: targetVal,
+      kind: "exploit_verify",
+      payload: { fingerprints: [fingerprint] },
     });
     setVerifyingFingerprint(null);
-    if (r.ok) {
-      const result = (r.data && Array.isArray(r.data.results) ? r.data.results : []).find(
-        (x) => x && typeof x.fingerprint === "string" && x.fingerprint.startsWith(fingerprint)
-      );
-      if (!result) {
-        const msg = "Verification run failed: the server returned no result for this finding.";
-        setActionError(msg);
-        notify(msg);
-        return;
-      }
-      const verification = asVerification(result.verdict);
-      const template = optStr(result.template);
-      const reason = optStr(result.reason);
-      setVulns((prev) =>
-        prev.map((v) =>
-          v.fingerprint === fingerprint
-            ? {
-                ...v,
-                verification,
-                verified_by: template || v.verified_by,
-                verified_at: optStr(result.verified_at) || v.verified_at,
-              }
-            : v
-        )
-      );
-      setVerifyNotes((prev) => ({
-        ...prev,
-        [fingerprint]: { reason, evidence: optStr(result.evidence), template },
-      }));
-      const msg = `Finding ${fingerprint.slice(0, 8)}: ${verificationLabel(verification)}${
-        reason ? ` — ${reason}` : ""
-      }`;
+    if (enqueued) {
+      const msg = `Queued finding ${fingerprint.slice(0, 8)} for exploit verification.`;
       setActionMessage(msg);
       notify(msg, "info");
-    } else if (r.status === 409) {
-      // Exploitation is disabled in settings: show the server's own wording.
-      setActionError(r.error);
-      notify(r.error);
     } else {
-      setActionError(r.error);
-      notify(r.error);
+      setActionError(`Failed to queue finding ${fingerprint.slice(0, 8)} for verification.`);
     }
   }
 
@@ -643,7 +594,11 @@ export function VulnsView() {
           running={vulnsQueue.running}
           history={vulnsQueue.history}
           policy={vulnsQueue.policy}
+          paused={vulnsQueue.paused}
           onReorder={vulnsQueue.reorder}
+          onSetPosition={vulnsQueue.setPosition}
+          onTogglePause={vulnsQueue.togglePause}
+          onBatchEnqueue={vulnsQueue.enqueue}
           onRemove={vulnsQueue.remove}
           onRefresh={() => void vulnsQueue.refresh()}
           onOpenTask={(task) => {
@@ -653,6 +608,7 @@ export function VulnsView() {
             }
             void load();
           }}
+          defaultKind="exploit_verify"
           compact
         />
 

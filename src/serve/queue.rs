@@ -148,6 +148,10 @@ pub enum ReorderRequest {
     Order {
         order: Vec<String>,
     },
+    SetPosition {
+        task_id: String,
+        position: usize,
+    },
     Move {
         task_id: String,
         direction: ReorderDirection,
@@ -161,12 +165,14 @@ pub struct PolicyStatus {
     pub active_user_section: Option<SectionId>,
     pub active_user_task_id: Option<String>,
     pub active_agent_sections: Vec<SectionId>,
+    pub paused_sections: Vec<SectionId>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SectionSnapshot {
     pub section: SectionId,
     pub label: &'static str,
+    pub paused: bool,
     pub queue: Vec<SectionTask>,
     pub running: Vec<SectionTask>,
     pub history: Vec<SectionTask>,
@@ -194,6 +200,7 @@ impl fmt::Display for QueueError {
 pub struct SectionQueueManager {
     data_dir: PathBuf,
     tasks: Mutex<HashMap<SectionId, Vec<SectionTask>>>,
+    paused: Mutex<HashSet<SectionId>>,
     /// Single interactive slot shared by all user-actor tasks across every section.
     user_lock: Arc<AsyncMutex<()>>,
     active_user: Mutex<Option<(SectionId, String)>>,
@@ -211,6 +218,7 @@ impl SectionQueueManager {
         Arc::new(Self {
             data_dir,
             tasks: Mutex::new(initial),
+            paused: Mutex::new(HashSet::new()),
             user_lock: Arc::new(AsyncMutex::new(())),
             active_user: Mutex::new(None),
             active_agent: Mutex::new(HashMap::new()),
@@ -257,20 +265,45 @@ impl SectionQueueManager {
         resumed
     }
 
+    pub fn set_paused(&self, section: SectionId, paused: bool) -> bool {
+        let mut g = self.paused.lock().unwrap_or_else(|e| e.into_inner());
+        if paused {
+            g.insert(section);
+        } else {
+            g.remove(&section);
+        }
+        drop(g);
+        if !paused {
+            self.notify.notify_waiters();
+        }
+        paused
+    }
+
+    pub fn is_paused(&self, section: SectionId) -> bool {
+        self.paused
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&section)
+    }
+
     pub fn policy_status(&self) -> PolicyStatus {
         let active_user = self.active_user.lock().unwrap_or_else(|e| e.into_inner());
         let active_agent = self.active_agent.lock().unwrap_or_else(|e| e.into_inner());
+        let paused = self.paused.lock().unwrap_or_else(|e| e.into_inner());
         let mut agent_secs: Vec<SectionId> = active_agent
             .iter()
             .filter_map(|(k, ids)| (!ids.is_empty()).then_some(*k))
             .collect();
         agent_secs.sort_by_key(|s| s.as_str());
+        let mut paused_secs: Vec<SectionId> = paused.iter().copied().collect();
+        paused_secs.sort_by_key(|s| s.as_str());
         PolicyStatus {
             user_concurrent_sections: 1,
             agent_simultaneous_sections: true,
             active_user_section: active_user.as_ref().map(|(s, _)| *s),
             active_user_task_id: active_user.as_ref().map(|(_, id)| id.clone()),
             active_agent_sections: agent_secs,
+            paused_sections: paused_secs,
         }
     }
 
@@ -366,6 +399,19 @@ impl SectionQueueManager {
                         .copied()
                         .unwrap_or(fallback_base + t.sequence)
                 });
+            }
+            ReorderRequest::SetPosition { task_id, position } => {
+                let pos = queued
+                    .iter()
+                    .position(|t| t.id == task_id)
+                    .ok_or_else(|| QueueError::NotFound("queued task not found".into()))?;
+                let target_idx = position
+                    .saturating_sub(1)
+                    .min(queued.len().saturating_sub(1));
+                if pos != target_idx {
+                    let item = queued.remove(pos);
+                    queued.insert(target_idx, item);
+                }
             }
             ReorderRequest::Move { task_id, direction } => {
                 let pos = queued
@@ -471,6 +517,7 @@ impl SectionQueueManager {
         SectionSnapshot {
             section,
             label: section.label(),
+            paused: self.is_paused(section),
             queue,
             running,
             history,
@@ -494,9 +541,17 @@ impl SectionQueueManager {
         actor: ActorKind,
         section_filter: Option<SectionId>,
     ) -> Option<SectionTask> {
+        let paused_snapshot: HashSet<SectionId> = self
+            .paused
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let mut g = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
         let mut best: Option<(SectionId, usize, usize, String)> = None;
         for &sec in &SectionId::ALL {
+            if paused_snapshot.contains(&sec) {
+                continue;
+            }
             if let Some(only) = section_filter
                 && sec != only
             {

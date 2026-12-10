@@ -165,6 +165,16 @@ function stubBackend(opts: StubOptions = {}) {
             )
           : new Response(JSON.stringify({ error: "no such endpoint" }), { status: templatesStatus });
       }
+      if (url === "/api/sections/vulns/tasks" && method === "POST") {
+        return runStatus === 200
+          ? new Response(
+              JSON.stringify({ enqueued: [{ id: "vt-1", section: "vulns", status: "queued" }] }),
+              { status: 200 }
+            )
+          : new Response(JSON.stringify({ error: opts.runError ?? "exploitation is disabled" }), {
+              status: runStatus,
+            });
+      }
       if (url === "/api/exploits/run" && method === "POST") {
         return runStatus === 200
           ? new Response(
@@ -397,7 +407,7 @@ describe("VulnsView", () => {
     expect(screen.queryByTestId("verification-u1u1u1u1b2b2b2b2")).toBeNull();
   });
 
-  it("Verify posts the fingerprint and stamps the row with the verdict", async () => {
+  it("Verify enqueues the fingerprint into the vulns section queue", async () => {
     const list = serializeLikeServer({
       count: 1,
       vulns: [vuln({ fingerprint: "en01en01en01en01", rule: "env-file-read", title: "[FAIL] .env exposed" })],
@@ -405,16 +415,6 @@ describe("VulnsView", () => {
     const calls = stubBackend({
       list,
       templates: [DOTENV_TEMPLATE],
-      runResults: [
-        {
-          fingerprint: "en01en01en01en01",
-          template: "http.dotenv-exposed",
-          verdict: "verified",
-          reason: "credentials found in the response body",
-          evidence: "AWS_SECRET_ACCESS_KEY=...",
-          verified_at: "2026-11-23T09:15:00Z",
-        },
-      ],
     });
     render(<VulnsView />);
     await screen.findByText("[FAIL] .env exposed");
@@ -424,20 +424,43 @@ describe("VulnsView", () => {
 
     await waitFor(() =>
       expect(calls).toContainEqual(
-        expect.objectContaining({ url: "/api/exploits/run", method: "POST" })
+        expect.objectContaining({ url: "/api/sections/vulns/tasks", method: "POST" })
       )
     );
-    const post = calls.find((c) => c.url === "/api/exploits/run")!;
-    expect(JSON.parse(post.body!)).toEqual({ fingerprints: ["en01en01en01en01"] });
-
-    // row is stamped locally from the result, and the verdict surfaces in the notice strip
-    await waitFor(() =>
-      expect(screen.getByTestId("verification-en01en01en01en01").textContent).toBe("verified")
+    const post = calls.find((c) => c.url === "/api/sections/vulns/tasks" && c.method === "POST")!;
+    expect(JSON.parse(post.body!)).toEqual(
+      expect.objectContaining({
+        kind: "exploit_verify",
+        payload: { fingerprints: ["en01en01en01en01"] },
+      })
     );
-    expect(await screen.findByText(/Finding en01en01: verified — credentials found/)).toBeTruthy();
+
+    expect(await screen.findByText(/Queued finding en01en01 for exploit verification\./)).toBeTruthy();
   });
 
-  it("surfaces the 409 exploitation-disabled message and a failing run keeps the row", async () => {
+  it("Queue Verification enqueues visible open findings into the vulns section queue", async () => {
+    const calls = stubBackend();
+    render(<VulnsView />);
+    await screen.findByText("[WARN] Missing Content-Security-Policy header");
+
+    fireEvent.click(screen.getByRole("button", { name: /Queue Verification/ }));
+
+    await waitFor(() =>
+      expect(calls).toContainEqual(
+        expect.objectContaining({ url: "/api/sections/vulns/tasks", method: "POST" })
+      )
+    );
+    const post = calls.find((c) => c.url === "/api/sections/vulns/tasks" && c.method === "POST")!;
+    expect(JSON.parse(post.body!)).toEqual(
+      expect.objectContaining({
+        kind: "exploit_verify",
+        payload: { fingerprints: ["aa11aa11bb22bb22", "cc33cc33dd44dd44"] },
+      })
+    );
+    expect(await screen.findByText(/Queued 2 finding\(s\) for exploit verification\./)).toBeTruthy();
+  });
+
+  it("surfaces queue errors on failed Verify and keeps the row unstamped", async () => {
     const list = serializeLikeServer({
       count: 1,
       vulns: [vuln({ fingerprint: "en02en02en02en02", rule: "dotenv-exposed", title: "[WARN] dotenv exposed" })],
@@ -448,7 +471,7 @@ describe("VulnsView", () => {
 
     fireEvent.click(screen.getByLabelText("Verify finding en02en02en02en02"));
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("enable exploitation in settings first");
+    expect(alert.textContent).toContain("Failed to queue finding en02en02");
     expect(screen.queryByTestId("verification-en02en02en02en02")).toBeNull();
     unmount();
   });

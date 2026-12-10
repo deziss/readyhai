@@ -189,6 +189,14 @@ pub fn build_router(app: Arc<App>) -> Router {
             "/api/agent/orchestrate-sections",
             post(api_agent_orchestrate_sections),
         )
+        .route(
+            "/api/agent/sections/overview",
+            get(api_agent_sections_overview),
+        )
+        .route(
+            "/api/agent/sections/control",
+            post(api_agent_sections_control),
+        )
         .route("/api/sections/queues", get(api_sections_overview))
         .route(
             "/api/sections/{section}/tasks",
@@ -198,6 +206,8 @@ pub fn build_router(app: Arc<App>) -> Router {
             "/api/sections/{section}/queue/reorder",
             post(api_section_queue_reorder),
         )
+        .route("/api/sections/{section}/pause", post(api_section_pause))
+        .route("/api/sections/{section}/resume", post(api_section_resume))
         .route(
             "/api/sections/{section}/tasks/{id}",
             axum::routing::delete(api_section_task_delete),

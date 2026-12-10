@@ -70,7 +70,7 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
   // Fetch scans list
   const loadScans = useCallback(
     () =>
-      apiRequest<{ scans?: ScanSummary[] }>("/api/scans", { label: "Loading scans" }).then((r) => {
+      apiRequest<{ scans?: ScanSummary[] }>("/api/scans?section=scans", { label: "Loading scans" }).then((r) => {
         if (r.ok && r.data) {
           const list: ScanSummary[] = r.data.scans || [];
           setScans(list);
@@ -158,21 +158,24 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
     }
     setIsSubmittingScan(true);
     setScanSubmitError(null);
-    const r = await apiRequest<{ id?: string }>("/api/scans", {
-      method: "POST",
-      json: { target: trimmed, profile: newScanProfile },
-      label: "Start scan",
+    const enqueued = await scansQueue.enqueue({
+      title: `Scan · ${trimmed}`,
+      target: trimmed,
+      kind: "scan",
+      payload: { profile: newScanProfile, qa_mode: false },
     });
-    if (!r.ok) {
-      setScanSubmitError(r.error);
+    if (!enqueued) {
+      setScanSubmitError("Failed to queue scan.");
       setIsSubmittingScan(false);
       return;
     }
+    notify(`Queued ${newScanProfile} scan for ${trimmed}`, "info");
     setShowScanModal(false);
     setNewScanTarget("");
     await fetchScans();
-    if (r.data?.id) {
-      setSelectedScanId(r.data.id);
+    const linkedId = enqueued[0]?.linked_run_id;
+    if (linkedId) {
+      setSelectedScanId(linkedId);
     }
     setIsSubmittingScan(false);
   };
@@ -591,7 +594,11 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
               running={scansQueue.running}
               history={scansQueue.history}
               policy={scansQueue.policy}
+              paused={scansQueue.paused}
               onReorder={scansQueue.reorder}
+              onSetPosition={scansQueue.setPosition}
+              onTogglePause={scansQueue.togglePause}
+              onBatchEnqueue={scansQueue.enqueue}
               onRemove={scansQueue.remove}
               onRefresh={() => void scansQueue.refresh()}
               onOpenTask={(task) => {
@@ -599,6 +606,8 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
                   setSelectedScanId(task.linked_run_id);
                 }
               }}
+              defaultKind="scan"
+              defaultPayload={{ profile: quickQueueProfile, qa_mode: false }}
               compact
             />
           </div>

@@ -7,6 +7,7 @@ const mockApiRequest = vi.fn();
 vi.mock("@/lib/api", () => ({
   apiRequest: (...args: unknown[]) => mockApiRequest(...args),
   errorText: (_res: unknown, fallback: string) => fallback,
+  getApiToken: () => "",
   notify: vi.fn(),
 }));
 
@@ -17,10 +18,27 @@ vi.mock("@/lib/cache", () => ({
 describe("UiUxStudioView", () => {
   beforeEach(() => {
     mockApiRequest.mockReset();
-    mockApiRequest.mockResolvedValue({ ok: true, data: { scans: [] } });
+    mockApiRequest.mockResolvedValue({
+      ok: true,
+      data: {
+        section: "ui_ux",
+        label: "UI & UX",
+        paused: false,
+        queue: [],
+        running: [],
+        history: [],
+        policy: {
+          user_concurrent_sections: 1,
+          agent_simultaneous_sections: true,
+          active_user_section: null,
+          active_user_task_id: null,
+          active_agent_sections: [],
+        },
+      },
+    });
   });
 
-  it("renders UI & UX controls and submits POST /api/scans with qa_mode, browsers, lighthouse, and vl_ui", async () => {
+  it("renders UI & UX controls and routes Run UI & UX test through POST /api/sections/ui_ux/tasks", async () => {
     render(<UiUxStudioView initialTarget="http://localhost:3000" />);
 
     expect(screen.getByRole("heading", { name: "UI & UX Testing" })).toBeTruthy();
@@ -30,44 +48,81 @@ describe("UiUxStudioView", () => {
 
     mockApiRequest.mockResolvedValueOnce({
       ok: true,
-      data: { id: "20261209-uiux-1", state: "queued" },
+      data: {
+        enqueued: [
+          {
+            id: "task-uiux-1",
+            section: "ui_ux",
+            title: "UI & UX · http://localhost:3000",
+            target: "http://localhost:3000",
+            kind: "ui_ux_audit",
+            actor: "user",
+            sequence: 1,
+            status: "queued",
+            created_at: "2026-12-10T05:00:00Z",
+          },
+        ],
+      },
     });
 
     fireEvent.click(screen.getByRole("button", { name: /Run UI & UX test/i }));
 
     await waitFor(() => {
       expect(mockApiRequest).toHaveBeenCalledWith(
-        "/api/scans",
+        "/api/sections/ui_ux/tasks",
         expect.objectContaining({
           method: "POST",
-          body: JSON.stringify({
+          headers: { "X-ReadyHai-Section": "ui_ux" },
+          json: expect.objectContaining({
             target: "http://localhost:3000",
-            profile: "standard",
-            qa_mode: true,
-            browsers: ["chromium", "firefox", "webkit"],
-            lighthouse: true,
-            vl_ui: true,
+            kind: "ui_ux_audit",
+            payload: expect.objectContaining({
+              profile: "standard",
+              browsers: ["chromium", "firefox", "webkit"],
+              lighthouse: true,
+              vl_ui: true,
+            }),
           }),
         })
       );
     });
+    expect(mockApiRequest).not.toHaveBeenCalledWith("/api/scans", expect.anything());
   });
 
-  it("loads UI & UX audit results from GET /api/scans/{id} when a recent run is clicked", async () => {
+  it("loads UI & UX audit results from GET /api/scans/{id} when opened from History & Reports", async () => {
     mockApiRequest.mockImplementation(async (path: string) => {
-      if (path === "/api/scans") {
+      if (path === "/api/sections/ui_ux/tasks") {
         return {
           ok: true,
           data: {
-            scans: [
+            section: "ui_ux",
+            label: "UI & UX",
+            paused: false,
+            queue: [],
+            running: [],
+            history: [
               {
-                id: "20261209-uiux-2",
+                id: "task-uiux-2",
+                section: "ui_ux",
+                title: "UI & UX · https://example.com",
                 target: "https://example.com",
-                profile: "standard",
+                kind: "ui_ux_audit",
+                actor: "user",
+                sequence: 1,
+                status: "done",
                 verdict: "PASS",
-                state: "done",
+                linked_run_id: "20261209-uiux-2",
+                created_at: "2026-12-09T05:59:00Z",
+                finished_at: "2026-12-09T06:00:00Z",
               },
             ],
+            policy: {
+              user_concurrent_sections: 1,
+              agent_simultaneous_sections: true,
+              active_user_section: null,
+              active_user_task_id: null,
+              active_agent_sections: [],
+            },
           },
         };
       }
@@ -94,8 +149,11 @@ describe("UiUxStudioView", () => {
 
     render(<UiUxStudioView initialTarget="https://example.com" />);
 
-    const runBtn = await screen.findByRole("button", { name: /https:\/\/example\.com/i });
-    fireEvent.click(runBtn);
+    const historyTab = await screen.findByRole("button", { name: /History & Reports/i });
+    fireEvent.click(historyTab);
+
+    const openBtn = await screen.findByRole("button", { name: /^Open$/i });
+    fireEvent.click(openBtn);
 
     await waitFor(() => {
       expect(mockApiRequest).toHaveBeenCalledWith(

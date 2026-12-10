@@ -72,3 +72,33 @@ describe("FloatingTaskWidget cancelled tasks", () => {
     expect(onDismiss).toHaveBeenCalledWith("i1");
   });
 });
+
+describe("FloatingTaskWidget section isolation", () => {
+  it("only displays tasks belonging to currentView", () => {
+    render(
+      <FloatingTaskWidget
+        tasks={[
+          task({ instanceId: "i-studio", title: "Studio Task", view: "studio", status: "running" }),
+          task({ instanceId: "i-net", title: "Network Task", view: "network_lab", status: "running" }),
+        ]}
+        currentView="studio"
+        onJumpToView={vi.fn()}
+        onDismiss={vi.fn()}
+      />
+    );
+    expect(screen.getByText("Studio Task")).toBeTruthy();
+    expect(screen.queryByText("Network Task")).toBeNull();
+  });
+
+  it("renders nothing when all tasks belong to other views", () => {
+    const { container } = render(
+      <FloatingTaskWidget
+        tasks={[task({ instanceId: "i-net", title: "Network Task", view: "network_lab", status: "running" })]}
+        currentView="studio"
+        onJumpToView={vi.fn()}
+        onDismiss={vi.fn()}
+      />
+    );
+    expect(container.firstChild).toBeNull();
+  });
+});

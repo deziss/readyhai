@@ -16,6 +16,7 @@ import { TrendsView } from "@/components/TrendsView";
 import { UiUxStudioView } from "@/components/UiUxStudioView";
 import { FloatingTaskWidget, ActiveTaskItem, newTaskInstanceId } from "@/components/FloatingTaskWidget";
 import { SectionTaskQueuePanel } from "@/components/SectionTaskQueuePanel";
+import { AgentAllSectionsPanel } from "@/components/AgentAllSectionsPanel";
 import DashboardView from "@/components/DashboardView";
 import { apiRequest, errorText, notify } from "@/lib/api";
 import { invalidate, useCachedApi } from "@/lib/cache";
@@ -106,7 +107,9 @@ export default function Home() {
     label: "Runs list",
     pollMs: pollIntervalMs(prefs),
   });
-  const scansCache = useCachedApi<{ scans?: unknown[] } | unknown[]>(CACHE_KEYS.scans, {
+  const scansCache = useCachedApi<
+    { scans?: Array<{ section?: string; qa_mode?: string }> } | Array<{ section?: string; qa_mode?: string }>
+  >(`${CACHE_KEYS.scans}?section=scans`, {
     label: "Scans list",
     pollMs: pollIntervalMs(prefs),
   });
@@ -118,7 +121,13 @@ export default function Home() {
   const scansCount = useMemo(() => {
     const d = scansCache.data;
     if (!d) return 0;
-    return Array.isArray(d) ? d.length : (d.scans || []).length;
+    const list = Array.isArray(d) ? d : d.scans || [];
+    return list.filter((s) => {
+      if (!s || typeof s !== "object") return true;
+      if (typeof s.section === "string") return s.section === "scans";
+      if (typeof s.qa_mode === "string") return !s.qa_mode;
+      return true;
+    }).length;
   }, [scansCache.data]);
 
   /** Drops cached runs/scans so the next read hits the API: use after anything that changes them. */
@@ -613,10 +622,6 @@ export default function Home() {
       <div className={`min-h-0 flex-1 overflow-y-auto ${activeView === "dashboard" ? "flex flex-col" : "hidden"}`}>
         <div className="flex min-h-0 flex-1 flex-col p-4">
           <DashboardView
-            onRunTarget={(t) => {
-              setTarget(t);
-              setActiveView("studio");
-            }}
             onSelectRun={(id) => {
               const run = runsHistory.find((r) => getRunId(r) === id);
               if (run) handleLoadIntoStudio(run);
@@ -693,12 +698,19 @@ export default function Home() {
               running={agentQueue.running}
               history={agentQueue.history}
               policy={agentQueue.policy}
+              paused={agentQueue.paused}
               onReorder={agentQueue.reorder}
+              onSetPosition={agentQueue.setPosition}
+              onTogglePause={agentQueue.togglePause}
+              onBatchEnqueue={agentQueue.enqueue}
               onRemove={agentQueue.remove}
               onRefresh={() => void agentQueue.refresh()}
               onOpenTask={handleOpenAgentQueueTask}
+              defaultKind="agent_run"
               compact
             />
+
+            {activeView === "studio" && <AgentAllSectionsPanel defaultTarget={target} />}
 
             {/* SideCanvas fills its parent (h-full), so this wrapper gives it a definite height. */}
             <div className="flex min-h-[28rem] flex-1 flex-col lg:min-h-[24rem] [&>*]:min-h-0 [&>*]:flex-1">

@@ -552,18 +552,16 @@ export function NetworkLabView({
                     <ListPlus className="h-3.5 w-3.5 text-rh-primary" aria-hidden="true" />
                     <span>Add to queue</span>
                   </button>
-                  {activeTab === "regress" && (
-                    <button
-                      id="btn-queue-curl"
-                      type="button"
-                      disabled={isQueueingNetwork}
-                      onClick={() => void handleQueueNetworkTask("network_curl")}
-                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-[6px] border border-rh-line bg-rh-bg px-3 py-1.5 text-xs font-medium text-rh-text hover:bg-rh-raised disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      <ListPlus className="h-3.5 w-3.5 text-rh-primary" aria-hidden="true" />
-                      <span>Queue cURL probe</span>
-                    </button>
-                  )}
+                  <button
+                    id="btn-queue-curl"
+                    type="button"
+                    disabled={isQueueingNetwork}
+                    onClick={() => void handleQueueNetworkTask("network_curl")}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-[6px] border border-rh-line bg-rh-bg px-3 py-1.5 text-xs font-medium text-rh-text hover:bg-rh-raised disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <ListPlus className="h-3.5 w-3.5 text-rh-primary" aria-hidden="true" />
+                    <span>Queue cURL probe</span>
+                  </button>
                 </div>
               </div>
             )}
@@ -639,10 +637,26 @@ export function NetworkLabView({
               running={networkQueue.running}
               history={networkQueue.history}
               policy={networkQueue.policy}
+              paused={networkQueue.paused}
               onReorder={networkQueue.reorder}
+              onSetPosition={networkQueue.setPosition}
+              onTogglePause={networkQueue.togglePause}
+              onBatchEnqueue={networkQueue.enqueue}
               onRemove={networkQueue.remove}
               onRefresh={() => void networkQueue.refresh()}
               onOpenTask={(task) => void loadNetworkTaskReport(task)}
+              defaultKind="network_regress"
+              defaultPayload={{
+                method,
+                headers: getParsedHeaders(),
+                payload: customPayload.trim() ? customPayload.trim() : null,
+                iterations,
+                timeout_ms: timeoutMs,
+                throttle_profile: throttleProfile,
+                simulated_latency_ms: throttleProfile === "custom" ? customLatency : 0,
+                separate_sessions: separateSessions,
+                delay_between_ms: delayBetweenMs,
+              }}
               compact
             />
           </div>

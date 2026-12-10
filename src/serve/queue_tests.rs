@@ -260,4 +260,169 @@ mod tests {
             vec![SectionId::NetworkLab, SectionId::UiUx]
         );
     }
+
+    #[test]
+    fn paused_section_skips_claiming_and_set_position_moves_task() {
+        let dir = temp_data("pause-pos");
+        let qm = SectionQueueManager::new(dir);
+
+        let t1 = qm
+            .enqueue(
+                SectionId::Scans,
+                EnqueueTaskInput {
+                    title: Some("S1".into()),
+                    target: "https://s1.example".into(),
+                    kind: None,
+                    payload: json!({}),
+                    simultaneous: false,
+                    actor: None,
+                },
+                ActorKind::User,
+            )
+            .unwrap();
+        let t2 = qm
+            .enqueue(
+                SectionId::Scans,
+                EnqueueTaskInput {
+                    title: Some("S2".into()),
+                    target: "https://s2.example".into(),
+                    kind: None,
+                    payload: json!({}),
+                    simultaneous: false,
+                    actor: None,
+                },
+                ActorKind::User,
+            )
+            .unwrap();
+        let t3 = qm
+            .enqueue(
+                SectionId::Scans,
+                EnqueueTaskInput {
+                    title: Some("S3".into()),
+                    target: "https://s3.example".into(),
+                    kind: None,
+                    payload: json!({}),
+                    simultaneous: false,
+                    actor: None,
+                },
+                ActorKind::User,
+            )
+            .unwrap();
+
+        let moved = qm
+            .reorder(
+                SectionId::Scans,
+                ReorderRequest::SetPosition {
+                    task_id: t1.id.clone(),
+                    position: 3,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            moved.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            vec![t2.id.as_str(), t3.id.as_str(), t1.id.as_str()]
+        );
+
+        qm.set_paused(SectionId::Scans, true);
+        assert!(qm.snapshot(SectionId::Scans).paused);
+        assert!(
+            qm.claim_next_queued(ActorKind::User, Some(SectionId::Scans))
+                .is_none()
+        );
+
+        qm.set_paused(SectionId::Scans, false);
+        let claimed = qm
+            .claim_next_queued(ActorKind::User, Some(SectionId::Scans))
+            .unwrap();
+        assert_eq!(claimed.id, t2.id);
+    }
+
+    #[test]
+    fn http_enforces_user_section_isolation_and_agent_master_control() {
+        use axum::http::Method;
+        use sha2::{Digest, Sha256};
+        use std::collections::HashSet;
+        use std::sync::{Arc, Mutex};
+        use tokio::sync::{Semaphore, mpsc};
+
+        let dir = temp_data("http-policy");
+        let qm = SectionQueueManager::new(dir);
+        let (tx, _rx) = mpsc::channel(4);
+        let token = "test-token-0123456789abcdef";
+        let app = Arc::new(crate::serve::types::App {
+            token_digest: Sha256::digest(token.as_bytes()).into(),
+            principal: "qa-lead".into(),
+            rbac: crate::serve::rbac::Rbac {
+                enabled: false,
+                keys: vec![],
+            },
+            tx,
+            allowed_roots: vec![],
+            scope: None,
+            plugins: None,
+            active: Mutex::new(HashSet::new()),
+            probes: Arc::new(Semaphore::new(4)),
+            section_queue: qm,
+        });
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let listener = rt
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        let router = crate::serve::router::build_router(app);
+        rt.spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        let base = format!("http://{addr}");
+        let c = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap();
+        let auth = format!("Bearer {token}");
+
+        // 1. User cannot inspect global /api/sections/queues -> 403
+        let r_user_overview = c
+            .get(format!("{base}/api/sections/queues"))
+            .header("authorization", &auth)
+            .send()
+            .unwrap();
+        assert_eq!(r_user_overview.status().as_u16(), 403);
+
+        // 2. User with mismatched X-ReadyHai-Section header -> 403
+        let r_mismatch = c
+            .request(Method::POST, format!("{base}/api/sections/scans/tasks"))
+            .header("authorization", &auth)
+            .header("x-readyhai-section", "ui_ux")
+            .json(&json!({"target": "https://a.example"}))
+            .send()
+            .unwrap();
+        assert_eq!(r_mismatch.status().as_u16(), 403);
+
+        // 3. Agent master control can inspect all 5 sections and enqueue/pause in any section
+        let r_agent_ov = c
+            .get(format!("{base}/api/agent/sections/overview"))
+            .header("authorization", &auth)
+            .send()
+            .unwrap();
+        assert_eq!(r_agent_ov.status().as_u16(), 200);
+        let ov_json: serde_json::Value = r_agent_ov.json().unwrap();
+        assert_eq!(ov_json["sections"].as_array().unwrap().len(), 5);
+
+        let r_ctrl = c
+            .post(format!("{base}/api/agent/sections/control"))
+            .header("authorization", &auth)
+            .json(&json!({
+                "action": "pause",
+                "section": "vulns"
+            }))
+            .send()
+            .unwrap();
+        assert_eq!(r_ctrl.status().as_u16(), 200);
+        assert_eq!(r_ctrl.json::<serde_json::Value>().unwrap()["paused"], true);
+    }
 }

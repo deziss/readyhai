@@ -18,7 +18,7 @@ use crate::vulndb::{self, VulnRecord};
 use anyhow::{Result, anyhow};
 use axum::Json;
 use axum::extract::{Path, State};
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -76,8 +76,43 @@ fn parse_section(raw: &str) -> Result<SectionId, Response> {
     })
 }
 
-/// `GET /api/sections/queues` — overview of all section queues, active user slot, and agent lanes.
-pub async fn api_sections_overview(State(app): State<Arc<App>>) -> Response {
+fn require_section_scope(headers: &HeaderMap, section: SectionId) -> Result<(), Response> {
+    if let Some(raw) = headers
+        .get("x-readyhai-section")
+        .and_then(|v| v.to_str().ok())
+    {
+        let Some(hdr_sec) = SectionId::parse(raw) else {
+            return Err(err(
+                StatusCode::FORBIDDEN,
+                "Only agents have full control over all section tasks; navigate to each section to manage its tasks",
+            ));
+        };
+        if hdr_sec != section {
+            return Err(err(
+                StatusCode::FORBIDDEN,
+                format!(
+                    "Users can only control tasks inside the active section ({}); navigate to {} to manage its tasks",
+                    hdr_sec.label(),
+                    section.label()
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `GET /api/sections/queues` — Agent-only overview of all section queues. Users receive `403`.
+pub async fn api_sections_overview(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    let is_agent = headers
+        .get("x-readyhai-actor")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.eq_ignore_ascii_case("agent"));
+    if !is_agent {
+        return err(
+            StatusCode::FORBIDDEN,
+            "Only agents have full control over all section tasks; navigate to each section to manage its tasks",
+        );
+    }
     let qm = app.section_queue.clone();
     match offload(move || {
         let sections = qm.all_snapshots();
@@ -94,15 +129,110 @@ pub async fn api_sections_overview(State(app): State<Arc<App>>) -> Response {
     }
 }
 
+/// `GET /api/agent/sections/overview` — Agent-only unified snapshot of all 5 navigation sections.
+pub async fn api_agent_sections_overview(State(app): State<Arc<App>>) -> Response {
+    let qm = app.section_queue.clone();
+    match offload(move || {
+        let sections = qm.all_snapshots();
+        let policy = qm.policy_status();
+        json!({
+            "actor": "agent",
+            "sections": sections,
+            "policy": policy,
+        })
+    })
+    .await
+    {
+        Ok(v) => Json(v).into_response(),
+        Err(r) => r,
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum AgentSectionControlReq {
+    Pause {
+        section: SectionId,
+    },
+    Resume {
+        section: SectionId,
+    },
+    Reorder {
+        section: SectionId,
+        #[serde(flatten)]
+        reorder: ReorderRequest,
+    },
+    Cancel {
+        section: SectionId,
+        task_id: String,
+    },
+    Enqueue {
+        section: SectionId,
+        tasks: Vec<EnqueueTaskInput>,
+    },
+}
+
+/// `POST /api/agent/sections/control` — Agent-only cross-section task control (pause, resume,
+/// reorder, cancel, or enqueue in any section simultaneously).
+pub async fn api_agent_sections_control(
+    State(app): State<Arc<App>>,
+    Json(req): Json<AgentSectionControlReq>,
+) -> Response {
+    let qm = app.section_queue.clone();
+    let res = offload(move || -> Result<Value, QueueError> {
+        match req {
+            AgentSectionControlReq::Pause { section } => {
+                qm.set_paused(section, true);
+                Ok(json!({ "section": section, "paused": true, "snapshot": qm.snapshot(section) }))
+            }
+            AgentSectionControlReq::Resume { section } => {
+                qm.set_paused(section, false);
+                Ok(json!({ "section": section, "paused": false, "snapshot": qm.snapshot(section) }))
+            }
+            AgentSectionControlReq::Reorder { section, reorder } => {
+                let q = qm.reorder(section, reorder)?;
+                Ok(json!({ "section": section, "queue": q, "snapshot": qm.snapshot(section) }))
+            }
+            AgentSectionControlReq::Cancel { section, task_id } => {
+                let st = qm.remove_or_cancel(section, &task_id)?;
+                Ok(json!({ "section": section, "id": task_id, "status": st, "snapshot": qm.snapshot(section) }))
+            }
+            AgentSectionControlReq::Enqueue { section, tasks } => {
+                if tasks.is_empty() {
+                    return Err(QueueError::BadRequest("tasks cannot be empty".into()));
+                }
+                let mut created = Vec::with_capacity(tasks.len());
+                for mut item in tasks {
+                    item.actor = Some(ActorKind::Agent);
+                    item.simultaneous = true;
+                    created.push(qm.enqueue(section, item, ActorKind::Agent)?);
+                }
+                Ok(json!({ "section": section, "enqueued": created, "snapshot": qm.snapshot(section) }))
+            }
+        }
+    })
+    .await;
+
+    match res {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err(e)) => map_queue_err(e),
+        Err(r) => r,
+    }
+}
+
 /// `GET /api/sections/{section}/tasks` — section-scoped queue, running tasks, history, and policy.
 pub async fn api_section_tasks_list(
     State(app): State<Arc<App>>,
+    headers: HeaderMap,
     Path(section_raw): Path<String>,
 ) -> Response {
     let section = match parse_section(&section_raw) {
         Ok(s) => s,
         Err(r) => return r,
     };
+    if let Err(r) = require_section_scope(&headers, section) {
+        return r;
+    }
     let qm = app.section_queue.clone();
     match offload(move || qm.snapshot(section)).await {
         Ok(snap) => Json(snap).into_response(),
@@ -114,6 +244,7 @@ pub async fn api_section_tasks_list(
 /// simultaneous cross-section execution (403 Forbidden; only Agents can access all sections simultaneously).
 pub async fn api_section_tasks_enqueue(
     State(app): State<Arc<App>>,
+    headers: HeaderMap,
     Path(section_raw): Path<String>,
     Json(body): Json<EnqueuePayload>,
 ) -> Response {
@@ -121,6 +252,9 @@ pub async fn api_section_tasks_enqueue(
         Ok(s) => s,
         Err(r) => return r,
     };
+    if let Err(r) = require_section_scope(&headers, section) {
+        return r;
+    }
     let qm = app.section_queue.clone();
     let res = offload(move || -> Result<Value, QueueError> {
         let items: Vec<EnqueueTaskInput> = match body {
@@ -166,6 +300,7 @@ pub async fn api_section_tasks_enqueue(
 /// `POST /api/sections/{section}/queue/reorder` — change execution sequence for queued tasks.
 pub async fn api_section_queue_reorder(
     State(app): State<Arc<App>>,
+    headers: HeaderMap,
     Path(section_raw): Path<String>,
     Json(req): Json<ReorderRequest>,
 ) -> Response {
@@ -173,6 +308,9 @@ pub async fn api_section_queue_reorder(
         Ok(s) => s,
         Err(r) => return r,
     };
+    if let Err(r) = require_section_scope(&headers, section) {
+        return r;
+    }
     let qm = app.section_queue.clone();
     match offload(move || {
         qm.reorder(section, req)
@@ -186,15 +324,68 @@ pub async fn api_section_queue_reorder(
     }
 }
 
+/// `POST /api/sections/{section}/pause` and `/resume` — pause/resume queueing in that section.
+pub async fn api_section_pause(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Path(section_raw): Path<String>,
+) -> Response {
+    let section = match parse_section(&section_raw) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    if let Err(r) = require_section_scope(&headers, section) {
+        return r;
+    }
+    let qm = app.section_queue.clone();
+    match offload(move || {
+        qm.set_paused(section, true);
+        qm.snapshot(section)
+    })
+    .await
+    {
+        Ok(snap) => Json(snap).into_response(),
+        Err(r) => r,
+    }
+}
+
+pub async fn api_section_resume(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Path(section_raw): Path<String>,
+) -> Response {
+    let section = match parse_section(&section_raw) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    if let Err(r) = require_section_scope(&headers, section) {
+        return r;
+    }
+    let qm = app.section_queue.clone();
+    match offload(move || {
+        qm.set_paused(section, false);
+        qm.snapshot(section)
+    })
+    .await
+    {
+        Ok(snap) => Json(snap).into_response(),
+        Err(r) => r,
+    }
+}
+
 /// `DELETE /api/sections/{section}/tasks/{id}` — cancel a queued task or delete a finished history item.
 pub async fn api_section_task_delete(
     State(app): State<Arc<App>>,
+    headers: HeaderMap,
     Path((section_raw, id)): Path<(String, String)>,
 ) -> Response {
     let section = match parse_section(&section_raw) {
         Ok(s) => s,
         Err(r) => return r,
     };
+    if let Err(r) = require_section_scope(&headers, section) {
+        return r;
+    }
     let qm = app.section_queue.clone();
     match offload(move || {
         qm.remove_or_cancel(section, &id)

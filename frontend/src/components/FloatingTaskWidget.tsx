@@ -90,20 +90,22 @@ export function FloatingTaskWidget({
     };
   }, []);
 
+  const visible = tasks.filter((t) => t.view === currentView);
+
   useEffect(() => {
-    if (tasks.length === 0) return;
+    if (visible.length === 0) return;
     const interval = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(interval);
-  }, [tasks.length]);
+  }, [visible.length]);
 
-  if (tasks.length === 0) return null;
+  if (visible.length === 0) return null;
 
   return (
     <aside
       aria-label="Active background tasks"
       className="fixed bottom-6 right-6 z-50 flex flex-col gap-2.5 max-w-sm w-full pointer-events-auto"
     >
-      {tasks.map((task) => {
+      {visible.map((task) => {
         const isCurrentView = currentView === task.view;
         const elapsedSec = Math.floor((now - task.startTime) / 1000);
         const isRunning = task.status === "running";

@@ -7,7 +7,7 @@ use super::worker::{enqueue, prepare_scan, read_json, run_in_progress};
 use crate::engine::{self, ScanOpts};
 use crate::model::Profile;
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
@@ -153,13 +153,20 @@ pub async fn api_scans_create(
     }
 }
 
-pub async fn api_scans_list() -> Response {
-    match offload(api_scans_list_blocking).await {
+#[derive(serde::Deserialize, Default)]
+pub struct ScansListQuery {
+    #[serde(default)]
+    pub section: Option<String>,
+}
+
+pub async fn api_scans_list(Query(q): Query<ScansListQuery>) -> Response {
+    let section = q.section;
+    match offload(move || api_scans_list_blocking(section.as_deref())).await {
         Ok(r) | Err(r) => r,
     }
 }
 
-pub fn api_scans_list_blocking() -> Response {
+pub fn api_scans_list_blocking(section_filter: Option<&str>) -> Response {
     let Ok(rd) = std::fs::read_dir(engine::data_dir().join("runs")) else {
         return Json(json!({"scans": []})).into_response();
     };
@@ -174,6 +181,22 @@ pub fn api_scans_list_blocking() -> Response {
 
     let scans: Vec<serde_json::Value> = ids
         .into_iter()
+        .filter(|id| {
+            let Some(sec) = section_filter
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != "all")
+            else {
+                return true;
+            };
+            let is_qa = read_json(id, "opts.json")
+                .and_then(|o| o.get("qa").and_then(|v| v.as_bool()))
+                .unwrap_or(false);
+            match sec {
+                "ui_ux" => is_qa,
+                "scans" => !is_qa,
+                _ => true,
+            }
+        })
         .map(|id| {
             let run_val = read_json(&id, "run.json");
             let st = read_json(&id, "status.json");

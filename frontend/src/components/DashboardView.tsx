@@ -6,7 +6,6 @@ import {
   CheckCircle2,
   Clock,
   FileSearch,
-  PlayCircle,
   ShieldAlert,
   ShieldQuestion,
   Waypoints,
@@ -42,14 +41,14 @@ const BTN =
 type Focus = "gate" | "targets" | "evidence";
 
 interface Props {
-  /** Starts a run for a target; the shell wires this to the Studio. */
+  /** @deprecated Dashboard is read-only; section navigation uses onOpenView. */
   onRunTarget?: (target: string) => void;
   onSelectRun?: (runId: string) => void;
   onSelectScan?: (id: string) => void;
   onOpenView?: (view: string) => void;
 }
 
-export default function DashboardView({ onRunTarget, onSelectRun, onSelectScan, onOpenView }: Props) {
+export default function DashboardView({ onSelectRun, onSelectScan, onOpenView }: Props) {
   const prefs = usePrefs();
   const pollMs = pollIntervalMs(prefs);
   const focus = prefs.dashboardFocus;
@@ -103,11 +102,21 @@ export default function DashboardView({ onRunTarget, onSelectRun, onSelectScan, 
               <Activity className="h-3.5 w-3.5" aria-hidden="true" />
               Refresh
             </button>
-            {onRunTarget && summary.latest ? (
-              <button type="button" className={BTN} onClick={() => onRunTarget(summary.latest!.target)}>
-                <PlayCircle className="h-3.5 w-3.5" aria-hidden="true" />
-                Re-run
-              </button>
+            {onOpenView ? (
+              <>
+                <button type="button" className={BTN} onClick={() => onOpenView("ui_ux")}>
+                  Open UI &amp; UX
+                </button>
+                <button type="button" className={BTN} onClick={() => onOpenView("studio")}>
+                  Open Agent studio
+                </button>
+                <button type="button" className={BTN} onClick={() => onOpenView("scans_history")}>
+                  Open Scans
+                </button>
+                <button type="button" className={BTN} onClick={() => onOpenView("vulns")}>
+                  Open Vulns
+                </button>
+              </>
             ) : null}
           </>
         }

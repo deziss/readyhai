@@ -31,11 +31,13 @@ export interface SectionPolicyStatus {
   active_user_section: SectionId | null;
   active_user_task_id: string | null;
   active_agent_sections: SectionId[];
+  paused_sections?: SectionId[];
 }
 
 export interface SectionSnapshot {
   section: SectionId;
   label: string;
+  paused?: boolean;
   queue: SectionTask[];
   running: SectionTask[];
   history: SectionTask[];
@@ -48,3 +50,11 @@ export interface EnqueueSectionTaskInput {
   kind?: string;
   payload?: Record<string, unknown>;
 }
+
+export type AgentSectionControlPayload =
+  | { action: "pause"; section: SectionId }
+  | { action: "resume"; section: SectionId }
+  | { action: "reorder"; section: SectionId; task_id: string; direction: ReorderDirection }
+  | { action: "reorder"; section: SectionId; task_id: string; position: number }
+  | { action: "cancel"; section: SectionId; task_id: string }
+  | { action: "enqueue"; section: SectionId; tasks: EnqueueSectionTaskInput[] };

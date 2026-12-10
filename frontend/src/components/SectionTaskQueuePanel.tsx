@@ -1,23 +1,29 @@
 "use client";
 
-import { useState, type KeyboardEvent } from "react";
+import { useState, type DragEvent, type KeyboardEvent } from "react";
 import {
   ArrowDown,
   ArrowUp,
   Bot,
+  ChevronsDown,
   ChevronsUp,
   Clock,
   Download,
   ExternalLink,
+  GripVertical,
   History,
   ListOrdered,
+  ListPlus,
   Loader2,
+  Pause,
+  Play,
   RefreshCw,
   Trash2,
   X,
 } from "lucide-react";
 import { downloadSectionReport } from "@/lib/sectionQueue";
 import type {
+  EnqueueSectionTaskInput,
   ReorderDirection,
   SectionId,
   SectionPolicyStatus,
@@ -31,10 +37,16 @@ interface SectionTaskQueuePanelProps {
   running: SectionTask[];
   history: SectionTask[];
   policy: SectionPolicyStatus | null;
+  paused?: boolean;
   onReorder: (taskId: string, direction: ReorderDirection) => void | Promise<void>;
+  onSetPosition?: (taskId: string, position: number) => void | Promise<void>;
+  onTogglePause?: (paused: boolean) => void | Promise<void>;
+  onBatchEnqueue?: (tasks: EnqueueSectionTaskInput[]) => unknown | Promise<unknown>;
   onRemove: (taskId: string) => void | Promise<void>;
   onRefresh?: () => void;
   onOpenTask?: (task: SectionTask) => void;
+  defaultKind?: string;
+  defaultPayload?: Record<string, unknown>;
   compact?: boolean;
 }
 
@@ -54,13 +66,23 @@ export function SectionTaskQueuePanel({
   running,
   history,
   policy,
+  paused = false,
   onReorder,
+  onSetPosition,
+  onTogglePause,
+  onBatchEnqueue,
   onRemove,
   onRefresh,
   onOpenTask,
+  defaultKind,
+  defaultPayload,
   compact = false,
 }: SectionTaskQueuePanelProps) {
   const [tab, setTab] = useState<"queue" | "history">("queue");
+  const [showBatch, setShowBatch] = useState(false);
+  const [batchText, setBatchText] = useState("");
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [dragTaskId, setDragTaskId] = useState<string | null>(null);
 
   const waitingForOtherSection =
     policy?.active_user_section && policy.active_user_section !== section
@@ -74,6 +96,51 @@ export function SectionTaskQueuePanel({
     } else if (e.key === "ArrowDown") {
       e.preventDefault();
       void onReorder(task.id, "down");
+    }
+  }
+
+  function handleDragStart(e: DragEvent<HTMLDivElement>, taskId: string) {
+    setDragTaskId(taskId);
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData("text/plain", taskId);
+  }
+
+  function handleDrop(e: DragEvent<HTMLDivElement>, targetIdx: number) {
+    e.preventDefault();
+    const id = dragTaskId || e.dataTransfer.getData("text/plain");
+    setDragTaskId(null);
+    if (!id) return;
+    const currentIdx = queue.findIndex((t) => t.id === id);
+    if (currentIdx === -1 || currentIdx === targetIdx) return;
+    if (onSetPosition) {
+      void onSetPosition(id, targetIdx + 1);
+    } else if (targetIdx < currentIdx) {
+      void onReorder(id, "up");
+    } else {
+      void onReorder(id, "down");
+    }
+  }
+
+  async function handleBatchSubmit() {
+    if (!onBatchEnqueue) return;
+    const targets = batchText
+      .split(/[\n,]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (targets.length === 0) return;
+    setBatchBusy(true);
+    try {
+      const items: EnqueueSectionTaskInput[] = targets.map((target) => ({
+        title: `${sectionLabel} · ${target}`,
+        target,
+        kind: defaultKind,
+        payload: defaultPayload ?? {},
+      }));
+      await onBatchEnqueue(items);
+      setBatchText("");
+      setShowBatch(false);
+    } finally {
+      setBatchBusy(false);
     }
   }
 
@@ -119,7 +186,7 @@ export function SectionTaskQueuePanel({
           </button>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
           {policy && policy.active_agent_sections.length > 0 && (
             <span
               className="inline-flex items-center gap-1 rounded-sm border border-rh-primary/40 bg-rh-primary/10 px-2 py-0.5 text-micro font-medium text-rh-primary"
@@ -128,6 +195,44 @@ export function SectionTaskQueuePanel({
               <Bot className="h-3 w-3" aria-hidden="true" />
               Agent parallel ({policy.active_agent_sections.length})
             </span>
+          )}
+          {onBatchEnqueue && (
+            <button
+              type="button"
+              id={`section-btn-batch-${section}`}
+              onClick={() => setShowBatch((v) => !v)}
+              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[6px] border border-rh-line px-2 text-micro font-medium text-rh-text hover:bg-rh-raised"
+              title={`Add multiple tasks to ${sectionLabel} queue`}
+            >
+              <ListPlus className="h-3.5 w-3.5 text-rh-primary" aria-hidden="true" />
+              <span>Add multiple</span>
+            </button>
+          )}
+          {onTogglePause && (
+            <button
+              type="button"
+              id={`section-btn-pause-${section}`}
+              onClick={() => void onTogglePause(!paused)}
+              className={`inline-flex h-7 cursor-pointer items-center gap-1 rounded-[6px] border px-2 text-micro font-medium ${
+                paused
+                  ? "border-rh-cond/50 bg-rh-cond/10 text-rh-cond hover:bg-rh-cond/15"
+                  : "border-rh-line text-rh-muted hover:bg-rh-raised hover:text-rh-text"
+              }`}
+              title={paused ? `Resume ${sectionLabel} queue` : `Pause ${sectionLabel} queue`}
+              aria-label={paused ? `Resume ${sectionLabel} queue` : `Pause ${sectionLabel} queue`}
+            >
+              {paused ? (
+                <>
+                  <Play className="h-3 w-3" aria-hidden="true" />
+                  <span>Resume</span>
+                </>
+              ) : (
+                <>
+                  <Pause className="h-3 w-3" aria-hidden="true" />
+                  <span>Pause</span>
+                </>
+              )}
+            </button>
           )}
           {onRefresh && (
             <button
@@ -146,19 +251,63 @@ export function SectionTaskQueuePanel({
       {/* Policy Banner */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rh-line/60 bg-rh-raised/40 px-3 py-1.5 text-micro text-rh-muted">
         <span>
-          {sectionLabel} queue · User tasks execute sequentially in your chosen order;{" "}
+          {sectionLabel} queue · You control only this section here;{" "}
           <strong className="font-medium text-rh-text">
             Only Agents run all sections simultaneously
           </strong>
           .
         </span>
-        {waitingForOtherSection && queue.length > 0 && (
+        {paused ? (
+          <span className="inline-flex items-center gap-1 font-medium text-rh-cond">
+            <Pause className="h-3 w-3" aria-hidden="true" />
+            Queue paused
+          </span>
+        ) : waitingForOtherSection && queue.length > 0 ? (
           <span className="inline-flex items-center gap-1 text-rh-cond">
             <Clock className="h-3 w-3" aria-hidden="true" />
             Waiting for active user task in {waitingForOtherSection}
           </span>
-        )}
+        ) : null}
       </div>
+
+      {/* Multi-task batch enqueue drawer */}
+      {showBatch && onBatchEnqueue && (
+        <div className="flex flex-col gap-2 border-b border-rh-line bg-rh-bg/60 p-3">
+          <label
+            htmlFor={`section-batch-input-${section}`}
+            className="text-xs font-medium text-rh-text"
+          >
+            Add multiple targets to {sectionLabel} queue (one per line or comma-separated)
+          </label>
+          <textarea
+            id={`section-batch-input-${section}`}
+            rows={3}
+            value={batchText}
+            onChange={(e) => setBatchText(e.target.value)}
+            placeholder={"https://example.com\nhttps://example.org"}
+            spellCheck={false}
+            className="w-full rounded-[6px] border border-rh-line bg-rh-bg px-2.5 py-1.5 font-mono text-xs text-rh-text placeholder:text-rh-muted"
+          />
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setShowBatch(false)}
+              className="cursor-pointer rounded-[6px] border border-rh-line px-2.5 py-1 text-xs text-rh-muted hover:text-rh-text"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={batchBusy || !batchText.trim()}
+              onClick={() => void handleBatchSubmit()}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-[6px] bg-rh-primary px-3 py-1 text-xs font-semibold text-rh-on-primary hover:bg-rh-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {batchBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : <ListPlus className="h-3 w-3" />}
+              Queue batch
+            </button>
+          </div>
+        </div>
+      )}
 
       {tab === "queue" ? (
         <div className={`flex flex-col gap-1.5 p-2.5 ${compact ? "max-h-60" : "max-h-80"} overflow-y-auto`}>
@@ -196,11 +345,18 @@ export function SectionTaskQueuePanel({
               <div
                 key={task.id}
                 tabIndex={0}
+                draggable
+                onDragStart={(e) => handleDragStart(e, task.id)}
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => handleDrop(e, idx)}
                 onKeyDown={(e) => onRowKeyDown(e, task)}
                 aria-label={`Queued task #${idx + 1}: ${task.title}`}
-                className="flex items-center justify-between gap-2 rounded-[6px] border border-rh-line bg-rh-bg px-2.5 py-1.5 text-xs focus-visible:outline-2 focus-visible:outline-rh-primary"
+                className={`flex items-center justify-between gap-2 rounded-[6px] border bg-rh-bg px-2.5 py-1.5 text-xs focus-visible:outline-2 focus-visible:outline-rh-primary ${
+                  dragTaskId === task.id ? "border-rh-primary opacity-70" : "border-rh-line"
+                }`}
               >
-                <div className="flex min-w-0 items-center gap-2">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <GripVertical className="h-3.5 w-3.5 shrink-0 cursor-grab text-rh-muted" aria-hidden="true" />
                   <span className="shrink-0 rounded-sm bg-rh-raised px-1.5 py-0.5 font-mono text-micro font-semibold tabular-nums text-rh-primary">
                     #{idx + 1}
                   </span>
@@ -247,6 +403,16 @@ export function SectionTaskQueuePanel({
                     className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-sm border border-rh-line text-rh-muted hover:bg-rh-raised hover:text-rh-text disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={idx === queue.length - 1}
+                    onClick={() => void onReorder(task.id, "bottom")}
+                    title="Move to bottom of queue"
+                    aria-label="Move task to bottom"
+                    className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-sm border border-rh-line text-rh-muted hover:bg-rh-raised hover:text-rh-text disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <ChevronsDown className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
                   <button
                     type="button"
