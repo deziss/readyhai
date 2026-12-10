@@ -21,8 +21,8 @@ all-features = false
 # Vulnerabilities are always denied. These two fields choose the dependency *scope* that
 # information-class Advisories (unmaintained / unsound) are reported at: the whole tree ships
 # inside the binary, so report at every depth.
-unmaintained = "workspace"
-unsound = "workspace"
+unmaintained = "all"
+unsound = "all"
 yanked = "deny"
 # A yanked version we knowingly pin goes in `ignore` with a reason, never a silent bypass.
 ignore = []

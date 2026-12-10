@@ -40,23 +40,23 @@ jobs:
         run: cargo fmt -- --check
 
       - name: Run clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --all-targets --locked -- -D warnings
 
       # The tree-sitter grammars are optional features; a `--no-default-features`
       # build must stay warning-free too, or the slim build rots silently.
       - name: Run clippy (no default features)
-        run: cargo clippy --all-targets --no-default-features -- -D warnings
+        run: cargo clippy --all-targets --no-default-features --locked -- -D warnings
 
       - name: Run test suite
-        run: cargo test --verbose
+        run: cargo test --verbose --locked
 
       # Grammar-gated fixtures and the lockstep invariant must pass with grammars compiled
       # out too, otherwise the slim build's test suite silently rots.
       - name: Run test suite (no default features)
-        run: cargo test --no-default-features
+        run: cargo test --no-default-features --locked
 
       - name: Build release binary
-        run: cargo build --release
+        run: cargo build --release --locked
 
   eval:
     # Scores the QA engine and the agent against fixtures with seeded defects (recall, false
@@ -102,7 +102,7 @@ jobs:
   supply-chain:
     # Enterprise trust: every crate in the tree is checked against the RustSec advisory database
     # and its licence against the allowlist in deny.toml, and the lockfile is verified to resolve
-    # exactly what Cargo.lock pins (`--locked`). See deny.toml for the policy and waiver rules.
+    # uses --locked to enforce that Cargo.lock resolves exactly what is committed. See deny.toml for the policy and waiver rules.
     name: Supply chain (cargo-deny)
     runs-on: ubuntu-latest
     timeout-minutes: 10

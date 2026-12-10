@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parent.parent
 CHANGELOG = ROOT / "CHANGELOG.md"
 MAX_HIGHLIGHTS = 8
 # a bullet with a bold lead-in, e.g. "- **Engine (`src/exploits/`)**: safe ..."
-LEAD_BOLD = re.compile(r"^\s*-\s+\*\*([^*]{3,90})\*\*\s*[:\u2014\u2013-]?\s*(.*)$")
+LEAD_BOLD = re.compile(r"^\s*-\s+\*\*(.+?)\*\*\s*[:\u2014\u2013-]?\s*(.*)$")
 
 
 def _balanced_prefix(text: str, idx: int) -> bool:
@@ -87,6 +87,10 @@ def highlights(sec: str) -> list[str]:
         if not m:
             continue
         t = m.group(1).strip().rstrip(":：")
+        # Strip trailing (...) before length check (e.g., path lists)
+        t = re.sub(r"\s*\([^)]*\)\s*$", "", t)
+        # Cap at 90 chars
+        t = t[:90]
         first = _defining_clause(m.group(2).strip())
         point = f"**{t}**" + (f" — {first}." if first else "")
         if point not in want:
