@@ -165,6 +165,7 @@ pub fn api_scans_list_blocking() -> Response {
     };
     let mut ids: Vec<String> = rd
         .flatten()
+        .filter(|e| e.path().join("status.json").is_file() || e.path().join("run.json").is_file())
         .filter_map(|e| e.file_name().into_string().ok())
         .filter(|n| engine::valid_run_id(n))
         .collect();
@@ -408,6 +409,7 @@ pub fn list_runs_json() -> Vec<serde_json::Value> {
     };
     let mut ids: Vec<String> = rd
         .flatten()
+        .filter(|e| e.path().join("status.json").is_file() || e.path().join("run.json").is_file())
         .filter_map(|e| e.file_name().into_string().ok())
         .filter(|n| engine::valid_run_id(n))
         .collect();

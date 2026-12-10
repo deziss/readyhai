@@ -831,7 +831,7 @@ pub async fn api_agent_browser_run(
             }
             let run_id = engine::new_run_id();
             let data_dir = engine::data_dir();
-            let run_dir = engine::run_dir(&run_id);
+            let run_dir = data_dir.join("browser-runs").join(&run_id);
             std::fs::create_dir_all(run_dir.join("out"))?;
             let ctx = crate::ctx::Ctx {
                 run_id,

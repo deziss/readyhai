@@ -695,18 +695,24 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
                     </div>
                   </div>
 
-                  <div className="shrink-0 flex flex-col items-start md:items-end gap-2">
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs text-rh-muted">Verdict:</span>
-                      {getVerdictBadge(selectedScanDetail.verdict)}
-                    </div>
-                    {selectedScanDetail.reasons && selectedScanDetail.reasons.length > 0 && (
-                      <div className="text-xs text-rh-cond bg-rh-cond/15 px-2.5 py-1 rounded-[6px] max-w-xs md:text-right">
-                        {selectedScanDetail.reasons.join(", ")}
-                      </div>
-                    )}
+                  <div className="shrink-0 flex items-center gap-2 self-start">
+                    <span className="text-xs text-rh-muted">Verdict:</span>
+                    {getVerdictBadge(selectedScanDetail.verdict)}
                   </div>
                 </div>
+
+                {selectedScanDetail.reasons && selectedScanDetail.reasons.length > 0 && (
+                  <ul
+                    aria-label="Verdict reasons"
+                    className="mt-4 flex max-h-44 flex-col gap-1.5 overflow-y-auto rounded-[6px] border border-rh-cond/30 bg-rh-cond/10 px-3 py-2.5 text-xs leading-relaxed text-rh-cond break-words"
+                  >
+                    {selectedScanDetail.reasons.map((reason, idx) => (
+                      <li key={idx} className="break-all sm:break-words">
+                        • {reason}
+                      </li>
+                    ))}
+                  </ul>
+                )}
 
                 {/* Generated reports */}
                 <div className="mt-5 pt-4 border-t border-rh-line flex flex-wrap items-center justify-between gap-3">
