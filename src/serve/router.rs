@@ -209,8 +209,16 @@ pub fn build_router(app: Arc<App>) -> Router {
         .route("/api/sections/{section}/pause", post(api_section_pause))
         .route("/api/sections/{section}/resume", post(api_section_resume))
         .route(
+            "/api/sections/{section}/cancel-all",
+            post(api_section_cancel_all),
+        )
+        .route(
             "/api/sections/{section}/tasks/{id}",
             axum::routing::delete(api_section_task_delete),
+        )
+        .route(
+            "/api/sections/{section}/tasks/{id}/stop",
+            post(api_section_task_stop),
         )
         .route(
             "/api/sections/{section}/tasks/{id}/report/{fmt}",

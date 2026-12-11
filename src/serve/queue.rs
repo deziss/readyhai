@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use tokio::sync::{Mutex as AsyncMutex, Notify};
+use tokio::sync::{Mutex as AsyncMutex, Notify, watch};
 
 pub const MAX_SECTION_HISTORY: usize = 200;
 
@@ -205,6 +205,7 @@ pub struct SectionQueueManager {
     user_lock: Arc<AsyncMutex<()>>,
     active_user: Mutex<Option<(SectionId, String)>>,
     active_agent: Mutex<HashMap<SectionId, HashSet<String>>>,
+    running_cancels: Mutex<HashMap<String, watch::Sender<bool>>>,
     notify: Notify,
 }
 
@@ -222,8 +223,36 @@ impl SectionQueueManager {
             user_lock: Arc::new(AsyncMutex::new(())),
             active_user: Mutex::new(None),
             active_agent: Mutex::new(HashMap::new()),
+            running_cancels: Mutex::new(HashMap::new()),
             notify: Notify::new(),
         })
+    }
+
+    pub fn register_running_cancel(&self, task_id: &str) -> watch::Receiver<bool> {
+        let (tx, rx) = watch::channel(false);
+        self.running_cancels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(task_id.to_string(), tx);
+        rx
+    }
+
+    fn trigger_running_cancel(&self, task_id: &str) {
+        if let Some(tx) = self
+            .running_cancels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(task_id)
+        {
+            let _ = tx.send(true);
+        }
+    }
+
+    fn clear_running_cancel(&self, task_id: &str) {
+        self.running_cancels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(task_id);
     }
 
     pub fn user_gate(&self) -> &Arc<AsyncMutex<()>> {
@@ -453,37 +482,105 @@ impl SectionQueueManager {
         Ok(queued)
     }
 
-    pub fn remove_or_cancel(
+    /// Stops a running task (signaling its cancellation token), cancels a queued task,
+    /// or deletes a finished history item.
+    pub fn stop_or_cancel(
         &self,
         section: SectionId,
         task_id: &str,
     ) -> Result<TaskStatus, QueueError> {
-        let mut g = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
-        let list = g.entry(section).or_default();
-        let idx = list
-            .iter()
-            .position(|t| t.id == task_id)
-            .ok_or_else(|| QueueError::NotFound("task not found".into()))?;
+        let mut active_actor_to_clear: Option<ActorKind> = None;
+        let outcome = {
+            let mut g = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+            let list = g.entry(section).or_default();
+            let idx = list
+                .iter()
+                .position(|t| t.id == task_id)
+                .ok_or_else(|| QueueError::NotFound("task not found".into()))?;
 
-        let outcome = if list[idx].status == TaskStatus::Running {
-            return Err(QueueError::BadRequest(
-                "cannot remove a currently running task".into(),
-            ));
-        } else if list[idx].status == TaskStatus::Queued {
-            list[idx].status = TaskStatus::Cancelled;
-            list[idx].sequence = 0;
-            list[idx].finished_at = Some(now_iso());
-            renumber_queued(list);
-            TaskStatus::Cancelled
-        } else {
-            list.remove(idx);
-            let _ =
-                std::fs::remove_file(section_report_json_path(&self.data_dir, section, task_id));
-            TaskStatus::Done
+            let out = if list[idx].status == TaskStatus::Running {
+                active_actor_to_clear = Some(list[idx].actor);
+                list[idx].status = TaskStatus::Cancelled;
+                list[idx].sequence = 0;
+                list[idx].finished_at = Some(now_iso());
+                list[idx].verdict = Some("CANCELLED".into());
+                list[idx].summary = Some("Stopped by operator".into());
+                list[idx].error = Some("Stopped by operator".into());
+                self.trigger_running_cancel(task_id);
+                TaskStatus::Cancelled
+            } else if list[idx].status == TaskStatus::Queued {
+                list[idx].status = TaskStatus::Cancelled;
+                list[idx].sequence = 0;
+                list[idx].finished_at = Some(now_iso());
+                list[idx].verdict = Some("CANCELLED".into());
+                list[idx].summary = Some("Cancelled from queue".into());
+                renumber_queued(list);
+                TaskStatus::Cancelled
+            } else {
+                list.remove(idx);
+                let _ = std::fs::remove_file(section_report_json_path(
+                    &self.data_dir,
+                    section,
+                    task_id,
+                ));
+                TaskStatus::Done
+            };
+            save_section_file(&self.data_dir, section, list)
+                .map_err(|e| QueueError::Internal(format!("persist section queue: {e}")))?;
+            out
         };
-        save_section_file(&self.data_dir, section, list)
-            .map_err(|e| QueueError::Internal(format!("persist section queue: {e}")))?;
+        if let Some(actor) = active_actor_to_clear {
+            self.set_active(actor, section, task_id, false);
+            self.notify.notify_waiters();
+        }
         Ok(outcome)
+    }
+
+    /// Cancels all queued tasks in `section` and, when `include_running` is true, stops any running tasks.
+    pub fn cancel_all(
+        &self,
+        section: SectionId,
+        include_running: bool,
+    ) -> Result<usize, QueueError> {
+        let mut clear_active: Vec<(ActorKind, String)> = Vec::new();
+        let count = {
+            let mut g = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+            let list = g.entry(section).or_default();
+            let mut affected = 0usize;
+            let ts = now_iso();
+            for t in list.iter_mut() {
+                if t.status == TaskStatus::Queued {
+                    t.status = TaskStatus::Cancelled;
+                    t.sequence = 0;
+                    t.finished_at = Some(ts.clone());
+                    t.verdict = Some("CANCELLED".into());
+                    t.summary = Some("Cancelled from queue".into());
+                    affected += 1;
+                } else if include_running && t.status == TaskStatus::Running {
+                    t.status = TaskStatus::Cancelled;
+                    t.sequence = 0;
+                    t.finished_at = Some(ts.clone());
+                    t.verdict = Some("CANCELLED".into());
+                    t.summary = Some("Stopped by operator".into());
+                    t.error = Some("Stopped by operator".into());
+                    self.trigger_running_cancel(&t.id);
+                    clear_active.push((t.actor, t.id.clone()));
+                    affected += 1;
+                }
+            }
+            if affected > 0 {
+                save_section_file(&self.data_dir, section, list)
+                    .map_err(|e| QueueError::Internal(format!("persist section queue: {e}")))?;
+            }
+            affected
+        };
+        for (actor, id) in clear_active {
+            self.set_active(actor, section, &id, false);
+        }
+        if count > 0 {
+            self.notify.notify_waiters();
+        }
+        Ok(count)
     }
 
     pub fn snapshot(&self, section: SectionId) -> SectionSnapshot {
@@ -601,6 +698,7 @@ impl SectionQueueManager {
         error: Option<String>,
         report_payload: Option<Value>,
     ) {
+        self.clear_running_cancel(task_id);
         let mut actor = ActorKind::User;
         let mut task_copy = None;
         {
@@ -608,19 +706,24 @@ impl SectionQueueManager {
             let list = g.entry(section).or_default();
             if let Some(t) = list.iter_mut().find(|t| t.id == task_id) {
                 actor = t.actor;
-                t.status = status;
-                t.finished_at = Some(now_iso());
-                if let Some(rid) = linked_run_id {
-                    t.linked_run_id = Some(rid);
+                if t.status == TaskStatus::Cancelled && status != TaskStatus::Cancelled {
+                    // Already stopped/cancelled by operator; preserve Cancelled status.
+                    task_copy = Some(t.clone());
+                } else {
+                    t.status = status;
+                    t.finished_at = Some(now_iso());
+                    if let Some(rid) = linked_run_id {
+                        t.linked_run_id = Some(rid);
+                    }
+                    if let Some(v) = verdict {
+                        t.verdict = Some(v);
+                    }
+                    if let Some(s) = summary {
+                        t.summary = Some(s);
+                    }
+                    t.error = error;
+                    task_copy = Some(t.clone());
                 }
-                if let Some(v) = verdict {
-                    t.verdict = Some(v);
-                }
-                if let Some(s) = summary {
-                    t.summary = Some(s);
-                }
-                t.error = error;
-                task_copy = Some(t.clone());
             }
             prune_history(list);
             let _ = save_section_file(&self.data_dir, section, list);

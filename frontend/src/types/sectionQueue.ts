@@ -57,4 +57,7 @@ export type AgentSectionControlPayload =
   | { action: "reorder"; section: SectionId; task_id: string; direction: ReorderDirection }
   | { action: "reorder"; section: SectionId; task_id: string; position: number }
   | { action: "cancel"; section: SectionId; task_id: string }
+  | { action: "cancel"; section: SectionId; task_id: string }
+  | { action: "stop"; section: SectionId; task_id: string }
+  | { action: "stop_all"; section: SectionId }
   | { action: "enqueue"; section: SectionId; tasks: EnqueueSectionTaskInput[] };

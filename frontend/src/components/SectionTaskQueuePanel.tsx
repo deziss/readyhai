@@ -15,12 +15,15 @@ import {
   ListOrdered,
   ListPlus,
   Loader2,
+  OctagonX,
   Pause,
   Play,
   RefreshCw,
+  Square,
   Trash2,
   X,
 } from "lucide-react";
+import { apiRequest, notify } from "@/lib/api";
 import { downloadSectionReport } from "@/lib/sectionQueue";
 import type {
   EnqueueSectionTaskInput,
@@ -42,6 +45,8 @@ interface SectionTaskQueuePanelProps {
   onSetPosition?: (taskId: string, position: number) => void | Promise<void>;
   onTogglePause?: (paused: boolean) => void | Promise<void>;
   onBatchEnqueue?: (tasks: EnqueueSectionTaskInput[]) => unknown | Promise<unknown>;
+  onStop?: (taskId: string) => void | Promise<void>;
+  onCancelAll?: () => void | Promise<void>;
   onRemove: (taskId: string) => void | Promise<void>;
   onRefresh?: () => void;
   onOpenTask?: (task: SectionTask) => void;
@@ -71,6 +76,8 @@ export function SectionTaskQueuePanel({
   onSetPosition,
   onTogglePause,
   onBatchEnqueue,
+  onStop,
+  onCancelAll,
   onRemove,
   onRefresh,
   onOpenTask,
@@ -119,6 +126,27 @@ export function SectionTaskQueuePanel({
     } else {
       void onReorder(id, "down");
     }
+  }
+
+  async function handleCancelAll() {
+    if (onCancelAll) {
+      await onCancelAll();
+      return;
+    }
+    const res = await apiRequest<{ cancelled_count?: number }>(
+      `/api/sections/${encodeURIComponent(section)}/cancel-all`,
+      {
+        method: "POST",
+        headers: { "X-ReadyHai-Section": section },
+        json: { include_running: true },
+        label: `Stop and cancel all ${sectionLabel} tasks`,
+      }
+    );
+    if (!res.ok) {
+      notify(res.error, "error");
+      return;
+    }
+    onRefresh?.();
   }
 
   async function handleBatchSubmit() {
@@ -234,6 +262,18 @@ export function SectionTaskQueuePanel({
               )}
             </button>
           )}
+          {(running.length > 0 || queue.length > 0) && (
+            <button
+              type="button"
+              onClick={() => void handleCancelAll()}
+              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[6px] border border-rh-nogo/40 px-2 text-micro font-medium text-rh-nogo hover:bg-rh-nogo/10"
+              title={`Stop running and cancel all queued tasks in ${sectionLabel}`}
+              aria-label={`Stop and cancel all ${sectionLabel} tasks`}
+            >
+              <OctagonX className="h-3 w-3" aria-hidden="true" />
+              <span>Stop all</span>
+            </button>
+          )}
           {onRefresh && (
             <button
               type="button"
@@ -330,9 +370,21 @@ export function SectionTaskQueuePanel({
                   <div className="truncate font-mono text-micro text-rh-muted">{task.target}</div>
                 </div>
               </div>
-              <span className="shrink-0 rounded-sm bg-rh-info/20 px-1.5 py-0.5 text-micro font-semibold text-rh-info">
-                RUNNING
-              </span>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <span className="rounded-sm bg-rh-info/20 px-1.5 py-0.5 text-micro font-semibold text-rh-info">
+                  RUNNING
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void (onStop ? onStop(task.id) : onRemove(task.id))}
+                  title="Stop running task"
+                  aria-label="Stop running task"
+                  className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-sm border border-rh-nogo/50 bg-rh-surface px-1.5 text-micro font-medium text-rh-nogo hover:bg-rh-nogo/10"
+                >
+                  <Square className="h-2.5 w-2.5 fill-current" aria-hidden="true" />
+                  <span>Stop</span>
+                </button>
+              </div>
             </div>
           ))}
 

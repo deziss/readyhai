@@ -166,6 +166,13 @@ pub enum AgentSectionControlReq {
         section: SectionId,
         task_id: String,
     },
+    Stop {
+        section: SectionId,
+        task_id: String,
+    },
+    StopAll {
+        section: SectionId,
+    },
     Enqueue {
         section: SectionId,
         tasks: Vec<EnqueueTaskInput>,
@@ -193,9 +200,14 @@ pub async fn api_agent_sections_control(
                 let q = qm.reorder(section, reorder)?;
                 Ok(json!({ "section": section, "queue": q, "snapshot": qm.snapshot(section) }))
             }
-            AgentSectionControlReq::Cancel { section, task_id } => {
-                let st = qm.remove_or_cancel(section, &task_id)?;
+            AgentSectionControlReq::Cancel { section, task_id }
+            | AgentSectionControlReq::Stop { section, task_id } => {
+                let st = qm.stop_or_cancel(section, &task_id)?;
                 Ok(json!({ "section": section, "id": task_id, "status": st, "snapshot": qm.snapshot(section) }))
+            }
+            AgentSectionControlReq::StopAll { section } => {
+                let count = qm.cancel_all(section, true)?;
+                Ok(json!({ "section": section, "stopped_count": count, "snapshot": qm.snapshot(section) }))
             }
             AgentSectionControlReq::Enqueue { section, tasks } => {
                 if tasks.is_empty() {
@@ -373,7 +385,8 @@ pub async fn api_section_resume(
     }
 }
 
-/// `DELETE /api/sections/{section}/tasks/{id}` — cancel a queued task or delete a finished history item.
+/// `DELETE /api/sections/{section}/tasks/{id}` — stop a running task, cancel a queued task,
+/// or delete a finished history item.
 pub async fn api_section_task_delete(
     State(app): State<Arc<App>>,
     headers: HeaderMap,
@@ -388,8 +401,73 @@ pub async fn api_section_task_delete(
     }
     let qm = app.section_queue.clone();
     match offload(move || {
-        qm.remove_or_cancel(section, &id)
+        qm.stop_or_cancel(section, &id)
             .map(|st| json!({ "id": id, "status": st }))
+    })
+    .await
+    {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err(e)) => map_queue_err(e),
+        Err(r) => r,
+    }
+}
+
+/// `POST /api/sections/{section}/tasks/{id}/stop` — stop a running task or cancel a queued task.
+pub async fn api_section_task_stop(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Path((section_raw, id)): Path<(String, String)>,
+) -> Response {
+    let section = match parse_section(&section_raw) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    if let Err(r) = require_section_scope(&headers, section) {
+        return r;
+    }
+    let qm = app.section_queue.clone();
+    match offload(move || {
+        qm.stop_or_cancel(section, &id)
+            .map(|st| json!({ "id": id, "status": st, "snapshot": qm.snapshot(section) }))
+    })
+    .await
+    {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err(e)) => map_queue_err(e),
+        Err(r) => r,
+    }
+}
+
+#[derive(Deserialize, Default)]
+pub struct CancelAllBody {
+    #[serde(default = "default_true")]
+    pub include_running: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// `POST /api/sections/{section}/cancel-all` — cancel all queued tasks (and optionally stop running tasks)
+/// in this section.
+pub async fn api_section_cancel_all(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Path(section_raw): Path<String>,
+    body: Option<Json<CancelAllBody>>,
+) -> Response {
+    let section = match parse_section(&section_raw) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    if let Err(r) = require_section_scope(&headers, section) {
+        return r;
+    }
+    let include_running = body.map(|b| b.include_running).unwrap_or(true);
+    let qm = app.section_queue.clone();
+    match offload(move || {
+        qm.cancel_all(section, include_running)
+            .map(|count| json!({ "section": section, "cancelled_count": count, "snapshot": qm.snapshot(section) }))
     })
     .await
     {
@@ -571,37 +649,63 @@ async fn agent_section_worker(app: Arc<App>, section: SectionId, limit: Duration
 }
 
 async fn execute_section_task(app: &Arc<App>, task: &SectionTask, limit: Duration) {
-    let res = match task.section {
-        SectionId::UiUx | SectionId::Scans => run_scan_task(app, task, limit).await,
-        SectionId::AgentStudio => run_agent_task(app, task).await,
-        SectionId::NetworkLab => run_network_task(app, task).await,
-        SectionId::Vulns => run_vulns_task(app, task).await,
+    let mut cancel_rx = app.section_queue.register_running_cancel(&task.id);
+    let fut = async {
+        match task.section {
+            SectionId::UiUx | SectionId::Scans => run_scan_task(app, task, limit).await,
+            SectionId::AgentStudio => run_agent_task(app, task).await,
+            SectionId::NetworkLab => run_network_task(app, task).await,
+            SectionId::Vulns => run_vulns_task(app, task).await,
+        }
     };
 
-    match res {
-        Ok(ok) => {
+    tokio::select! {
+        biased;
+        _ = async {
+            while !*cancel_rx.borrow() {
+                if cancel_rx.changed().await.is_err() {
+                    break;
+                }
+            }
+        } => {
             app.section_queue.finish_task(
                 task.section,
                 &task.id,
-                TaskStatus::Done,
-                ok.linked_run_id,
-                Some(ok.verdict),
-                Some(ok.summary),
+                TaskStatus::Cancelled,
                 None,
-                Some(ok.payload),
+                Some("CANCELLED".into()),
+                Some("Stopped by operator".into()),
+                Some("Stopped by operator".into()),
+                None,
             );
         }
-        Err(e) => {
-            app.section_queue.finish_task(
-                task.section,
-                &task.id,
-                TaskStatus::Failed,
-                None,
-                Some("FAIL".into()),
-                Some(e.clone()),
-                Some(e),
-                None,
-            );
+        res = fut => {
+            match res {
+                Ok(ok) => {
+                    app.section_queue.finish_task(
+                        task.section,
+                        &task.id,
+                        TaskStatus::Done,
+                        ok.linked_run_id,
+                        Some(ok.verdict),
+                        Some(ok.summary),
+                        None,
+                        Some(ok.payload),
+                    );
+                }
+                Err(e) => {
+                    app.section_queue.finish_task(
+                        task.section,
+                        &task.id,
+                        TaskStatus::Failed,
+                        None,
+                        Some("FAIL".into()),
+                        Some(e.clone()),
+                        Some(e),
+                        None,
+                    );
+                }
+            }
         }
     }
 }

@@ -164,4 +164,37 @@ describe("SectionTaskQueuePanel", () => {
     expect(screen.getByRole("button", { name: /HTML report/i })).toBeTruthy();
     expect(screen.getByRole("button", { name: /MD report/i })).toBeTruthy();
   });
+
+  it("renders Stop on running tasks and Stop all in header", () => {
+    const onStop = vi.fn();
+    const onCancelAll = vi.fn();
+    const runningTask: SectionTask = {
+      ...QUEUED[0],
+      id: "task-run-1",
+      status: "running",
+      sequence: 0,
+      target: "https://running.example",
+    };
+
+    render(
+      <SectionTaskQueuePanel
+        section="scans"
+        sectionLabel="Scans"
+        queue={QUEUED}
+        running={[runningTask]}
+        history={[]}
+        policy={POLICY}
+        onReorder={vi.fn()}
+        onStop={onStop}
+        onCancelAll={onCancelAll}
+        onRemove={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Stop running task/i }));
+    expect(onStop).toHaveBeenCalledWith("task-run-1");
+
+    fireEvent.click(screen.getByRole("button", { name: /Stop and cancel all Scans tasks/i }));
+    expect(onCancelAll).toHaveBeenCalledTimes(1);
+  });
 });

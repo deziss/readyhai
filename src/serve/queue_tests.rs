@@ -424,5 +424,85 @@ mod tests {
             .unwrap();
         assert_eq!(r_ctrl.status().as_u16(), 200);
         assert_eq!(r_ctrl.json::<serde_json::Value>().unwrap()["paused"], true);
+
+        // 4. Every section supports enqueue -> stop running / cancel queued / cancel-all
+        for sec in ["agent_studio", "ui_ux", "scans", "network_lab", "vulns"] {
+            let r_enq = c
+                .post(format!("{base}/api/sections/{sec}/tasks"))
+                .header("authorization", &auth)
+                .header("x-readyhai-section", sec)
+                .json(&json!({
+                    "tasks": [
+                        {"target": format!("https://{sec}-1.example")},
+                        {"target": format!("https://{sec}-2.example")}
+                    ]
+                }))
+                .send()
+                .unwrap();
+            assert_eq!(r_enq.status().as_u16(), 202);
+            let tasks = r_enq.json::<serde_json::Value>().unwrap()["enqueued"]
+                .as_array()
+                .unwrap()
+                .clone();
+            let first_id = tasks[0]["id"].as_str().unwrap().to_string();
+
+            let r_stop = c
+                .post(format!("{base}/api/sections/{sec}/tasks/{first_id}/stop"))
+                .header("authorization", &auth)
+                .header("x-readyhai-section", sec)
+                .send()
+                .unwrap();
+            assert_eq!(r_stop.status().as_u16(), 200);
+            assert_eq!(
+                r_stop.json::<serde_json::Value>().unwrap()["status"],
+                "cancelled"
+            );
+
+            let r_cancel_all = c
+                .post(format!("{base}/api/sections/{sec}/cancel-all"))
+                .header("authorization", &auth)
+                .header("x-readyhai-section", sec)
+                .json(&json!({"include_running": true}))
+                .send()
+                .unwrap();
+            assert_eq!(r_cancel_all.status().as_u16(), 200);
+        }
+    }
+
+    #[test]
+    fn stop_or_cancel_aborts_running_task_and_frees_worker() {
+        let dir = temp_data("stop-cancel");
+        let qm = SectionQueueManager::new(dir.clone());
+        let t1 = qm
+            .enqueue(
+                SectionId::Scans,
+                EnqueueTaskInput {
+                    title: Some("Running scan".into()),
+                    target: "https://running.example".into(),
+                    kind: None,
+                    payload: serde_json::Value::Null,
+                    actor: None,
+                    simultaneous: false,
+                },
+                ActorKind::User,
+            )
+            .unwrap();
+        let claimed = qm.claim_next_queued(ActorKind::User, None).unwrap();
+        assert_eq!(claimed.id, t1.id);
+        let rx = qm.register_running_cancel(&t1.id);
+        assert!(!*rx.borrow());
+
+        let status = qm.stop_or_cancel(SectionId::Scans, &t1.id).unwrap();
+        assert_eq!(status, TaskStatus::Cancelled);
+        assert!(
+            *rx.borrow(),
+            "stop_or_cancel must trigger running cancel signal"
+        );
+
+        let snap = qm.snapshot(SectionId::Scans);
+        assert!(snap.running.is_empty());
+        assert_eq!(snap.history[0].status, TaskStatus::Cancelled);
+        assert!(snap.policy.active_user_task_id.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

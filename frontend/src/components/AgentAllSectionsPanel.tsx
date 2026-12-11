@@ -11,6 +11,7 @@ import {
   Play,
   RefreshCw,
   Rocket,
+  Square,
   X,
 } from "lucide-react";
 import { downloadSectionReport, useAgentAllSections } from "@/lib/sectionQueue";
@@ -161,6 +162,22 @@ export function AgentAllSectionsPanel({ defaultTarget = "https://example.com" }:
                     {paused ? <Play className="h-3 w-3" /> : <Pause className="h-3 w-3" />}
                     {paused ? "Resume" : "Pause"}
                   </button>
+                  {(sec.running.length > 0 || sec.queue.length > 0) && (
+                    <button
+                      type="button"
+                      aria-label={`Agent stop all ${sec.section}`}
+                      onClick={() =>
+                        void control({
+                          action: "stop_all",
+                          section: sec.section,
+                        })
+                      }
+                      className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-sm border border-rh-nogo/40 px-1.5 text-micro font-medium text-rh-nogo hover:bg-rh-nogo/10"
+                    >
+                      <Square className="h-2.5 w-2.5 fill-current" />
+                      Stop all
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -170,7 +187,24 @@ export function AgentAllSectionsPanel({ defaultTarget = "https://example.com" }:
                   className="flex items-center justify-between gap-1 rounded-sm border border-rh-info/30 bg-rh-info/10 px-2 py-1 text-micro"
                 >
                   <span className="truncate font-medium text-rh-text">{t.title}</span>
-                  <span className="shrink-0 font-semibold text-rh-info">RUNNING</span>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <span className="font-semibold text-rh-info">RUNNING</span>
+                    <button
+                      type="button"
+                      aria-label={`Agent stop ${t.id}`}
+                      onClick={() =>
+                        void control({
+                          action: "stop",
+                          section: sec.section,
+                          task_id: t.id,
+                        })
+                      }
+                      className="inline-flex h-5 cursor-pointer items-center gap-1 rounded-sm border border-rh-nogo/40 bg-rh-surface px-1.5 text-micro font-medium text-rh-nogo hover:bg-rh-nogo/10"
+                    >
+                      <Square className="h-2.5 w-2.5 fill-current" />
+                      Stop
+                    </button>
+                  </div>
                 </div>
               ))}
 

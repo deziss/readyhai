@@ -197,6 +197,47 @@ export function useSectionQueue(
     [section, sectionHeaders, refresh]
   );
 
+  const stopTask = useCallback(
+    async (taskId: string) => {
+      const res = await apiRequest<{ id?: string }>(
+        `/api/sections/${encodeURIComponent(section)}/tasks/${encodeURIComponent(taskId)}/stop`,
+        {
+          method: "POST",
+          headers: sectionHeaders(),
+          label: `Stop ${section} task`,
+        }
+      );
+      if (!res.ok) {
+        notify(res.error, "error");
+        return false;
+      }
+      await refresh();
+      return true;
+    },
+    [section, sectionHeaders, refresh]
+  );
+
+  const cancelAll = useCallback(
+    async (includeRunning = true) => {
+      const res = await apiRequest<{ cancelled_count?: number }>(
+        `/api/sections/${encodeURIComponent(section)}/cancel-all`,
+        {
+          method: "POST",
+          headers: sectionHeaders(),
+          json: { include_running: includeRunning },
+          label: `Cancel all ${section} tasks`,
+        }
+      );
+      if (!res.ok) {
+        notify(res.error, "error");
+        return false;
+      }
+      await refresh();
+      return true;
+    },
+    [section, sectionHeaders, refresh]
+  );
+
   const remove = useCallback(
     async (taskId: string) => {
       const res = await apiRequest<{ id?: string }>(
@@ -230,6 +271,8 @@ export function useSectionQueue(
     reorder,
     setPosition,
     togglePause,
+    stopTask,
+    cancelAll,
     remove,
   };
 }

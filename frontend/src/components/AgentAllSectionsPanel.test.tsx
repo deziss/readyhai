@@ -76,5 +76,16 @@ describe("AgentAllSectionsPanel", () => {
         expect.objectContaining({ method: "POST" })
       );
     });
+
+    fireEvent.click(screen.getByRole("button", { name: /Agent stop all ui_ux/i }));
+    await waitFor(() => {
+      expect(mockApiRequest).toHaveBeenCalledWith(
+        "/api/agent/sections/control",
+        expect.objectContaining({
+          method: "POST",
+          json: { action: "stop_all", section: "ui_ux" },
+        })
+      );
+    });
   });
 });
