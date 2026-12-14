@@ -84,7 +84,6 @@ pub fn serve(bind: &str) -> Result<()> {
     let toolbox_queue = crate::toolbox::TaskQueue::new(crate::toolbox::state::root());
     // Distributed hub: jobs remote workers claim, persisted like the section queues.
     let jobs = JobStore::new(engine::data_dir());
-    jobs.spawn_reaper(std::time::Duration::from_secs(30));
 
     let app = Arc::new(App {
         token_digest: Sha256::digest(token.as_bytes()).into(),
@@ -105,6 +104,8 @@ pub fn serve(bind: &str) -> Result<()> {
     let rt = tokio::runtime::Runtime::new()?;
     let app2 = app.clone();
     let res: Result<()> = rt.block_on(async move {
+        // tokio::spawn needs the live reactor, so the lease reaper starts here, inside the runtime.
+        app2.jobs.spawn_reaper(std::time::Duration::from_secs(30));
         spawn_section_workers(app2.clone());
         app2.toolbox.spawn_worker();
         let workers = worker_count();
