@@ -435,6 +435,31 @@ export const DOC_FEATURES: DocFeature[] = [
     config: ["tools.lock.toml", "plugins/ directory", "scripts/fetch-feeds.sh"],
     docs: "docs/superapp-orchestrator.md",
   },
+  {
+    id: "tool-toolbox",
+    title: "Tool toolbox (readyhai toolbox)",
+    tagline: "Curated open-source pentest repositories, installed as pinned checkouts only.",
+    category: "Network & tooling",
+    whatItDoes: [
+      "Ships a built-in catalog of curated third-party tool repositories grouped into eight kinds (exploitation, recon, payloads, kernel, mobile, appliance, reference, apple) with verified URLs, pins and licenses.",
+      "An install is one hardened git clone --depth 1 of the pinned ref into <data>/toolbox/repos/<id>: no submodules, no hooks, no credentials, no symlinks, and a size cap that deletes an oversized checkout instead of keeping it.",
+      "ReadyHai never builds, chmods or executes an installed tool; the cmd field is a display hint only and nothing in the toolbox is resolved against $PATH.",
+      "Custom sources are operator-added GitHub/GitLab repositories; built-in catalog entries cannot be removed, and an uninstall only ever deletes a directory inside the toolbox repos root.",
+      "CLI, REST (/api/toolbox/*) and the Toolbox web view are three faces of the same module; installs are queued tasks that answer 202 {task_id} and are polled until done or failed, and every operation lands in the toolbox audit log.",
+      "Blocked entirely until [toolbox] enabled = true; while disabled every route answers 409 and the UI shows the settings snippet to enable it.",
+    ],
+    whyItMatters:
+      "Everybody installs the same 30 tools by hand, from whatever URL is in a blog post, with no record of which commit. A registry with pins, licenses and a clone-only installer makes the toolset reproducible and auditable without pretending it is a scanner.",
+    howToUse: [
+      { description: "List the catalog with install state:", code: "readyhai toolbox list\nreadyhai toolbox list --json" },
+      { description: "Install or remove one checkout:", code: "readyhai toolbox install nuclei\nreadyhai toolbox uninstall nuclei" },
+      { description: "Add your own repository and remove it again:", code: "readyhai toolbox add-source --url https://github.com/projectdiscovery/nuclei --ref main --kind recon --license Apache-2.0\nreadyhai toolbox remove-source nuclei" },
+      { description: "Compare installed checkouts against the remote tip of their pins:", code: "readyhai toolbox update-check\nreadyhai toolbox update-check nuclei" },
+      { description: "Enable the feature first in the server's settings file:", code: "[toolbox]\nenabled = true\nallow_custom_sources = true\nmax_size_mb = 2048" },
+    ],
+    config: ["settings.toml [toolbox] enabled / allow_custom_sources / max_size_mb / data_dir", "<data>/toolbox/{state.json,tasks.json,repos,audit.log}"],
+    docs: "docs/api.md",
+  },
 
   // ------------------------------------------------------------ Platform
   {

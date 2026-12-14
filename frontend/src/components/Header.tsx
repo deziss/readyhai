@@ -13,6 +13,7 @@ import {
   Settings,
   ShieldCheck,
   TrendingUp,
+  Wrench,
 } from "lucide-react";
 import { useCachedApi } from "@/lib/cache";
 import { pollIntervalMs, usePrefs } from "@/lib/prefs";
@@ -27,6 +28,7 @@ export type SaaSViewMode =
   | "scans_history"
   | "network_lab"
   | "vulns"
+  | "toolbox"
   | "trends"
   | "settings";
 
@@ -47,6 +49,7 @@ const PRIMARY_NAV_ITEMS: { id: string; view: SaaSViewMode; label: string; icon: 
 
 const MORE_NAV_ITEMS: { id: string; view: SaaSViewMode; label: string; icon: typeof Cpu }[] = [
   { id: "nav-tab-network-lab", view: "network_lab", label: "Network lab", icon: Activity },
+  { id: "nav-tab-toolbox", view: "toolbox", label: "Toolbox", icon: Wrench },
   { id: "nav-tab-trends", view: "trends", label: "Fleet", icon: TrendingUp },
   { id: "nav-tab-settings", view: "settings", label: "Settings", icon: Settings },
 ];

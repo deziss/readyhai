@@ -43,11 +43,16 @@ describe("Header navigation", () => {
     fireEvent.click(screen.getByRole("button", { name: "More" }));
 
     expect(screen.getByRole("menuitem", { name: "Network lab" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Toolbox" })).toBeTruthy();
     expect(screen.getByRole("menuitem", { name: "Fleet" })).toBeTruthy();
     expect(screen.getByRole("menuitem", { name: "Settings" })).toBeTruthy();
     expect(screen.getByRole("menuitem", { name: "Docs" })).toBeTruthy();
 
     fireEvent.click(screen.getByRole("menuitem", { name: "Network lab" }));
     expect(onViewChange).toHaveBeenCalledWith("network_lab");
+
+    fireEvent.click(screen.getByRole("button", { name: "More" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Toolbox" }));
+    expect(onViewChange).toHaveBeenCalledWith("toolbox");
   });
 });

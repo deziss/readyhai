@@ -13,6 +13,7 @@ import { NetworkLabView } from "@/components/NetworkLabView";
 import { SettingsView } from "@/components/SettingsView";
 import { VulnsView } from "@/components/VulnsView";
 import { TrendsView } from "@/components/TrendsView";
+import { ToolboxView, type ToolboxTaskSignal } from "@/components/ToolboxView";
 import { UiUxStudioView } from "@/components/UiUxStudioView";
 import { FloatingTaskWidget, ActiveTaskItem, newTaskInstanceId } from "@/components/FloatingTaskWidget";
 import { SectionTaskQueuePanel } from "@/components/SectionTaskQueuePanel";
@@ -555,6 +556,39 @@ export default function Home() {
   }
 
   // Dismissal is by task instance, so a stale timer or click can never remove a relaunched task of the same type.
+  /**
+   * Mirrors a Toolbox install/uninstall/update-check into the floating task widget. The view
+   * reports the same `key` for one operation twice (queued, then settled), so a settled signal
+   * updates the row it started instead of stacking a second one.
+   */
+  function handleToolboxTaskChange(signal: ToolboxTaskSignal) {
+    const id = `toolbox_${signal.key}`;
+    setActiveTasks((prev) => {
+      const existing = prev.find((t) => t.id === id && t.status === "running");
+      if (signal.status === "running") {
+        if (existing) {
+          return prev.map((t) => (t === existing ? { ...t, detail: signal.detail, title: signal.title } : t));
+        }
+        return [
+          ...prev.filter((t) => t.id !== id),
+          {
+            id,
+            instanceId: newTaskInstanceId(),
+            title: signal.title,
+            target: "toolbox",
+            view: "toolbox" as SaaSViewMode,
+            status: "running" as const,
+            detail: signal.detail,
+            startTime: Date.now(),
+          },
+        ];
+      }
+      const finished = { status: signal.status === "failed" ? ("failed" as const) : ("completed" as const) };
+      if (!existing) return prev;
+      return prev.map((t) => (t === existing ? { ...t, ...finished, detail: signal.detail, title: signal.title } : t));
+    });
+  }
+
   function handleDismissTask(instanceId: string) {
     setActiveTasks((prev) => prev.filter((t) => t.instanceId !== instanceId));
   }
@@ -776,6 +810,11 @@ export default function Home() {
       {/* 5. Vulns (persistent background mount) */}
       <div className={`flex-1 min-h-0 overflow-hidden ${activeView === "vulns" ? "flex flex-col" : "hidden"}`}>
         <VulnsView />
+      </div>
+
+      {/* 5.5. Toolbox (persistent background mount) */}
+      <div className={`flex-1 min-h-0 overflow-hidden ${activeView === "toolbox" ? "flex flex-col" : "hidden"}`}>
+        <ToolboxView onTaskChange={handleToolboxTaskChange} />
       </div>
 
       {/* 6. Fleet trends (persistent background mount) */}
