@@ -1,0 +1,14 @@
+# readyhai scan --batch batch.example.toml
+# Batch-wide defaults; each [[targets]] entry may override them.
+profile = "quick"
+
+[[targets]]
+target = "https://example.com"
+
+[[targets]]
+target = "https://httpbin.org"
+profile = "standard"
+
+[[targets]]
+target = "ssh://user@10.0.0.5"
+scope = "scope.internal.toml"
