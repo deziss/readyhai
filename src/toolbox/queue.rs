@@ -133,6 +133,8 @@ impl TaskQueue {
     }
 
     fn persist(&self) -> TbResult<()> {
+        // The root may not exist yet on a fresh install (mirrors state::save).
+        std::fs::create_dir_all(&self.root)?;
         let tasks = &self.inner.lock().map_err(|_| ToolboxError::Internal("queue lock poisoned".into()))?.tasks;
         let bytes = serde_json::to_vec_pretty(tasks)
             .map_err(|e| ToolboxError::Internal(format!("tasks serialisation: {e}")))?;
@@ -172,8 +174,10 @@ impl TaskQueue {
         inner.tasks.insert(0, task);
         inner.tasks.truncate(MAX_TASKS);
         drop(inner);
-        self.persist()?;
+        // Wake the worker BEFORE persisting: a persist failure must never strand an
+        // enqueued task that is already live in memory.
         self.notify.notify_waiters();
+        self.persist()?;
         Ok(id)
     }
 
@@ -498,6 +502,20 @@ mod tests {
         let p = std::env::temp_dir().join(format!("rh-{tag}-{:08x}", rand::random::<u32>()));
         std::fs::create_dir_all(&p).expect("mkdir");
         p
+    }
+
+    #[test]
+    fn enqueue_creates_missing_root() {
+        // Fresh install: serve builds the queue with a root that does not exist yet.
+        // Enqueue must not strand the task on a persist error against a missing dir.
+        let tmp = std::env::temp_dir().join(format!("rh-tbq0-{:08x}", rand::random::<u32>()));
+        let root = tmp.join("toolbox");
+        assert!(!root.exists());
+        let q = TaskQueue::new(root.clone());
+        let id = q.enqueue(TaskOp::Install, "x", Some(sample_source("x"))).unwrap();
+        assert!(root.join("tasks.json").is_file(), "tasks.json must be created");
+        assert_eq!(q.get(&id).expect("task").status, TaskStatus::Queued);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     fn sample_source(id: &str) -> ToolSource {
