@@ -71,6 +71,19 @@ fn body(s: &Settings, path: Option<PathBuf>, version: u64, shadowing: bool) -> V
                 "enabled": s.exploits.enabled,
                 "max_probes": s.exploits.max_probes,
             },
+            "ai_agent": {
+                "enabled": s.ai_agent.enabled,
+                "max_probes": s.ai_agent.max_probes,
+            },
+            "toolbox": {
+                "enabled": s.toolbox.enabled,
+                "max_size_mb": s.toolbox.max_size_mb,
+                "allow_custom_sources": s.toolbox.allow_custom_sources,
+                "data_dir": s.toolbox.data_dir.clone(),
+            },
+            "agents": {
+                "extra_dirs": s.agents.extra_dirs.clone(),
+            },
             "toggle": s.toggle.iter().map(|t| json!({"id": t.id, "enabled": tri(t.enabled)})).collect::<Vec<_>>(),
         },
         "override_count": s.override_count(),
@@ -167,6 +180,36 @@ struct ExploitsPut {
     max_probes: Option<u32>,
 }
 
+/// Optional `[ai_agent]` half of a PUT; same carry-over semantics as `[exploits]`.
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct AiAgentPut {
+    enabled: Option<bool>,
+    max_probes: Option<u32>,
+}
+
+/// Optional `[toolbox]` half of a PUT; same carry-over semantics. `data_dir` uses the
+/// keep/clear/set rule of `[vulndb] path`.
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct ToolboxPut {
+    enabled: Option<bool>,
+    max_size_mb: Option<u32>,
+    allow_custom_sources: Option<bool>,
+    #[serde(default)]
+    data_dir: PathPut,
+}
+
+impl PathPut {
+    fn apply(self, slot: &mut Option<String>) {
+        match self {
+            PathPut::Keep => {}
+            PathPut::Clear => *slot = None,
+            PathPut::Set(s) => *slot = Some(s),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SettingsPut {
@@ -174,6 +217,8 @@ pub(crate) struct SettingsPut {
     toggle: Option<Vec<TriToggle>>,
     vulndb: Option<VulnDbPut>,
     exploits: Option<ExploitsPut>,
+    ai_agent: Option<AiAgentPut>,
+    toolbox: Option<ToolboxPut>,
 }
 
 fn bad(e: impl std::fmt::Display) -> Response {
@@ -239,6 +284,36 @@ pub async fn api_settings_put(Json(req): Json<SettingsPut>) -> Response {
             settings.exploits.max_probes = max;
         }
     }
+    // `[ai_agent]` carries over the same way: a save from another card must not
+    // silently re-enable canary requests against an operator-named endpoint.
+    settings.ai_agent = Settings::load(file.is_file().then_some(&file))
+        .unwrap_or_default()
+        .ai_agent;
+    if let Some(x) = req.ai_agent {
+        if let Some(enabled) = x.enabled {
+            settings.ai_agent.enabled = enabled;
+        }
+        if let Some(max) = x.max_probes {
+            settings.ai_agent.max_probes = max;
+        }
+    }
+    // `[toolbox]` and `[agents]` carry over like the rest: PUTs from the existing UI
+    // (which send neither) must not reset them.
+    let carried = Settings::load(file.is_file().then_some(&file)).unwrap_or_default();
+    settings.toolbox = carried.toolbox.clone();
+    if let Some(x) = req.toolbox {
+        if let Some(enabled) = x.enabled {
+            settings.toolbox.enabled = enabled;
+        }
+        if let Some(max) = x.max_size_mb {
+            settings.toolbox.max_size_mb = max;
+        }
+        if let Some(allow) = x.allow_custom_sources {
+            settings.toolbox.allow_custom_sources = allow;
+        }
+        x.data_dir.apply(&mut settings.toolbox.data_dir);
+    }
+    settings.agents = carried.agents.clone();
     if let Err(e) = settings.validate() {
         return bad(e);
     }

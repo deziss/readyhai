@@ -24,7 +24,7 @@ walkdir = "2.5"
 globset = "0.4"
 regex = "1.13"
 minijinja = { version = "3.1", default-features = false, features = ["serde", "builtins", "multi_template", "loop_controls", "internal_debug"] }
-time = { version = "0.3", features = ["formatting", "macros"] }
+time = { version = "0.3", features = ["formatting", "macros", "parsing"] }
 rand = "0.10"
 # The rustls crypto provider here is aws-lc-rs, which pulls in aws-lc-sys: a C library, so the
 # builder needs a C toolchain and the binary carries it. Accepted deliberately rather than
@@ -32,7 +32,7 @@ rand = "0.10"
 # swapping to ring to shave size would silently downgrade the post-quantum posture of every
 # outbound request (update checks, web search, LLM calls). Do not "optimize" it away without
 # deciding that trade explicitly.
-reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls", "json"] }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls", "json", "query"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal"] }
 # `form` is off: every endpoint body here is JSON or raw bytes, and dropping it removes
 # form_urlencoded, serde_urlencoded and serde_path_to_error from the tree.

@@ -55,6 +55,15 @@ pub struct App {
     pub active: Mutex<HashSet<String>>,
     pub probes: Arc<Semaphore>,
     pub section_queue: Arc<super::queue::SectionQueueManager>,
+    /// Toolbox install/uninstall queue (see `src/toolbox`). Lives in `Arc<App>` so REST
+    /// handlers enqueue and the background worker drains without cloning the queue.
+    pub toolbox: Arc<crate::toolbox::TaskQueue>,
+    /// Adaptive concurrency governor (see `src/engine/governor.rs`). Every scan this server
+    /// starts — section queues, the `/runs` worker pool, a claimed hub job — passes through
+    /// it, so the caps are process-wide rather than per-queue.
+    pub governor: Arc<crate::engine::governor::Governor>,
+    /// Distributed hub job store: jobs remote workers claim (see `src/serve/hub.rs`).
+    pub jobs: Arc<super::hub::JobStore>,
 }
 
 /// Authenticated caller, injected by the auth middleware.

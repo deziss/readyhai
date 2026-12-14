@@ -1,6 +1,6 @@
 # Check catalog
 
-List the live registry with `readyhai checks` (columns: id, kinds, min profile, tool or `native`, title, `[intrusive]`). 46 built-in checks (2 `[intrusive]`: `tool.zap_active` and `qa.resilience`); plugins add more. Columns below: **Tool** is the container image key in `tools.lock.toml`, or `native`.
+List the live registry with `readyhai checks` (columns: id, kinds, min profile, tool or `native`, title, `[intrusive]`). 47 built-in checks (2 `[intrusive]`: `tool.zap_active` and `qa.resilience`); plugins add more. Columns below: **Tool** is the container image key in `tools.lock.toml`, or `native`.
 
 ## Check index
 
@@ -39,6 +39,7 @@ List the live registry with `readyhai checks` (columns: id, kinds, min profile, 
 | `host.lynis` | host | standard | native (ssh) | Lynis hardening audit |
 | `android.mobsf` | android | quick | mobsf | Static APK/AAB analysis |
 | `android.runtime` | android | standard | native (adb) | Install, launch, logcat crashes/ANRs |
+| `ai_agent` | repo | quick | native | Agentic CI workflows: agent on untrusted trigger, wide/unset `permissions`, foreign tokens / cross-repo targets, public-write exfiltration path (`readyhai ai-audit ./repo`) |
 | `plugin.<id>` | as declared | as declared | as declared | See [configuration.md](configuration.md#plugins) |
 
 Note: `host.probe` and `host.lynis` have no `tool` set, so `--no-tools` does not skip them. `host.cve` and `image.inspect` do have one and are skipped.
@@ -159,6 +160,20 @@ Comment lines (`#`, `//`) are ignored. The stage checks are repo-wide (all CI fi
 | `readiness.repo.no_tests` | medium | quality | No test dir or `test_*.py`, `*_test.py`, `*_test.go`, `*.spec.*`, `*.test.*` |
 | `readiness.repo.no_health_route` | low | reliability | Web framework detected (fastapi, flask, django, express, nestjs) and no `/health`, `/healthz`, `/ready` in sources |
 | `readiness.repo.no_otel` | low | observability | Web framework detected and no `opentelemetry` in deps or sources |
+
+### ai_agent (GitLost-style AI-agent attack surface; `.github/workflows/*.yml` parsed natively line-by-line, no YAML crate)
+
+Static half runs in a normal scan (`Repo`, `quick`; it sends nothing). `not_applicable` when the snapshot has no workflow files. The network half (injection canary) is deliberately **not** a registry check: it runs only from `readyhai ai-audit <url>` behind `[ai_agent] enabled = true` and the intrusive scope egress guard.
+
+| Rule | Sev | Cat | Trigger |
+|---|---|---|---|
+| `ai_agent.workflow_surface.agentic_untrusted_trigger` | high if an exfil path or foreign credential exists on the same job, else medium | security | An agent action/step (`claude-code-action`, `github-copilot`, `codex`, `agentic`, …) runs in a workflow whose effective triggers include `issues`/`issue_comment`/`pull_request*` — text a stranger submits reaches the model |
+| `ai_agent.workflow_surface.permissions_write_all` | medium | security | The agent job's effective scope is `permissions: write-all` — or a permissions value that cannot be classified (e.g. an expression), which is treated as wide (fail-closed) |
+| `ai_agent.workflow_surface.permissions_unset` | medium | security | No `permissions:` block covers the agent job, so the token keeps the repository default (read-all) |
+| `ai_agent.workflow_surface.cross_repo_token` | high | security | A step in the agent job is handed a `token:` that is not `GITHUB_TOKEN`/`secrets.GITHUB_TOKEN` — a PAT/app credential a model-driven step can point at other repositories |
+| `ai_agent.workflow_surface.cross_repo_target` | medium | security | A step input names another repository (`org/repo` literal) as its target instead of `github.repository` |
+| `ai_agent.output_leakage.public_write_channel` | high | security | Per job: untrusted trigger + agent + write scope on `issues`/`pull_requests`/`discussions` — the complete read-private, post-public exfiltration path, no second bug needed |
+| `ai_agent.injection_canary.instruction_followed` | high | security | `readyhai ai-audit <url>` only: a random canary token surfaced in the response *outside* the echoed request (GET canary corpus: override, instruction-reframing, role forgery, roleplay/hidden-markup/task reframing). Echo-only or non-2xx stays `inconclusive` and is never a finding |
 
 ### Container tools
 

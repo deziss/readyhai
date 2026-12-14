@@ -14,6 +14,9 @@
 #   viewer    GET / HEAD everywhere (dashboard, read-only integrations)
 #   operator  + trigger scans/agent runs, network lab, evals, cancel runs
 #   admin     + approve/reject, memory-accept, fix, delete runs, settings-level governance
+#   worker    OUTSIDE that ladder: ONLY the hub's pull contract
+#             (/api/worker/claim, /api/worker/jobs/{claim,renew,complete,fail})
+#             and nothing else, not even a read. See docs/distributed.md.
 # Unclassified write routes fail closed as Admin-only.
 #
 # Keys: at least 32 characters, or set key_sha256 = "sha256:<64 hex>"
@@ -35,3 +38,8 @@
 # name = "dashboard-readonly"
 # role = "viewer"
 # key = "another-32+char-secret-here-ok"
+
+# [[key]]
+# name = "worker-1"            # a distributed `readyhai worker` process
+# role = "worker"              # hub claim/renew/complete/fail only; leaks can't exfiltrate
+# key = "a-third-32-character-secret-here-ok"

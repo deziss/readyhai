@@ -43,6 +43,9 @@ fn test_app() -> Arc<App> {
         active: Mutex::new(HashSet::new()),
         probes: Arc::new(Semaphore::new(MAX_CONCURRENT_PROBES)),
         section_queue: crate::serve::queue::SectionQueueManager::new(engine::data_dir()),
+        toolbox: crate::toolbox::TaskQueue::new(crate::toolbox::state::root_in(&engine::data_dir(), None)),
+        governor: crate::engine::governor::shared(),
+        jobs: crate::serve::hub::JobStore::new(std::env::temp_dir().join(format!("rh-hub-{:08x}", rand::random::<u32>()))),
     })
 }
 
@@ -139,6 +142,20 @@ const ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/scans/{id}"),
     ("DELETE", "/api/scans/{id}"),
     ("GET", "/api/scans/{id}/report/{fmt}"),
+    ("POST", "/api/scans/batch"),
+    ("GET", "/api/scans/batch/{batch_id}"),
+    ("GET", "/api/jobs"),
+    ("POST", "/api/jobs"),
+    ("POST", "/api/jobs/batch"),
+    ("POST", "/api/jobs/cancel"),
+    ("GET", "/api/jobs/{id}"),
+    ("GET", "/api/worker/claim"),
+    ("POST", "/api/worker/jobs/claim"),
+    ("POST", "/api/worker/jobs/renew"),
+    ("POST", "/api/worker/jobs/complete"),
+    ("POST", "/api/worker/jobs/fail"),
+    ("GET", "/api/worker/status"),
+    ("GET", "/api/runtime/stats"),
     ("GET", "/api/agent/requester-ip"),
     ("GET", "/api/network/requester-ip"),
     ("POST", "/api/network/regress"),
@@ -160,6 +177,15 @@ const ROUTES: &[(&str, &str)] = &[
     ("POST", "/api/vulns/{fp}"),
     ("GET", "/api/exploits/templates"),
     ("POST", "/api/exploits/run"),
+    ("GET", "/api/toolbox/tools"),
+    ("GET", "/api/toolbox/sources"),
+    ("POST", "/api/toolbox/install"),
+    ("POST", "/api/toolbox/uninstall"),
+    ("POST", "/api/toolbox/update-check"),
+    ("POST", "/api/toolbox/sources/add"),
+    ("DELETE", "/api/toolbox/sources/{id}"),
+    ("GET", "/api/toolbox/tasks/{id}"),
+    ("GET", "/api/agents/extensions"),
     ("GET", "/api/badges/gate"),
     ("GET", "/api/badges/ledger"),
     ("GET", "/api/badges/network"),
@@ -807,6 +833,9 @@ fn rest_agent_repo_is_confined_to_the_allowed_roots_and_needs_a_plain_ref() {
         active: Mutex::new(HashSet::new()),
         probes: Arc::new(Semaphore::new(MAX_CONCURRENT_PROBES)),
         section_queue: crate::serve::queue::SectionQueueManager::new(engine::data_dir()),
+        toolbox: crate::toolbox::TaskQueue::new(crate::toolbox::state::root_in(&engine::data_dir(), None)),
+        governor: crate::engine::governor::shared(),
+        jobs: crate::serve::hub::JobStore::new(std::env::temp_dir().join(format!("rh-hub-{:08x}", rand::random::<u32>()))),
     };
     let svc = root.join("svc");
     let mut r =
@@ -1790,6 +1819,9 @@ fn rbac_roles_govern_the_api_and_the_toggle_restores_legacy_mode() {
         active: Mutex::new(HashSet::new()),
         probes: Arc::new(Semaphore::new(MAX_CONCURRENT_PROBES)),
         section_queue: crate::serve::queue::SectionQueueManager::new(engine::data_dir()),
+        toolbox: crate::toolbox::TaskQueue::new(crate::toolbox::state::root_in(&engine::data_dir(), None)),
+        governor: crate::engine::governor::shared(),
+        jobs: crate::serve::hub::JobStore::new(std::env::temp_dir().join(format!("rh-hub-{:08x}", rand::random::<u32>()))),
     });
     let (_rt, base) = test_server_with(app);
     let c = client();
@@ -2239,6 +2271,9 @@ fn vulns_api_triage_requires_admin_when_rbac_is_on() {
         active: Mutex::new(HashSet::new()),
         probes: Arc::new(Semaphore::new(MAX_CONCURRENT_PROBES)),
         section_queue: crate::serve::queue::SectionQueueManager::new(engine::data_dir()),
+        toolbox: crate::toolbox::TaskQueue::new(crate::toolbox::state::root_in(&engine::data_dir(), None)),
+        governor: crate::engine::governor::shared(),
+        jobs: crate::serve::hub::JobStore::new(std::env::temp_dir().join(format!("rh-hub-{:08x}", rand::random::<u32>()))),
     });
     let (_rt, base) = test_server_with(app);
     let c = client();
@@ -2514,4 +2549,495 @@ fn fleet_targets_include_index_only_history_with_engine_basis() {
     assert_eq!(t["points_n"], 1);
     assert_eq!(t["points"][0]["verdict"], "WARN");
     assert_eq!(t["regressed"], serde_json::Value::Null);
+}
+
+// ---------------------------------------------------------------- toolbox
+
+/// The REST contract of the toolbox (contract in `serve/toolbox_api.rs`). The test
+/// server does NOT spawn the toolbox worker (only `serve()` does), so enqueued tasks
+/// stay `queued`: install state, duplicate conflicts and task polling are all
+/// deterministic here, with no clone and no network.
+#[test]
+fn toolbox_api_contract_lists_enqueues_and_gates_sources() {
+    let _g = crate::engine::ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let d = data_dir("toolbox-api");
+    unsafe { std::env::remove_var("READYHAI_SETTINGS") };
+    // A dedicated toolbox root for this test's app: no state from other tests.
+    let tb_root = std::env::temp_dir().join(format!(
+        "rh-tbapi-{:08x}",
+        rand::random::<u32>()
+    ));
+    std::fs::create_dir_all(&tb_root).unwrap();
+    let (tx, _rx) = mpsc::channel(4);
+    let app = Arc::new(App {
+        token_digest: Sha256::digest(TOKEN.as_bytes()).into(),
+        principal: "qa-lead".into(),
+        rbac: crate::serve::rbac::Rbac {
+            enabled: false,
+            keys: vec![],
+        },
+        tx,
+        allowed_roots: vec![],
+        scope: None,
+        plugins: None,
+        active: Mutex::new(HashSet::new()),
+        probes: Arc::new(Semaphore::new(MAX_CONCURRENT_PROBES)),
+        section_queue: crate::serve::queue::SectionQueueManager::new(d.clone()),
+        toolbox: crate::toolbox::TaskQueue::new(tb_root.clone()),
+        governor: crate::engine::governor::shared(),
+        jobs: crate::serve::hub::JobStore::new(std::env::temp_dir().join(format!("rh-hub-{:08x}", rand::random::<u32>()))),
+    });
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let listener = rt
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = build_router(app);
+    rt.spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    let base = format!("http://{addr}");
+    let c = client();
+    let auth = format!("Bearer {TOKEN}");
+    let get = |p: &str| {
+        let r = c
+            .get(format!("{base}{p}"))
+            .header("authorization", &auth)
+            .send()
+            .unwrap();
+        let code = r.status().as_u16();
+        (code, r.json::<serde_json::Value>().unwrap())
+    };
+    let post = |p: &str, body: serde_json::Value| {
+        let r = c
+            .post(format!("{base}{p}"))
+            .header("authorization", &auth)
+            .json(&body)
+            .send()
+            .unwrap();
+        let code = r.status().as_u16();
+        (code, r.json::<serde_json::Value>().unwrap())
+    };
+
+    // GET tools: the catalog with per-tool state, per the exact contract fields.
+    let (code, g) = get("/api/toolbox/tools");
+    assert_eq!(code, 200);
+    assert_eq!(g["state"], "ok");
+    let tools = g["tools"].as_array().unwrap();
+    assert!(tools.len() >= 30, "catalog too small: {}", tools.len());
+    let msf = tools
+        .iter()
+        .find(|t| t["id"] == "metasploit-framework")
+        .expect("metasploit is a built-in source");
+    assert_eq!(msf["installed"], false);
+    assert_eq!(msf["status"], "available");
+    assert_eq!(msf["kind"], "exploitation");
+    assert_eq!(msf["ref"], "master");
+
+    // GET sources: builtin origin for catalog entries.
+    let (code, s) = get("/api/toolbox/sources");
+    assert_eq!(code, 200);
+    assert_eq!(s["sources"].as_array().unwrap().len(), tools.len());
+    assert!(s["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|x| x["origin"] == "builtin"));
+
+    // install of an unknown id and empty id: 404 / 400; no task queued.
+    assert_eq!(post("/api/toolbox/install", json!({"id": "no-such-tool"})).0, 404);
+    assert_eq!(post("/api/toolbox/install", json!({"id": "../escape"})).0, 400);
+
+    // install queues a task and the tool flips to "installing" (no worker in this test).
+    let (code, t) = post("/api/toolbox/install", json!({"id": "pwntools"}));
+    assert_eq!(code, 202, "{t}");
+    let task_id = t["task_id"].as_str().unwrap().to_string();
+    let (code, tools2) = get("/api/toolbox/tools");
+    assert_eq!(code, 200);
+    let pw = tools2["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == "pwntools")
+        .unwrap();
+    assert_eq!(pw["status"], "installing");
+    // duplicate active install: conflict, per the contract's idempotence rule shape
+    let (code, dup) = post("/api/toolbox/install", json!({"id": "pwntools"}));
+    assert_eq!(code, 409, "{dup}");
+    assert!(dup["error"].as_str().unwrap().contains("queued"));
+
+    // task status poll: {status, log_tail}
+    let (code, task) = get(&format!("/api/toolbox/tasks/{task_id}"));
+    assert_eq!(code, 200);
+    assert_eq!(task["status"], "queued");
+    assert!(task["log_tail"].is_array());
+    assert_eq!(get("/api/toolbox/tasks/tb-nope").0, 404);
+
+    // uninstall of something not installed: 404.
+    assert_eq!(post("/api/toolbox/uninstall", json!({"id": "gef"})).0, 404);
+
+    // custom sources: add (201), list, duplicate (409), builtin delete (403), delete ok.
+    let (code, added) = post(
+        "/api/toolbox/sources/add",
+        json!({"name": "My Tool", "url": "https://github.com/acme/mytool", "ref": "main", "kind": "recon"}),
+    );
+    assert_eq!(code, 201, "{added}");
+    assert_eq!(added["id"], "mytool");
+    assert_eq!(added["origin"], "custom");
+    assert_eq!(added["license"], "unknown");
+    let (_, s2) = get("/api/toolbox/sources");
+    assert!(s2["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|x| x["id"] == "mytool" && x["origin"] == "custom"));
+    assert_eq!(
+        post(
+            "/api/toolbox/sources/add",
+            json!({"name": "Dup", "url": "https://github.com/acme/other", "ref": "main", "kind": "recon", "id": "pwntools"})
+        )
+        .0,
+        409
+    );
+    assert_eq!(
+        post(
+            "/api/toolbox/sources/add",
+            json!({"name": "Bad", "url": "https://evil.example/a/b", "ref": "main", "kind": "recon"})
+        )
+        .0,
+        400
+    );
+    assert_eq!(
+        post(
+            "/api/toolbox/sources/add",
+            json!({"name": "Bad kind", "url": "https://github.com/a/b", "ref": "main", "kind": "gdb-plugin"})
+        )
+        .0,
+        400
+    );
+    let del = c
+        .delete(format!("{base}/api/toolbox/sources/pwntools"))
+        .header("authorization", &auth)
+        .send()
+        .unwrap();
+    assert_eq!(del.status().as_u16(), 403, "built-ins are not removable");
+    let del = c
+        .delete(format!("{base}/api/toolbox/sources/mytool"))
+        .header("authorization", &auth)
+        .send()
+        .unwrap();
+    assert_eq!(del.status().as_u16(), 200);
+    let (_, s3) = get("/api/toolbox/sources");
+    assert!(!s3["sources"].as_array().unwrap().iter().any(|x| x["id"] == "mytool"));
+
+    // update-check on nothing installed: still queues a (* = all) task, 202.
+    assert_eq!(post("/api/toolbox/update-check", json!({})).0, 202);
+
+    // agent extensions surface (no extra_dirs configured -> empty list, 200).
+    let (code, ext) = get("/api/agents/extensions");
+    assert_eq!(code, 200);
+    assert!(ext["extensions"].as_array().unwrap().is_empty());
+
+    let _ = std::fs::remove_dir_all(d);
+    let _ = std::fs::remove_dir_all(tb_root);
+}
+
+// ---------------------------------------------------------------- batch scans
+
+/// `POST /api/scans/batch` accepts each target through the same scope guard as
+/// `POST /api/scans`, and rejects the out-of-scope rows without losing the rest.
+#[test]
+fn scan_batch_rest_accepts_in_scope_and_rejects_others() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let d = data_dir("scan-batch");
+    let (tx, _rx) = mpsc::channel(8);
+    let mut app = test_app();
+    Arc::get_mut(&mut app).unwrap().tx = tx;
+    let (_rt, base) = test_server_with(app);
+    let auth = format!("Bearer {TOKEN}");
+    let c = client();
+    // No scope file: public hosts pass the relaxed policy, loopback is refused.
+    let r = c
+        .post(format!("{base}/api/scans/batch"))
+        .header("authorization", &auth)
+        .json(&json!({
+            "profile": "standard",
+            "targets": [
+                {"target": "https://one.test/"},
+                {"target": "http://127.0.0.1:9/"},
+                {"target": "https://two.test/", "profile": "deep"}
+            ]
+        }))
+        .send()
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 202, "accepted with a rejected row");
+    let v = r.json::<serde_json::Value>().unwrap();
+    assert_eq!(v["accepted"], 2);
+    assert_eq!(v["rejected"].as_array().unwrap().len(), 1);
+    assert_eq!(v["rejected"][0]["index"], 1);
+    assert!(
+        v["rejected"][0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("scope"),
+        "the reject carries the real reason: {v}"
+    );
+    let batch_id = v["batch_id"].as_str().unwrap().to_string();
+    // Accepted rows are real queued runs with `{batch}-{n}` ids.
+    let run_dir = d.join("runs").join(format!("{batch_id}-1"));
+    let st: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(run_dir.join("status.json")).unwrap())
+            .unwrap();
+    assert_eq!(st["state"], "queued");
+    assert_eq!(st["target"], "https://one.test/");
+    let opts: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(run_dir.join("opts.json")).unwrap())
+            .unwrap();
+    assert_eq!(opts["profile"], "standard", "batch-wide profile applied");
+    let opts2: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            d.join("runs").join(format!("{batch_id}-3")).join("opts.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(opts2["profile"], "deep", "per-target profile wins");
+
+    // The queued runs were also handed to the scan queue (tx) under those ids.
+    // GET the aggregate: rows are pending, nothing is finished.
+    let r = c
+        .get(format!("{base}/api/scans/batch/{batch_id}"))
+        .header("authorization", &auth)
+        .send()
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    let v = r.json::<serde_json::Value>().unwrap();
+    assert_eq!(v["batch_id"], batch_id);
+    assert_eq!(v["total"], 3);
+    assert_eq!(v["error"], 1, "the rejected target is an error row");
+    assert_eq!(v["finished"], false);
+    // An error row is a FAIL the batch can no longer avoid, even unfinished.
+    assert_eq!(v["worst_verdict"], "FAIL");
+    assert_eq!(v["rows"][0]["state"], "pending");
+    // A done target's verdict flows into the aggregate.
+    let run2 = d.join("runs").join(format!("{batch_id}-1"));
+    std::fs::write(
+        run2.join("run.json"),
+        json!({"verdict": "WARN", "findings": [], "checks": [], "target": {"raw": "https://one.test/"}})
+            .to_string(),
+    )
+    .unwrap();
+    let r = c
+        .get(format!("{base}/api/scans/batch/{batch_id}"))
+        .header("authorization", &auth)
+        .send()
+        .unwrap();
+    let v = r.json::<serde_json::Value>().unwrap();
+    assert_eq!(v["warn"], 1);
+    // An unknown batch is a 404, a bad id a 400.
+    let r = c
+        .get(format!("{base}/api/scans/batch/no_such_batch!!"))
+        .header("authorization", &auth)
+        .send()
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 400);
+    let r = c
+        .get(format!("{base}/api/scans/batch/20990101-000000-000000000000ffff"))
+        .header("authorization", &auth)
+        .send()
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 404);
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// Batch input validation on the REST side mirrors the CLI file rules.
+#[test]
+fn scan_batch_rest_validates_the_body() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _d = data_dir("scan-batch-bad");
+    let (_rt, base) = test_server();
+    let auth = format!("Bearer {TOKEN}");
+    let c = client();
+    let post = |body: serde_json::Value| {
+        c.post(format!("{base}/api/scans/batch"))
+            .header("authorization", &auth)
+            .json(&body)
+            .send()
+            .unwrap()
+    };
+    let r = post(json!({"targets": []}));
+    assert_eq!(r.status().as_u16(), 400, "empty batch refused");
+    let r = post(json!({"targets": [{"target": "  "}]}));
+    assert_eq!(r.status().as_u16(), 400, "blank target refused");
+    let many: Vec<_> = (0..101)
+        .map(|i| json!({"target": format!("https://{i}.test/")}))
+        .collect();
+    let r = post(json!({"targets": many}));
+    assert_eq!(r.status().as_u16(), 400, "over the 100-target cap");
+    let r = post(json!({"targets": [{"target": "https://a.test/"}, {"target": "https://a.test/"}]}));
+    assert_eq!(r.status().as_u16(), 400, "duplicate target refused");
+    // A body that is not the spec shape at all.
+    let r = post(json!({"nope": 1}));
+    assert_eq!(r.status().as_u16(), 400, "missing targets key");
+}
+
+// ---------------------------------------------------------------- hub contract
+
+/// Full pull-mode handshake over real HTTP: submit → claim (FIFO + labels) →
+/// renew → complete, plus the retry path and the worker CLI's own client code
+/// speaking against these handlers (wire-compatibility of `worker_cli`).
+#[test]
+fn hub_worker_contract_end_to_end() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let d = data_dir("hub-contract");
+    let mut app = test_app();
+    let jobs_store = {
+        let fresh = crate::serve::hub::JobStore::new(d.clone());
+        Arc::get_mut(&mut app).unwrap().jobs = fresh.clone();
+        fresh
+    };
+    let (_rt, base) = test_server_with(app);
+    let auth = format!("Bearer {TOKEN}");
+    let c = client();
+    let post = |path: &str, body: serde_json::Value| {
+        c.post(format!("{base}{path}"))
+            .header("authorization", &auth)
+            .json(&body)
+            .send()
+            .unwrap()
+    };
+
+    // Submit: one labelled job and one open job.
+    let r = post(
+        "/api/jobs",
+        json!({"target": " https://gpu.test ", "profile": "standard",
+               "requires": [{"key": "gpu", "values": []}], "lease_secs": 300}),
+    );
+    assert_eq!(r.status().as_u16(), 202);
+    let gpu_id = r.json::<serde_json::Value>().unwrap()["job"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        jobs_store.get(&gpu_id).unwrap().request.target,
+        "https://gpu.test",
+        "trim at submit"
+    );
+    let r = post("/api/jobs/batch", json!({"jobs": [
+        {"target": "https://open.test"},
+        {"target": "", "profile": "quick"}
+    ]}));
+    assert_eq!(r.status().as_u16(), 202);
+    let v = r.json::<serde_json::Value>().unwrap();
+    assert_eq!((v["accepted"].as_u64(), v["rejected"].as_u64()), (Some(1), Some(1)));
+    let open_id = v["jobs"][0]["job"]["id"].as_str().unwrap().to_string();
+
+    // Claim as a CPU worker: only the open job is eligible.
+    let r = c
+        .get(format!("{base}/api/worker/claim?worker=w-cpu&labels=env=dev&wait=0"))
+        .header("authorization", &auth)
+        .send()
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    let claimed = r.json::<serde_json::Value>().unwrap();
+    assert_eq!(claimed["id"], open_id);
+    assert!(claimed["lease_expires_at"].is_string() && claimed["renew_after_secs"].is_number());
+    assert!(claimed.get("submitted_by").is_none(), "private fields stay on the hub");
+    // Nothing left for this worker; the GPU job waits for a gpu label.
+    let r = c
+        .get(format!("{base}/api/worker/claim?worker=w-cpu2&wait=0"))
+        .header("authorization", &auth)
+        .send()
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 204);
+
+    // Wrong holder cannot renew or complete someone else's lease.
+    let r = post("/api/worker/jobs/renew", json!({"worker": "w-thief", "job_id": open_id}));
+    assert_eq!(r.status().as_u16(), 403);
+    let r = post("/api/worker/jobs/complete", json!({"worker": "w-thief", "job_id": open_id}));
+    assert_eq!(r.status().as_u16(), 403);
+    // Holder renews, then completes honestly.
+    let r = post("/api/worker/jobs/renew", json!({"worker": "w-cpu", "job_id": open_id, "lease_secs": 3600}));
+    assert_eq!(r.status().as_u16(), 200);
+    let r = post(
+        "/api/worker/jobs/complete",
+        json!({"worker": "w-cpu", "job_id": open_id, "verdict": "warn", "findings": 7}),
+    );
+    assert_eq!(r.status().as_u16(), 200);
+    let done = jobs_store.get(&open_id).unwrap();
+    assert_eq!((done.verdict.as_deref(), done.summary.as_deref()), (Some("WARN"), Some("7 finding(s)")));
+
+    // GPU job: fail with retry → back to pending; then the worker_cli client
+    // claims it through its own code path (proves CLI ↔ hub wire agreement).
+    let r = c
+        .get(format!("{base}/api/worker/claim?worker=w-gpu&labels=gpu=a100&wait=0"))
+        .header("authorization", &auth)
+        .send()
+        .unwrap();
+    assert_eq!(r.json::<serde_json::Value>().unwrap()["id"], gpu_id);
+    let r = post("/api/worker/jobs/fail", json!({"worker": "w-gpu", "job_id": gpu_id, "error": "chrome died"}));
+    assert_eq!(r.status().as_u16(), 200);
+    assert_eq!(jobs_store.get(&gpu_id).unwrap().status, crate::serve::hub::JobStatus::Pending);
+
+    let wconf = crate::worker_cli::WorkerConf {
+        hub: base.clone(),
+        token: TOKEN.to_string(),
+        name: "w-gpu2".into(),
+        labels: vec![("gpu".into(), "a100".into())],
+        wait: 0,
+        max_jobs: 1,
+        out: d.join("reports"),
+        scope: None,
+        settings: None,
+        plugins: None,
+        allowed_roots: vec![],
+        formats: vec!["json".into()],
+    };
+    let http = crate::worker_cli::rest_client().unwrap();
+    let claim = crate::worker_cli::claim(&http, &wconf)
+        .unwrap()
+        .expect("the retried gpu job comes back to a gpu worker");
+    assert_eq!(claim.id, gpu_id);
+    crate::worker_cli::report_done(
+        &http,
+        &wconf,
+        &claim.id,
+        crate::worker_cli::DoneOutcome::Complete {
+            run_id: Some("20990101-000000-00000000000000aa".into()),
+            verdict: "PASS".into(),
+            summary: "clean".into(),
+        },
+    )
+    .unwrap();
+    let done = jobs_store.get(&gpu_id).unwrap();
+    assert_eq!(done.status, crate::serve::hub::JobStatus::Done);
+    assert_eq!(done.verdict.as_deref(), Some("PASS"));
+
+    // Operator cancel of a terminal job is a 409; list and stats agree.
+    let r = post("/api/jobs/cancel", json!({"id": gpu_id}));
+    assert_eq!(r.status().as_u16(), 409);
+    let r = c
+        .get(format!("{base}/api/jobs?status=done"))
+        .header("authorization", &auth)
+        .send()
+        .unwrap();
+    let v = r.json::<serde_json::Value>().unwrap();
+    assert_eq!(v["jobs"].as_array().unwrap().len(), 2);
+    assert_eq!(v["stats"]["done"], 2);
+    // Worker status endpoint answers the "why is my worker idle" question.
+    let r = c
+        .get(format!("{base}/api/worker/status"))
+        .header("authorization", &auth)
+        .send()
+        .unwrap();
+    let v = r.json::<serde_json::Value>().unwrap();
+    assert_eq!(v["jobs"]["pending"], 0);
+    assert!(v["governor"]["scans"].is_object());
+    let _ = std::fs::remove_dir_all(d);
 }

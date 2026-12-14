@@ -34,6 +34,7 @@ Modern deployments often rely on dozens of disparate tools (`trivy`, `semgrep`, 
 - **Vulnerability database:** every warn/fail finding is remembered across targets in one local JSONL (fingerprint dedupe, re-observation counted). Triage with `readyhai vulns`, `readyhai vulns accept|forget <fp>`, the REST API or the Vulns view; `accepted`/`forgotten` decisions survive re-scans (acceptance resets only when the severity changes). On by default; `[vulndb] enabled = false` turns recording off.
 - **Exploitation verification (opt-in):** recorded findings that can be re-checked safely get a second, honest look — `src/exploits` ships deterministic read-only PoC templates (env-file read, `.git/HEAD` exposure, backup-file read, open admin panel, live TLS posture, reachability probe) auto-matched to a finding by kind/rule/title. Only the finding's own URL (or its origin's `/.env` / `/.git/HEAD`) is ever requested; every probe passes the scope egress guard in intrusive mode (prod refused), the whole engine is off until `[exploits] enabled = true`, and a verdict never changes triage status. Evidence excerpts are redacted; a check that cannot honestly prove its case reports `inconclusive` rather than faking a `verified`.
 - **WireGuard config audit:** a built-in repo check (`wireguard`) flags committed `PrivateKey`/`PresharedKey` values (redacted), key reuse across peers/files, `AllowedIPs = 0.0.0.0/0` overreach, weak key material, `[Interface]` sections without `Address=`, duplicate `ListenPort`s and NAT peers without `PersistentKeepalive`.
+- **AI-agent attack surface (GitLost-class):** the `ai_agent` repo check statically reads `.github/workflows/*.yml` for LLM-agent actions triggered by stranger-submitted content, wide/unset `permissions`, foreign PATs and public-write exfiltration channels — `readyhai ai-audit ./repo`. `readyhai ai-audit https://...` adds a bounded GET injection-canary corpus against one operator-named endpoint, off until `[ai_agent] enabled = true` and scope-guarded in intrusive mode; a probe is `verified` only when a random token surfaces outside the echoed request.
 - **AI Agent Native:** Built-in Model Context Protocol (MCP) server over stdio for Claude Code and autonomous agents.
 
 ---
@@ -42,7 +43,7 @@ Modern deployments often rely on dozens of disparate tools (`trivy`, `semgrep`, 
 
 | Target | What ReadyHai Checks |
 |---|---|
-| **Repository (`repo`)** | Dependencies/SBOM, CVEs with OSV call-graph + AST import reachability, native Tree-sitter AST & cross-file taint/auth-guard audit (`security.code_audit`), Opengrep intra-file taint (`tool.opengrep`), Semgrep SAST, secret leak detection, IaC misconfigurations, Dockerfile anti-patterns, WireGuard config audit (`wireguard`, committed keys / key reuse / default-route overreach), test coverage, migration safety, native readiness rules. |
+| **Repository (`repo`)** | Dependencies/SBOM, CVEs with OSV call-graph + AST import reachability, native Tree-sitter AST & cross-file taint/auth-guard audit (`security.code_audit`), Opengrep intra-file taint (`tool.opengrep`), Semgrep SAST, secret leak detection, IaC misconfigurations, Dockerfile anti-patterns, WireGuard config audit (`wireguard`, committed keys / key reuse / default-route overreach), AI-agent workflow attack surface (`ai_agent` / `readyhai ai-audit`, GitLost-class prompt-injection exposure), test coverage, migration safety, native readiness rules. |
 | **Container Image (`image`)** | Distro SBOM, package CVEs, CIS benchmarks via Dockle, non-root execution, healthchecks, layer sizes. |
 | **Web & APIs (`web`)** | Smoke status, TLS chain/expiry/protocol inspection, security headers & weak CSP, cookie security, CORS policy, Schemathesis fuzzing, Nuclei template scanner, OWASP ZAP baseline & active nonprod scan, Playwright crawler (including client storage secrets, HttpOnly cookies, source maps, postMessage handlers). |
 | **Host over SSH (`ssh://`)** | OS hardening, Lynis audit, kernel patches, listening ports, failed systemd units, journal errors, package CVEs (Linux, macOS, Windows). |
@@ -237,7 +238,15 @@ readyhai scan ssh://ops@10.0.0.5 --os linux --key ~/.ssh/id_ed25519
 
 # 5. Android APK
 readyhai scan android:./app-release.apk --device emulator-5554
+
+# 6. Many targets at once: TOML/JSON list, one report per target, worst verdict exits
+readyhai scan --batch batch.example.toml          # concurrency under [runtime] caps
+# 7. Same list across machines: submit to a hub, let `readyhai worker` boxes claim it
+export READYHAI_WORKER_TOKEN=…   # a `worker`-role key under RBAC; never in argv
+readyhai worker --hub https://hub.internal:8787 --labels env=staging
 ```
+
+Batch files and the hub/worker contract: [docs/distributed.md](docs/distributed.md), [docs/usage.md](docs/usage.md#batch-scanning).
 
 ### Senior QA Engine
 
@@ -361,6 +370,21 @@ The `vex` subcommand exports the same rows as an [OpenVEX](https://openvex.dev) 
 
 Each row also carries an evidence-grade **verification** stamp (`unverified`/`verified`/`not_reproducible`/`inconclusive`/`skipped`) set by the opt-in exploit-verification engine — `GET /api/exploits/templates`, `POST /api/exploits/run`, or the **Verify** button in the Vulns view. Verification never changes the triage status above, and nothing probes until `[exploits] enabled = true`.
 
+### Tool Toolbox
+
+A curated registry of third-party open-source pentest/exploitation repositories (Metasploit, pwntools, impacket, PayloadsAllTheThings, checkm8 tooling, …) with **safe installs**: an explicit per-tool `git clone --depth 1` of a pinned branch/tag under `<data>/toolbox/repos/<id>`, size-capped, submodule-less, hook-less. ReadyHai never builds, chmods, or runs an installed tool.
+
+```bash
+readyhai toolbox list                             # catalog + install state
+readyhai toolbox install pwntools                 # clone only, pinned to `dev`
+readyhai toolbox update-check                     # compare installs against their pins
+readyhai toolbox uninstall pwntools
+readyhai toolbox add-source --url https://github.com/<owner>/<repo> --ref main --kind recon
+readyhai agents list-extensions                   # *.agent.md files in [agents] extra_dirs
+```
+
+REST: `GET /api/toolbox/tools|sources`, `POST /api/toolbox/install|uninstall|update-check|sources/add`, `DELETE /api/toolbox/sources/{id}`, `GET /api/toolbox/tasks/{id}` (enqueue + poll; writes are Admin under RBAC). Settings: `[toolbox]` (`enabled`, `max_size_mb`, `allow_custom_sources`, `data_dir`) and `[agents] extra_dirs`. Module details: [src/toolbox/README.md](src/toolbox/README.md), API contract: [docs/api.md](docs/api.md#toolbox-api-apitoolbox).
+
 ### Web Interface (Port 3000)
 
 The Next.js interface (IBM Plex, dark theme, `rh-*` design tokens) has five top-level views:
@@ -396,6 +420,8 @@ curl -H "Authorization: Bearer $READYHAI_TOKEN" \
      -H 'Content-Type: application/json' \
      -d '{"target":"/targets/my-app"}'
 ```
+
+With `READYHAI_RBAC_FILE=rbac.toml` the API also speaks per-key roles (`viewer` / `worker` / `operator` / `admin`, template `rbac.example.toml`), and the same process becomes a scan **hub**: remote `readyhai worker` boxes claim `/api/jobs` work over the `worker`-role contract and enforce their own scope. See [docs/distributed.md](docs/distributed.md).
 
 ### Air-Gapped Environments
 
@@ -602,7 +628,7 @@ CI (`.github/workflows/ci.yml`) runs version sync, `cargo fmt --check`, `cargo c
 
 The full status is in [docs/roadmap.md](docs/roadmap.md). In short:
 
-- **Done:** scan engine (46 built-in checks incl. Tree-sitter cross-file AST audit, Opengrep, Nuclei, active ZAP, WireGuard config audit), senior-QA engine, offline bundle, deep-security agent (modular attacks, in-process OAST, Playwright `BrowserSecurity`, white-box AST bridge, ReAct adaptive waves, independent verifier, lead and sub-agents, per-target memory), 10-suite eval harness and CI gate, Agent Studio and Network Lab, vuln database and Vulns view, opt-in exploitation verification (`src/exploits`, `GET /api/exploits/templates`, `POST /api/exploits/run`, Verify in the Vulns view), MCP swarm tools, signed multi-arch images.
+- **Done:** scan engine (47 built-in checks incl. Tree-sitter cross-file AST audit, Opengrep, Nuclei, active ZAP, WireGuard config audit), senior-QA engine, offline bundle, deep-security agent (modular attacks, in-process OAST, Playwright `BrowserSecurity`, white-box AST bridge, ReAct adaptive waves, independent verifier, lead and sub-agents, per-target memory), 10-suite eval harness and CI gate, Agent Studio and Network Lab, vuln database and Vulns view, opt-in exploitation verification (`src/exploits`, `GET /api/exploits/templates`, `POST /api/exploits/run`, Verify in the Vulns view), MCP swarm tools, signed multi-arch images.
 - **Next:** multi-target trend dashboards, cross-service distributed taint/auth correlation, and verified PR patch synthesis.
 - **Not implemented, and documented as such:**
   - A GitHub App / PR status check: `POST /api/github/pr-comment` only renders PR-comment markdown from data you supply; ReadyHai does not post to GitHub. Upload SARIF with the `upload-sarif` action instead.

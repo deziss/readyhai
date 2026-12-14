@@ -64,6 +64,7 @@ pub fn all(plugin_dir: Option<&std::path::Path>) -> Vec<Check> {
     v.extend(crate::android::checks());
     v.extend(crate::qa::checks());
     v.extend(crate::supply::checks());
+    v.extend(crate::exploits::ai_agent::checks());
     if let Some(d) = plugin_dir {
         v.extend(crate::tools::plugin_checks(d));
     }

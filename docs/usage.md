@@ -15,6 +15,7 @@ Binary: `readyhai` (dev build: `target/debug/readyhai`; `cargo` lives in `~/.car
 | `readyhai agent-memory forget <target>` | Delete the memory of a target |
 | `readyhai eval [--suite a,b] [--k N] [--out DIR] [--dir DIR]` | Score the QA engine and the agent against seeded-defect fixtures. Exit 0 every threshold met, 1 a threshold missed, 3 harness error. See [eval.md](eval.md) |
 | `readyhai eval-ai [--query Q --context C --response R \| --dataset FILE] [--red-team] [--format table\|json\|markdown]` | Universal GenAI & Agent Evaluator: RAG Quality Triad (Context Relevance, Faithfulness/Hallucinations, Answer Relevance), tool trajectory loops, and prompt injection red-teaming |
+| `readyhai ai-audit <path-or-url> [--settings FILE] [--scope FILE] [--json]` | GitLost-style AI-agent audit: a repository path gets static `.github/workflows` analysis (sends nothing); an http(s) URL adds the GET injection-canary corpus, off until `[ai_agent] enabled = true` and scope-guarded intrusive (prod refused). Exit 0/1/2 with the verdict, 1 on refusal |
 | `readyhai fix [--repo DIR] [--defect ID\|RULE] [--run ID] [--dry-run] [--verify] [--branch NAME] [--format text\|json\|markdown]` | The Agentic Fixer: AST-grounded code remediation, sibling guard mining, test-before-PR verification sandbox (`cargo test`, `npm test`, `pytest`, `go test`), and automated Pull Request generation |
 | `readyhai mutate [--repo DIR] [--target PATH] [--max-mutants N] [--timeout-secs N] [--format text\|json\|markdown]` | Autonomous Mutation Testing: semantic defect injection, test oracle sensitivity scoring (Killed vs Survived), and negative test assertion synthesis |
 | `readyhai baseline accept <run> [--out FILE]` | Accept a run's findings as the baseline |
@@ -25,6 +26,7 @@ Binary: `readyhai` (dev build: `target/debug/readyhai`; `cargo` lives in `~/.car
 | `readyhai doctor` | Mode (offline / lan-llm / deterministic), tool presence, grype DB age, LLM reachability, disk |
 | `readyhai dashboard [--out DIR]` | Static offline trend dashboard from `<data>/index.jsonl` (default `readyhai-dashboard`) |
 | `readyhai serve [--bind ADDR]` | REST API and scan worker (default `127.0.0.1:8080`); needs `READYHAI_TOKEN`. `GET /` returns a JSON endpoint index, the UI is the separate Next.js app on port 3000 |
+| `readyhai worker --hub URL [--name N] [--labels k=v,k=v] [--wait S] [--max-jobs N] [--out DIR] [--scope FILE]` | Pull-mode scan worker for a `serve` hub: claim jobs, scan them with **this machine's own** scope/settings, report the verdict back. Token from `READYHAI_WORKER_TOKEN` (env-only). See [distributed.md](distributed.md) |
 | `readyhai mcp` | MCP server on stdio. Tools: `readyhai_scan`, `readyhai_checks`, `readyhai_run`, `readyhai_findings`, `readyhai_agent_swarm`, `readyhai_agent_status`, `readyhai_agent_cancel`, `readyhai_agent_discover` |
 | `readyhai ping [--url URL]` | Container HEALTHCHECK probe (default `http://127.0.0.1:8080/health`), exit 0 healthy / 1 not |
 
@@ -32,7 +34,9 @@ Binary: `readyhai` (dev build: `target/debug/readyhai`; `cargo` lives in `~/.car
 
 | Flag | Default | Notes |
 |---|---|---|
-| `<target>` | required | See target syntaxes below |
+| `<target>` | required | See target syntaxes below. Omit it when you pass `--batch` |
+| `--batch FILE` | none | Scan many targets at once from a TOML (default) or JSON file. See [Batch scanning](#batch-scanning) |
+| `--serial` | off | With `--batch`: run targets one at a time instead of in parallel up to `[runtime] max_concurrent_scans` |
 | `--profile quick\|standard\|deep` | `quick` | See profiles |
 | `--openapi URL` | none | OpenAPI spec for web targets. Else `/openapi.json`, `/docs/openapi.json`, `/api/openapi.json`, `/swagger.json` are probed |
 | `--policy FILE` | embedded `policies/default.toml` | Gate policy; see [configuration.md](configuration.md) |
@@ -46,6 +50,47 @@ Binary: `readyhai` (dev build: `target/debug/readyhai`; `cargo` lives in `~/.car
 | `--key FILE` | ssh-agent / `~/.ssh/config` | Private key for `ssh://` (adds `IdentitiesOnly=yes`) |
 | `--device SERIAL\|HOST:PORT` | none | adb device/emulator for `android:` runtime check |
 | `--plugins DIR` (env `READYHAI_PLUGINS`) | none | Plugin directory |
+| `--settings FILE` (env `READYHAI_SETTINGS`) | none | Operator settings file (`[integrations]`, `[[toggle]]`, and the `[runtime]` governor caps this batch runs under). See [configuration.md](configuration.md) |
+
+### Batch scanning
+
+`readyhai scan --batch FILE` scans a list of targets in one command: one report dir per target, one aggregate summary, and **one exit code — the worst verdict**. It is the single-machine answer to "scan the fleet"; for several *machines*, use [hub + workers](distributed.md) instead.
+
+The file is TOML (default) or JSON (`{"targets":[…]}` or a bare array of entries — same parser as `POST /api/scans/batch`). Batch-wide keys apply to every entry that does not override them; per-entry keys win over batch-wide keys, which win over the command-line flags:
+
+```toml
+# batch.example.toml — readyhai scan --batch batch.example.toml
+profile = "quick"                 # batch-wide default for every entry
+
+[[targets]]
+target = "https://example.com"
+
+[[targets]]
+target = "https://httpbin.org"
+profile = "standard"              # per-entry override
+
+[[targets]]
+target = "ssh://user@10.0.0.5"
+scope = "scope.internal.toml"     # per-entry rules of engagement
+```
+
+Entry fields: `target` (required), and optional `profile`, `scope`, `config` (`readyhai.toml`), `settings`. At most 100 targets per file (an explicit limit, not a silent truncation); empty, blank, duplicate and over-long (2048-char) targets are rejected at parse time, before any scan starts.
+
+```bash
+readyhai scan --batch batch.example.toml --out fleet-report --format html,json
+#   [1/3] PASS https://example.com          (progress, stderr, as each target finishes)
+#   [2/3] WARN https://httpbin.org
+#   [3/3] FAIL ssh://user@10.0.0.5
+# wrote fleet-report/readyhai-batch.json / readyhai-batch.md  (worst verdict: FAIL → exit 2)
+
+readyhai scan --batch batch.example.toml --serial   # strictly one target at a time
+echo "exit=$?"    # worst per-target verdict: 0 PASS, 1 WARN, 2 FAIL, 3 batch-file error
+```
+
+- **Concurrency** is bounded by the governor's `[runtime] max_concurrent_scans` (default 1, i.e. serial until you raise it deliberately) plus the load/memory pressure gate; `--serial` forces one-at-a-time regardless. A target whose scan panics becomes an `error` row instead of taking the batch down.
+- **Outputs**: `<out>/<batch-id>-<n>/report/` holds each target's normal reports (run id `{batch-id}-{n}`, so `readyhai scan --out`, `baseline accept <run-id>` and `GET /runs/{id}` all work on them). `<out>/readyhai-batch.json` is the machine-readable index (counts per verdict, `worst_verdict`, `exit_code`, per-row `target/profile/run_id/report_dir/state/verdict/error/elapsed_ms`) and `<out>/readyhai-batch.md` the same as a human table.
+- **Partial failure is the normal case**: a target that errors (out of scope, unreachable, deadline) is an `error` row with its reason; the other targets still run and report. An `error` row counts as `FAIL` for the exit code — a green exit means every target really gave a verdict.
+- Over REST the same spec is `POST /api/scans/batch` plus `GET /api/scans/batch/{batch_id}`; there each accepted row goes through the ordinary scan queue (so it is scope-prechecked per row and cancellable/deletable like any run) — see [api.md](api.md).
 
 Progress, the per-check table and the verdict go to **stderr**; reports are files. On start it prints `readyhai <ver> · run <id> · <target> · profile <p>`: note the run id, you need it for `baseline accept`.
 

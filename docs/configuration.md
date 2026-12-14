@@ -213,6 +213,53 @@ enabled = true    # scans record warn/fail findings into the DB (default true)
 
 `enabled = false` stops recording; existing rows and `readyhai vulns` keep working. An empty/whitespace `path` is rejected at load like any other bad setting. `GET`/`PUT /api/settings` expose the same two fields (`effective.vulndb`); an absent `vulndb` in a `PUT` body carries the stored values over, `path: null` clears the override.
 
+The same file carries the AI-agent testing section (mirrors `[exploits]`; `GET`/`PUT /api/settings` expose it as `effective.ai_agent`, an absent section in a `PUT` body carries the stored values over):
+
+```toml
+[ai_agent]
+enabled = false    # `readyhai ai-audit <url>` refuses until true; repo analysis is never gated
+max_probes = 10    # canary GET requests per run (1..100)
+```
+
+The same file carries the toolbox and agent-extension sections (`GET`/`PUT /api/settings`
+expose them as `effective.toolbox` / `effective.agents`, an absent section in a `PUT`
+body carries the stored values over, `data_dir: null` clears the override):
+
+```toml
+[toolbox]
+enabled = true                # off: `readyhai toolbox` refuses, /api/toolbox/* answers 409
+max_size_mb = 2048            # per-install checkout cap (16..32768); oversized clones are deleted
+allow_custom_sources = true   # off: sources/add and `toolbox add-source` refuse
+# data_dir = "/srv/readyhai/toolbox"   # default <data>/toolbox
+
+[agents]
+extra_dirs = []               # dirs scanned for *.agent.md (listed only, never executed)
+```
+
+The toolbox is inert metadata until an explicit per-tool install: installs are
+depth-1 pinned `git clone`s under `<data>/toolbox/repos/<id>` with submodules/hooks/
+symlinks disabled; ReadyHai never builds, chmods, or executes an installed tool.
+Details: [src/toolbox/README.md](../src/toolbox/README.md).
+
+The same file carries the adaptive concurrency governor (`readyhai scan --batch`,
+`readyhai worker`, and every scan's check loop — code: [`../src/engine/governor.rs`](../src/engine/governor.rs)
+for details). A zero cap is refused at load (a cap of 0 admits nothing, which is a
+deadlock, not a limit), as is any non-finite or over-limit value:
+a silently-ignored `[runtime]` section would silently restore the unlimited behaviour it
+exists to prevent.
+
+```toml
+[runtime]
+enabled = true                    # false (or READYHAI_GOVERNOR=off) = behaves as if absent
+max_concurrent_checks = 1         # 1..=64; 1 = serial (historic default)
+max_concurrent_scans = 1          # 1..=64; bounds `scan --batch` / `worker`, not the API queues
+pressure_threshold = 2.0          # load avg per CPU above which NEW scans wait (0 = off)
+min_available_mem_fraction = 0.05 # wait below this free-RAM fraction (0 = off)
+pressure_poll_ms = 1000           # 100..=60000
+```
+
+Work that cannot be admitted waits in the queue; the counters and pressure samples are readable live at `GET /api/runtime/stats`. Editing `[runtime]` in the settings file takes effect on the next scan start (the engine re-reads settings and calls `governor::configure` as a run begins), so a running `serve` picks a raised cap up without a restart. `[runtime]` is **not** exposed through `GET`/`PUT /api/settings` — the governor is host-capacity policy, not a per-check toggle, so it stays file- and env-only. `READYHAI_WORKERS` (1..=16, default 1) is the separate knob for concurrent `/runs` scans inside `serve`.
+
 ## Vulnerability database (vulndb)
 
 One local JSONL file — `<data>/vulns/vulns.jsonl`, or `[vulndb] path` — holds every warn/fail finding ReadyHai has recorded across all targets, so triage isn't redone scan after scan. After a scan (any target kind) finishes, findings with status warn/fail are appended: one row per `target + kind + rule + resource`, keyed by a 24-hex-char **fingerprint** (SHA-256 prefix). Re-observing a finding bumps `occurrences` and `last_seen` instead of duplicating the row. The run notes say what happened: `vulndb: N finding(s) recorded in <path> (X new, Y seen again)`. Recording is on by default and never changes a verdict or exit code; the file lives in the data dir, is capped at 10 MB (a rewrite beyond the cap is refused with a note), and needs no database server.
@@ -258,6 +305,7 @@ It runs as a quick-profile repo check, so it's part of a plain `readyhai scan .`
 | `viewer` | `GET`/`HEAD` anywhere (dashboards, read-only integrations) |
 | `operator` | + trigger scans and agent runs, cancel, network lab, evals |
 | `admin` | + approve/reject, `fix`, memory-accept, delete runs — governance |
+| `worker` | Distributed `readyhai worker` processes ONLY: the hub's claim/renew/complete/fail routes, nothing else — not even a read ([distributed.md](distributed.md)) |
 
 Any write route not explicitly classified is treated Admin-only (fail closed). The legacy `READYHAI_TOKEN` remains a break-glass `admin` unless `READYHAI_RBAC_BOOT_ADMIN=0` — set that in real deployments once your first named key works. `READYHAI_RBAC=on` without a key file, or with a key file that has no entries, is a boot error: the server refuses to start a lockbox nobody can open. `GET /api/whoami` reports the caller's name, role and resolved permissions. The role model is deliberately minimal (DefectDojo/Opsgenie-style tiered roles rather than per-permission strings) because every ReadyHai action already falls into read / operate / govern.
 
@@ -283,6 +331,18 @@ Any write route not explicitly classified is treated Admin-only (fail closed). T
 | `READYHAI_GIT_TIMEOUT_SECS` | git clones, `agent --diff-base` | Wall-clock limit of a `git clone` (default 300, 10 to 3600, never longer than the run deadline) and of the agent's `git diff` (default 60, 5 to 3600). |
 | `READYHAI_CONNECT_TIMEOUT_MS` | scan-side HTTP (web fetch, discovery, QA API, agent, LLM) | How long a request waits for a connection (TCP connect **and** TLS handshake) before it is called unreachable (default 5000, 100 to 30000). It never shortens how long an already-connected server may take to answer, so timing-based checks (`qa.api.slow_response`, time-delay blind SQLi) are unaffected. A target that accepts the socket and then goes silent is given up on in this window instead of holding the run open to its deadline. |
 | `READYHAI_PUBLIC_IP`, `READYHAI_EGRESS_IP` | network lab, agent | Egress IP to report instead of asking public IP-echo services (api.ipify.org, checkip.amazonaws.com, icanhazip.com, ifconfig.me). |
+
+**Governor and distributed worker**
+
+| Variable | Used by | Meaning |
+|---|---|---|
+| `READYHAI_GOVERNOR` | every scan, `scan --batch`, `worker` | `off`/`0`/`false`: the `[runtime]` governor admits everything immediately — the "the governor is making my scans wait" escape hatch, independent of the settings file. |
+| `READYHAI_WORKERS` | `serve` | Concurrent `/runs` scans inside the server (1..=16, default 1). Separate from `[runtime] max_concurrent_scans`, which bounds `scan --batch`/`worker`. |
+| `READYHAI_HUB` | `worker` | Hub base URL, the `--hub` fallback (e.g. `https://hub.internal:8787`). |
+| `READYHAI_WORKER` | `worker` | This worker's id on the hub, the `--name` fallback (default `worker-1`). |
+| `READYHAI_WORKER_TOKEN` | `worker` | Hub bearer token (`worker` role under RBAC); falls back to `READYHAI_TOKEN`. Env-only — it never appears in argv or job payloads. |
+
+Details: [distributed.md](distributed.md).
 
 **Scope and MCP**
 

@@ -4,6 +4,16 @@ All notable changes to ReadyHai are recorded here. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+### Added
+
+- **Adaptive Concurrency Governor (`src/engine/governor.rs`, `[runtime]` in settings.toml, `GET /api/runtime/stats`)**: in-flight admission caps for checks and scan sections plus a load/memory pressure gate that *delays* admission instead of rejecting work. `READYHAI_GOVERNOR=off` is the kill switch; counters and pressure samples are readable live at `/api/runtime/stats` and `/api/worker/status`.
+- **Batch Scanning (`src/engine/batch.rs`, `readyhai scan --batch FILE [--serial]`, `POST /api/scans/batch`, `GET /api/scans/batch/{batch_id}`, `batch.example.toml`)**: a TOML/JSON list of `{target, scope?, profile?, config?, settings?}` (≤100, batch-wide defaults with per-entry overrides), executed concurrently under the governor, one report directory per target plus `readyhai-batch.json` / `.md`, and an exit code equal to the worst per-target verdict. REST enqueues each accepted row through the normal scan queue (per-row scope precheck, partial acceptance).
+- **Distributed Hub and Pull-Mode Workers (`src/serve/hub.rs`, `src/serve/hub_api.rs`, `src/worker_cli.rs`, `readyhai worker`, docs/distributed.md)**: `readyhai serve` gained a persisted job store (`<data>/hub/jobs.json`) with leases, reaper, attempt caps and label routing (`POST/GET /api/jobs`, `/api/jobs/batch`, `/api/jobs/cancel`), and a `/api/worker/*` claim/renew/complete/fail contract reachable only by the new scoped `worker` RBAC role. `readyhai worker --hub URL` claims jobs, scans them with the **worker's own** scope/settings (never hub-supplied paths or secrets), renews its lease in the background and reports only a verdict summary — reports stay on the worker. Contract tested end-to-end (`serve::tests::hub_worker_contract_end_to_end`).
+
+### Fixed
+
+- **Governor tests asserted the opposite of what they checked**: three admission tests dropped their `Permit`s before asserting on `in_flight`, and `/api/jobs` + `/api/jobs/batch` `POST` were unclassified (Admin) rather than `Operate`.
+
 ## [3.12.0] - 2026-12-10
 
 ### Added

@@ -1,10 +1,13 @@
 //! Role-based access control for `readyhai serve` (SaaS-style multi-key auth).
 //!
-//! Model: three roles, one permission matrix, many keys.
+//! Model: four roles, one permission matrix, many keys.
 //!   Viewer   — read: runs, findings, reports, checks, status.
 //!   Operator — Viewer + trigger work: scans, agent runs, network lab, eval, mutate, cancel.
 //!   Admin    — Operator + governance: approve/reject, memory accept/forget, delete,
 //!              fix (opens PRs).
+//!   Worker   — distributed scan workers ONLY: the hub's claim/renew/complete endpoints and
+//!              nothing else, not even reads. A worker key that leaks can neither exfiltrate
+//!              results nor trigger arbitrary work.
 //!
 //! Toggled from the operator side only, three ways (most specific wins):
 //!   * `READYHAI_RBAC=off|on|auto` env (auto = ON when a key file exists, else OFF)
@@ -26,6 +29,9 @@ use std::path::Path;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Role {
     Viewer,
+    /// Scoped role for distributed workers. Ordered OUTSIDE the human ladder on purpose:
+    /// comparisons are written explicitly in `allows`, so ordering only ever sorts.
+    Worker,
     Operator,
     Admin,
 }
@@ -34,26 +40,32 @@ impl Role {
     pub fn parse(s: &str) -> Result<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "viewer" => Ok(Self::Viewer),
+            "worker" => Ok(Self::Worker),
             "operator" => Ok(Self::Operator),
             "admin" => Ok(Self::Admin),
             _ => Err(anyhow!(
-                "unknown role {s:?} (expected viewer|operator|admin)"
+                "unknown role {s:?} (expected viewer|worker|operator|admin)"
             )),
         }
     }
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Viewer => "viewer",
+            Self::Worker => "worker",
             Self::Operator => "operator",
             Self::Admin => "admin",
         }
     }
     pub fn allows(&self, action: Action) -> bool {
         match action {
-            // Any authenticated role may read; unauthenticated is 401 before this.
-            Action::Read => true,
+            // Any human role may read; unauthenticated is 401 before this. Worker is the
+            // exception on purpose: a worker key has no reason to read results back.
+            Action::Read => *self != Role::Worker,
+            // Ordinal ladder: Worker sits below Operator, so `>=` already excludes it.
             Action::Operate => *self >= Role::Operator,
             Action::Admin => *self >= Role::Admin,
+            // The worker contract, spelled out so it cannot widen by accident.
+            Action::Work => matches!(self, Role::Worker | Role::Admin),
         }
     }
 }
@@ -64,7 +76,21 @@ pub enum Action {
     Read,
     Operate,
     Admin,
+    /// Hub endpoints a pull-mode worker calls (claim/renew/complete). Worker keys AND
+    /// Admin only — deliberately NOT Operator, so an operator key leak cannot forge
+    /// job results, and a worker key leak cannot do anything but claim work.
+    Work,
 }
+
+/// Worker endpoints, shared by `action_for` and the router so a hub route cannot be
+/// registered into one list and forgotten in the other.
+pub const WORKER_PATHS: &[&str] = &[
+    "/api/worker/claim",
+    "/api/worker/jobs/claim",
+    "/api/worker/jobs/renew",
+    "/api/worker/jobs/complete",
+    "/api/worker/jobs/fail",
+];
 
 /// Write-path classification. The matrix lives here, next to the middleware, so a
 /// new route cannot forget to classify itself: an unclassified write is Admin
@@ -72,6 +98,10 @@ pub enum Action {
 pub fn action_for(method: &Method, path: &str) -> Action {
     // The middleware runs before routing; a query string must not change a verdict.
     let path = path.split_once('?').map(|(p, _)| p).unwrap_or(path);
+    // Worker hub routes first: they are reachable by the scoped `worker` role only.
+    if WORKER_PATHS.contains(&path) {
+        return Action::Work;
+    }
     if method == Method::GET || method == Method::HEAD {
         return Action::Read;
     }
@@ -102,6 +132,15 @@ pub fn action_for(method: &Method, path: &str) -> Action {
         || path == "/api/agent/memory/forget"
         || (path.starts_with("/api/agent/memory/") && method == Method::DELETE)
     {
+        return Action::Admin;
+    }
+    // Hub job submission is triggering work; cancelling a job is governance (it can
+    // abandon a run a worker is paying for), reads of jobs are Read.
+    if (path == "/api/jobs" || path == "/api/jobs/batch") && method == Method::POST {
+        // A batch is the same trigger as one submission per row.
+        return Action::Operate;
+    }
+    if path == "/api/jobs/cancel" {
         return Action::Admin;
     }
     // Work triggers:
@@ -345,6 +384,38 @@ mod tests {
         assert!(Role::Admin.allows(Action::Admin));
         assert_eq!(Role::parse("OPERATOR").unwrap(), Role::Operator);
         assert!(Role::parse("root").is_err());
+    }
+
+    #[test]
+    fn worker_role_is_confined_to_the_hub_contract() {
+        // Worker can Work but can read nothing: a leaked worker key cannot
+        // exfiltrate results, only claim work the hub hands it.
+        assert!(Role::Worker.allows(Action::Work));
+        assert!(!Role::Worker.allows(Action::Read));
+        assert!(!Role::Worker.allows(Action::Operate));
+        assert!(!Role::Worker.allows(Action::Admin));
+        assert!(Role::Admin.allows(Action::Work));
+        assert!(!Role::Operator.allows(Action::Work));
+        assert!(!Role::Viewer.allows(Action::Work));
+        // Every declared worker path classifies as Work, before the generic rules.
+        for path in WORKER_PATHS {
+            assert_eq!(action_for(&Method::GET, path), Action::Work, "{path}");
+            assert_eq!(action_for(&Method::POST, path), Action::Work, "{path}");
+            assert_eq!(
+                action_for(&Method::GET, &format!("{path}?worker=w1")),
+                Action::Work,
+                "a query string must not downgrade"
+            );
+        }
+        // Job submission is work-triggering; cancelling is governance.
+        assert_eq!(action_for(&Method::POST, "/api/jobs"), Action::Operate);
+        assert_eq!(action_for(&Method::POST, "/api/jobs/batch"), Action::Operate);
+        assert_eq!(action_for(&Method::POST, "/api/jobs/cancel"), Action::Admin);
+        assert_eq!(action_for(&Method::GET, "/api/jobs"), Action::Read);
+        assert_eq!(action_for(&Method::GET, "/api/jobs/job-1"), Action::Read);
+        // A scan batch is a scan trigger; watching one is a read.
+        assert_eq!(action_for(&Method::POST, "/api/scans/batch"), Action::Operate);
+        assert_eq!(action_for(&Method::GET, "/api/scans/batch/b1"), Action::Read);
     }
 
     #[test]

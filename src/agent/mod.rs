@@ -30,6 +30,7 @@ pub mod browser_sec;
 mod budget;
 pub mod change;
 mod discover;
+pub mod extensions;
 mod exec;
 pub mod lead;
 mod ledger;

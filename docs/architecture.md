@@ -10,7 +10,7 @@ The five grammars are optional cargo features (`grammar-python`, `grammar-javasc
 |---|---|---|
 | CLI | `src/main.rs` | clap derive. Subcommands `scan`, `qa`, `agent`, `agent-memory show\|accept\|forget`, `eval`, `bundle export\|import`, `doctor`, `baseline accept`, `checks`, `tools pull\|update`, `serve`, `dashboard`, `mcp`, `ping`. Maps verdicts to exit codes (scan 0/1/2, qa and agent 0/1/2, error 3). |
 | Engine | `src/engine.rs` | Parses target, takes snapshot, detects facts, loops over the check registry, dedups, applies suppressions and baseline, runs the gate, writes `run.json`. |
-| Check registry ("mods") | `src/checks.rs` | `Check { id, title, kinds, min_profile, tool, intrusive, run }`. `checks::all()` concatenates the 45 built-in checks (2 `[intrusive]`) plus optional plugins. |
+| Check registry ("mods") | `src/checks.rs` | `Check { id, title, kinds, min_profile, tool, intrusive, run }`. `checks::all()` concatenates the 46 built-in checks (2 `[intrusive]`) plus optional plugins. |
 | Native rules | `src/rules.rs` | `readiness.*` checks (Dockerfile, deps, compose, k8s, CI, repo hygiene) and fact detection. In-process, no containers. |
 | AST & taint auditor | `src/code_audit.rs` | `security.code_audit`: native Tree-sitter AST & cross-file (up to 3 hops) taint tracking (SQLi, CMDi, SSRF, path traversal, SSTI) and sibling auth middleware checks across Python, JS/TS, Go, and PHP; also powers OSV AST import enrichment and agent white-box linking. |
 | Tool runners and parsers | `src/tools.rs` | Docker sandbox runner, create-policy, lock file, gitleaks/grype/semgrep/opengrep/hadolint/checkov/dockle/image-inspect/JUnit/SARIF parsers, `tests.own`, plugins, `tools pull|update`. |

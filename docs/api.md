@@ -2,7 +2,7 @@
 
 ## REST API
 
-Started by `readyhai serve [--bind ADDR]` (default `127.0.0.1:8080`; the container binds `0.0.0.0:8080` and compose publishes it on loopback only). Implemented in `src/serve.rs` (axum 0.8).
+Started by `readyhai serve [--bind ADDR]` (default `127.0.0.1:8080`; the container binds `0.0.0.0:8080` and compose publishes it on loopback only). Implemented in `src/serve/` (`router.rs` assembles the axum 0.8 router).
 
 ### Auth
 
@@ -26,6 +26,7 @@ export T=your-token-here-16+chars; H="Authorization: Bearer $T"
 | `viewer` | `GET`/`HEAD` anywhere except routes that leak nothing extra — i.e. all reads, including `/api/whoami` |
 | `operator` | + trigger work: `POST /api/scans`, `POST /runs`, agent runs/retests/cancel, network lab, evals |
 | `admin` | + govern: approve/reject, `fix`, memory-accept, `DELETE`, settings-level actions |
+| `worker` | Ordered **outside** that ladder: ONLY the hub's pull contract (`/api/worker/claim`, `/api/worker/jobs/{claim,renew,complete,fail}`) — not even a read. See [distributed.md](distributed.md) |
 
 Unclassified write routes fail closed as Admin-only. A wrong-role call returns `403 {"error":"role viewer may not trigger work (needs operator) this route","role":"viewer","required":"operate"}` — distinct from `401` so clients can tell "bad key" from "insufficient role". The legacy `READYHAI_TOKEN` is break-glass `admin` while RBAC is on unless `READYHAI_RBAC_BOOT_ADMIN=0`. `GET /api/whoami` returns `{"name","role","rbac":"on|off","permissions":{"read":bool,"operate":bool,"govern":bool}}` for the presented key. The startup refuses `READYHAI_RBAC=on` with no key file or zero keys (a lockbox nobody can open is a misconfiguration, not a mode). See [configuration.md](configuration.md#rbac-rbactoml) for the file format.
 
@@ -48,6 +49,7 @@ Everything the server does to a target over HTTP goes through one guard (`serve.
 | `POST /api/network/curl` | intrusive when the method is not GET/HEAD/OPTIONS or a payload is sent |
 | `POST /api/network/deep-audit`, `/multi-region` | allowed (read-only ok) |
 | `POST /api/scans`, `POST /runs` | `mcp::precheck` (below); the engine gates intrusive checks per check |
+| `POST /api/scans/batch` | `mcp::precheck` per row (a row outside scope is rejected individually) |
 
 Every target the guard refuses returns `403 {"error": ...}`: an unlisted internal host, an intrusive action on a `prod` host, an unresolvable name for an intrusive action, **and a URL that does not parse or has a scheme other than `http`/`https`** (for example `ftp://...`); the guard does not distinguish "malformed" from "not allowed". The two scan routes (`POST /runs`, `POST /api/scans`) validate with `mcp::precheck` instead and answer `400` for the same inputs; the memory routes, which send nothing to the target and apply no scope check, answer `400` for a target that is not an http(s) URL. Concurrent agent/network probes are capped at 16 (`MAX_CONCURRENT_PROBES`); a request that cannot get a slot within 2 s gets `429`. Cheap file jobs (report generation and reads, listings, export rendering) share a separate cap of 256 queued jobs: past that a route answers `503` with `Retry-After: 1` rather than queueing without bound.
 
@@ -93,6 +95,17 @@ All rows except `/health` require the bearer token.
 | GET | `/api/agent/requester-ip`, `/api/network/requester-ip` | Egress IP of this server (for allow-lists) |
 | GET | `/api/scans` | Last 50 scans with verdicts and report flags |
 | POST | `/api/scans` | Queue a scan: `{"target","profile","qa_mode","browsers","lighthouse","vl_ui","interact","llm_browser","browser_mode"}` (optional UI/UX QA knobs); `202`; same precheck as `POST /runs` |
+| POST | `/api/scans/batch` | Queue many scans at once: the JSON form of a [`scan --batch`](usage.md#scan-flags) file (`{"targets":[{target,profile?,scope?,config?,settings?}]}` or a bare array, optional batch-wide `scope`/`profile`/`settings`); per-row scope precheck, so partial acceptance is normal. `202 {"batch_id","accepted","rejected","total","max_batch_targets"}`, `400` when nothing is accepted. Runs go through the same queue/cancel/report machinery as `POST /api/scans` (ids `{batch_id}-{n}`) |
+| GET | `/api/scans/batch/{batch_id}` | Aggregate view of a batch, refreshed from each run's `status.json`/`run.json`: `{batch_id,total,pass,warn,fail,error,pending,running,finished,worst_verdict,exit_code,rows[]}` |
+| GET | `/api/runtime/stats` | Adaptive-governor state (per-gate cap/in-flight/waiting, pressure samples) plus hub job counters — where "why is my scan waiting?" is actually answered |
+| POST | `/api/jobs` | Submit one scan job for a pull-mode **worker** (contract: [distributed.md](distributed.md)); `202 {"job","state"}`. Operate role. No scope precheck by design — the worker enforces its own |
+| POST | `/api/jobs/batch` | Submit ≤200 jobs; `202 {"accepted","rejected","jobs":[{job}\|{error,state:"rejected"}]}` — partial per row by design |
+| GET | `/api/jobs?status=pending\|claimed\|done\|failed\|cancelled` | Hub job list (newest first, operator view: verdict, summary, error, lease holder) plus counters |
+| GET | `/api/jobs/{id}` | One hub job |
+| POST | `/api/jobs/cancel` | `{"id":"job-…"}` — admin: stop handing the job out and refuse a late result; `409` when already terminal |
+| GET / POST | `/api/worker/claim`, `/api/worker/jobs/claim` | Worker pull contract (`?worker=&labels=env=staging&wait=20`): `200` job + `lease_expires_at` + `renew_after_secs`, `204` nothing for this worker. **`worker` role only** |
+| POST | `/api/worker/jobs/{renew,complete,fail}` | Lease renewal, result reporting (`verdict`/`summary`/`run_id`/`findings`), failure (`retry` requeues while attempts remain). `403` for a job the caller's worker id does not hold, `409` on a terminal job. **`worker` role only** |
+| GET | `/api/worker/status` | Hub job counters + governor state ("why is my worker idle?"); read class, so operators can see it too |
 | GET | `/api/sections/queues` | Overview of all 5 navigation section queues (`agent_studio`, `ui_ux`, `scans`, `network_lab`, `vulns`) and user/agent concurrency policy |
 | GET / POST | `/api/sections/{section}/tasks` | List `{queue,running,history,policy}` for one section, or enqueue single/batch user tasks (`simultaneous: true` returns `403` for users) |
 | POST | `/api/sections/{section}/queue/reorder` | Reorder queued task sequence in a section (`{"order":[...]}` or `{"task_id","direction":"up\|down\|top\|bottom"}`) |
@@ -109,13 +122,15 @@ All rows except `/health` require the bearer token.
 | GET | `/api/badges/gate`, `/ledger`, `/network` | Public SVG badges: only an allowlisted verdict (`PASS`/`WARN`/`FAIL`) or an integer score `0..=100` renders; anything else is `n/a` |
 | GET | `/api/badges/gate/{id}`, `/api/badges/ledger/{id}` | SVG badge derived from a stored run's real verdict / evidence-ledger score (`n/a` when nothing was measured) |
 | GET | `/checks` | Array of `{id,title,kinds,min_profile,tool,intrusive}` (includes `READYHAI_PLUGINS`) |
-| GET | `/api/settings` | Effective operator settings: `{path,exists,editable,version,effective:{integrations,toggle,vulndb:{enabled,path}},override_count,shadowing_env}` — `vulndb` reports the vulnerability-database state (`path: null` = default `<data>/vulns/vulns.jsonl`). Any authenticated role may read |
-| PUT | `/api/settings` | Admin only (RBAC on): save `{"integrations":{...},"toggle":[{"id","enabled"}],"vulndb":{"enabled","path"}}` to `<data>/settings.toml` atomically; `version` field is the optimistic-concurrency token from GET; an absent `vulndb` (or null `path`) keeps the stored values. `400` on an invalid body (e.g. `intrusive: "on"`, empty `vulndb.path`); `409` on a stale `version`. Takes effect on the next scan |
+| GET | `/api/settings` | Effective operator settings: `{path,exists,editable,version,effective:{integrations,toggle,vulndb:{enabled,path},toolbox:{enabled,max_size_mb,allow_custom_sources,data_dir},agents:{extra_dirs}},override_count,shadowing_env}` — `vulndb` reports the vulnerability-database state (`path: null` = default `<data>/vulns/vulns.jsonl`). Any authenticated role may read |
+| PUT | `/api/settings` | Admin only (RBAC on): save `{"integrations":{...},"toggle":[{"id","enabled"}],"vulndb":{"enabled","path"},"toolbox":{"enabled","max_size_mb","allow_custom_sources","data_dir"}}` to `<data>/settings.toml` atomically; `version` field is the optimistic-concurrency token from GET; an absent `vulndb`/`toolbox` (or null `path`/`data_dir`) keeps the stored values. `400` on an invalid body (e.g. `intrusive: "on"`, empty `vulndb.path`, `max_size_mb` outside 16..32768); `409` on a stale `version`. Takes effect on the next scan |
 | DELETE | `/api/settings` | Admin only: remove the `<data>/settings.toml` overrides (file-backed settings via `READYHAI_SETTINGS` are untouched) |
 | GET | `/api/settings/checks` | Check catalog with the effective decision per check: `{id,title,tool,intrusive,enabled,decided_by:"default"|"settings"|"integration"}` |
 | GET | `/api/rbac` | RBAC keyring summary (names, roles, key fingerprint prefixes — never full keys). Admin only when RBAC is on; any role in legacy single-token mode |
 | GET | `/api/vulns` | Vulnerability database (see [`readyhai vulns`](configuration.md#vulnerability-database-vulndb)): `{"count", "vulns":[{fingerprint, target, target_key, kind, rule, title, severity, resource, first_seen, last_seen, occurrences, status, message}]}` sorted severity desc then newest first; optional `status`/`severity` exact filters (invalid value → `400`) and `target` filter (canonical URL, stored raw target, or target key); any authenticated role may read |
 | POST | `/api/vulns/{fingerprint}` | Admin only (RBAC on): triage one record, body `{"status":"open"|"accepted"|"forgotten"}` → `{"ok":true}`; unique 6+ char fingerprint prefixes resolve; `400` invalid status, `404` unknown or ambiguous fingerprint. Re-recorded on every later scan; `accepted`/`forgotten` decisions survive re-scanning |
+| GET/POST/DELETE | `/api/toolbox/*` | Tool toolbox (contract: [Toolbox API](#toolbox-api-apitoolbox)): list tools/sources, enqueue install/uninstall/update-check, manage custom sources; `409` on every route while `[toolbox] enabled = false`; writes Admin-only (unclassified fail-closed) |
+| GET | `/api/agents/extensions` | `*.agent.md` files found in `[agents] extra_dirs`: `{"extensions":[{name,path,description}]}`; reads only, files never executed |
 | GET | `/api/targets` | Fleet rollup: one row per target the server has agent runs or scans for — `{"targets":[{key,label,target,last_seen,verdict,verdict_basis,agent_verdict,readiness_score,defects,approval,active,engine_verdict,engine_findings,last_scan_id,open_vulns,verified_open,unverified_open}],"targets_n",note}`. `verdict_basis` (`agent`/`engine`/`none`) says where the headline verdict came from; every unmeasured field is `null`, never a default |
 | GET | `/api/targets/trends?target=URL&days=N` | One target's verdict history (oldest first): `{"target_key",label,window_days,points:[{ts,source,verdict,score,findings,defects}],points_n,comparable_points_n,regressed,regressed_reason}`. `regressed` is `true`/`false` only when the window holds two comparable verdicts, otherwise `null` with the reason stated (`"only one comparable verdict in the window"` …). An unknown or typo'd target answers `200` with empty `points` and a reason — "no data yet" is distinguishable from "server broken". `days` defaults to 14, caps at 90 (oversize snaps to the cap, junk falls back to the default); missing `target` is `400` |
 | POST | `/runs` | Queue a scan; `202 {"id","state":"queued"}` |
@@ -349,8 +364,33 @@ Run ids are `YYYYMMDD-HHMMSS-<16 hex digits>` (64 random bits; ids from older ve
 - No pagination beyond the last 50.
 - The default policy is always used; there is no per-request baseline, so over REST every run without a default per-target baseline sees all findings as new. Place a baseline at `<data>/baselines/<hash>.json` (the hash is `sha256(canonical path)[..16]`; generate it with `baseline accept` on the same path) to gate on new findings only.
 
-## MCP server
+### Toolbox API (`/api/toolbox/*`)
 
+Registry + safe installer for curated third-party pentest tool repositories ([`../src/toolbox`](../src/toolbox)). The registry is inert data; installs are explicit per-tool actions that only run `git clone --depth 1` of a pinned ref under `<data>/toolbox/repos/<id>` — ReadyHai never builds, chmods, or runs an installed tool. Enqueues answer `202 {"task_id":"tb-…"}`; the client polls `GET /api/toolbox/tasks/{task_id}`. Writes are fail-closed Admin under RBAC (installing third-party code is a governing action). While `[toolbox] enabled = false`, every route answers `409`.
+
+| Route | Body | Answer |
+|---|---|---|
+| `GET /api/toolbox/tools` | — | `{"state":"ok","tools":[{source…, "installed":bool, "installed_commit"?, "update_available":bool, "status":"installed\|available\|installing\|error"}]}` |
+| `GET /api/toolbox/sources` | — | `{"sources":[{source…, "origin":"builtin\|custom"}]}` |
+| `POST /api/toolbox/install` | `{"id"}` | `202 {"task_id}`, `409` when already installed (idempotent), `404` unknown id |
+| `POST /api/toolbox/uninstall` | `{"id"}` | `202 {"task_id}`, `404` when not installed |
+| `POST /api/toolbox/update-check` | `{"id"?}` | `202 {"task_id}` (`*`/absent = every installed id); records refresh `update_available` |
+| `POST /api/toolbox/sources/add` | `{"id"?,"name","url","ref","kind","license"?,"description"?}` | `201` + the created source (`origin:"custom"`); `400` bad url/kind, `409` duplicate id or repo, `403` when `allow_custom_sources = false` |
+| `DELETE /api/toolbox/sources/{id}` | — | `200` for custom sources, `403` for built-ins, `409` while still installed |
+| `GET /api/toolbox/tasks/{task_id}` | — | `{"status":"queued\|running\|done\|failed", "log_tail":[…up to 50 lines], "error"?}` |
+
+`kind` is one of `exploitation|recon|payloads|kernel|mobile|appliance|reference|apple`; `url` must be `https://github.com/<owner>/<repo>` or `https://gitlab.com/<owner>/<repo>` (no credentials). Source objects carry `id, name, description, url, ref, kind, license, tags, cmd?` (`ref` is the branch/tag pin).
+
+```bash
+curl -H "$H" $B/api/toolbox/tools | jq '.tools[] | select(.status=="installed") | .id'
+curl -H "$H" -H 'content-type: application/json' -d '{"id":"pwntools"}' $B/api/toolbox/install
+curl -H "$H" $B/api/toolbox/tasks/tb-2026-02-11T10-00-00-00-00-1a2b3c4d | jq .status
+curl -H "$H" -X DELETE $B/api/toolbox/sources/pwntools   # 403: built-ins are not removable
+```
+
+`GET /api/agents/extensions` (read) lists `*.agent.md` files found in `[agents] extra_dirs` as `{"extensions":[{"name","path","description"}]}` — a registry only; the files are never executed.
+
+## MCP server
 `readyhai mcp` speaks MCP over stdio: newline-delimited JSON-RPC 2.0, hand-written in `src/mcp.rs` (no SDK). Supported protocol versions: `2025-06-18`, `2025-03-26`, `2024-11-05` (it echoes the client's version if supported, else `2025-06-18`). Capabilities: `tools` only. Methods: `initialize`, `ping`, `tools/list`, `tools/call`; notifications are accepted silently; anything else returns `-32601`.
 
 ### Claude Code configuration

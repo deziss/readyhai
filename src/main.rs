@@ -45,15 +45,17 @@ mod serve;
 mod settings;
 mod snapshot;
 mod supply;
+mod toolbox;
 mod tools;
 mod vex;
 mod vulndb;
+mod worker_cli;
 mod web;
 
 use clap::{Parser, Subcommand};
 use engine::ScanOpts;
 use model::{CheckStatus, FindingStatus, Os, Profile, Run};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 #[derive(Parser)]
@@ -67,11 +69,35 @@ struct Cli {
     cmd: Cmd,
 }
 
+/// `--labels env=staging,gpu=a100` -> (key, value) pairs; a pair without '=' is refused.
+fn parse_worker_label(s: &str) -> Result<(String, String), String> {
+    let (k, v) = s.split_once('=').ok_or_else(|| format!("label {s:?} must be key=value"))?;
+    let (k, v) = (k.trim(), v.trim());
+    if k.is_empty() || v.is_empty() {
+        return Err(format!("label {s:?} must be key=value"));
+    }
+    Ok((k.to_string(), v.to_string()))
+}
+
 #[derive(Subcommand)]
 enum Cmd {
     /// Scan a target: ./repo | git:<url> | image:<ref> | https://app | ssh://user@host[:port] | android:app.apk
+    /// Many targets at once with `--batch FILE` (TOML/JSON list of targets).
     Scan {
-        target: String,
+        /// Target to scan. Required unless `--batch` is given.
+        target: Option<String>,
+        /// Batch file: TOML (default) or JSON with `[[targets]]` entries
+        /// `{target, scope?, profile?, config?, settings?}` plus optional
+        /// batch-wide `scope` / `profile` / `settings`. Concurrency is bounded by
+        /// `[runtime] max_concurrent_scans`; per-target reports land in
+        /// `<out>/<batch-id>-<n>/report`, plus `readyhai-batch.json` / `.md`.
+        /// The exit code is the worst per-target verdict.
+        #[arg(long, conflicts_with = "target")]
+        batch: Option<PathBuf>,
+        /// Run batch targets one at a time instead of in parallel up to
+        /// `[runtime] max_concurrent_scans`.
+        #[arg(long)]
+        serial: bool,
         #[arg(long, value_enum, default_value = "quick")]
         profile: Profile,
         /// OpenAPI spec URL (web targets)
@@ -217,6 +243,35 @@ enum Cmd {
         #[command(subcommand)]
         cmd: Option<ExploitsCmd>,
     },
+    /// Third-party tool toolbox: curated open-source pentest tool repositories with
+    /// safe installs (clone only — ReadyHai never builds or runs an installed tool).
+    /// Blocked until `[toolbox] enabled = true` (on by default).
+    Toolbox {
+        #[command(subcommand)]
+        cmd: Option<ToolboxCmd>,
+    },
+    /// Operator-added agent prompt extensions (`*.agent.md` in `[agents] extra_dirs`).
+    Agents {
+        #[command(subcommand)]
+        cmd: AgentsCmd,
+    },
+    /// GitLost-style AI-agent audit: static analysis of agentic CI workflows (a repo path),
+    /// or the indirect prompt-injection canary against an endpoint you own (http(s) URL).
+    /// The URL probe is blocked until `[ai_agent] enabled = true` and every request passes
+    /// the scope egress guard with intrusive = true (a host tagged env = "prod" is refused).
+    AiAudit {
+        /// Repository directory, or the http(s) endpoint to probe with the canary corpus
+        target: String,
+        /// Operator settings file (the `[ai_agent]` section gates the URL probe)
+        #[arg(long, env = "READYHAI_SETTINGS")]
+        settings: Option<PathBuf>,
+        /// Scope file (scope.toml). Required for an internal endpoint; a prod host is refused
+        #[arg(long, env = "READYHAI_SCOPE")]
+        scope: Option<PathBuf>,
+        /// Machine-readable output
+        #[arg(long)]
+        json: bool,
+    },
     /// List checks
     Checks,
     /// Scanner images and databases
@@ -272,6 +327,40 @@ enum Cmd {
     Serve {
         #[arg(long, default_value = "127.0.0.1:8080")]
         bind: String,
+    },
+    /// Pull-mode scan worker: claim jobs from a `readyhai serve` hub, scan
+    /// them with THIS machine's own scope/settings, report the verdict back.
+    /// The hub token (a `worker`-role key under RBAC) comes from
+    /// READYHAI_WORKER_TOKEN (or READYHAI_TOKEN); it never appears in argv.
+    Worker {
+        /// Hub base URL, e.g. https://hub.internal:8787
+        #[arg(long, env = "READYHAI_HUB")]
+        hub: String,
+        /// This worker's id on the hub (logs + lease ownership)
+        #[arg(long, env = "READYHAI_WORKER", default_value = "worker-1")]
+        name: String,
+        /// Advertised capabilities, `k=v,k=v` (matched against a job's requires)
+        #[arg(long, use_value_delimiter = true, value_parser = parse_worker_label, default_values = vec!["os=linux"])]
+        labels: Vec<(String, String)>,
+        /// Long-poll seconds per empty claim (0 = short sleep loop; 1-60)
+        #[arg(long, default_value_t = 20)]
+        wait: u64,
+        /// Exit after N jobs (0 = run until Ctrl-C)
+        #[arg(long, default_value_t = 0)]
+        max_jobs: u32,
+        /// Where per-job reports go (reports stay on the worker; the hub
+        /// only receives the verdict summary)
+        #[arg(long, default_value = "worker-reports")]
+        out: PathBuf,
+        /// Rules of engagement THIS worker enforces (never supplied by the hub)
+        #[arg(long, env = "READYHAI_SCOPE")]
+        scope: Option<PathBuf>,
+        /// Local settings file (tool toggles, LLM keys: all worker-side)
+        #[arg(long, env = "READYHAI_SETTINGS")]
+        settings: Option<PathBuf>,
+        /// Local plugin directory
+        #[arg(long, env = "READYHAI_PLUGINS")]
+        plugins: Option<PathBuf>,
     },
     /// Offline static dashboard of all runs (trend per target)
     Dashboard {
@@ -344,6 +433,69 @@ enum ExploitsCmd {
         /// Fingerprint from `readyhai vulns` (a unique prefix of 6+ characters is enough)
         #[arg(value_name = "FINGERPRINT")]
         fingerprints: Vec<String>,
+        /// Machine-readable output
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum ToolboxCmd {
+    /// List the catalog with install state (id, kind, license, installed commit, updates).
+    List {
+        /// Machine-readable output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Clone one catalog source into the toolbox (shallow, pinned, no submodules).
+    /// Never builds or runs anything.
+    Install {
+        /// Source id from `readyhai toolbox list`
+        id: String,
+    },
+    /// Remove an installed checkout (only inside the toolbox repos directory).
+    Uninstall {
+        id: String,
+    },
+    /// Add a custom source (https://github.com/… or https://gitlab.com/… repository).
+    AddSource {
+        /// Repository URL (required)
+        #[arg(long)]
+        url: String,
+        /// Branch or tag to pin. Without it the remote default branch is used and
+        /// every install warns about the floating pin.
+        #[arg(long = "ref", value_name = "REF")]
+        ref_or_commit: Option<String>,
+        /// One of exploitation|recon|payloads|kernel|mobile|appliance|reference|apple
+        #[arg(long, default_value = "exploitation")]
+        kind: String,
+        /// Display name (default: the repository name)
+        #[arg(long)]
+        name: Option<String>,
+        /// Source id (default: the repository name, lowercased)
+        #[arg(long)]
+        id: Option<String>,
+        /// SPDX id when known; never guessed (default: "unknown")
+        #[arg(long)]
+        license: Option<String>,
+        #[arg(long)]
+        description: Option<String>,
+    },
+    /// Remove a custom source (built-in catalog sources cannot be removed).
+    RemoveSource {
+        id: String,
+    },
+    /// Compare installed checkouts against the remote tip of their pins.
+    UpdateCheck {
+        /// Only this id (default: every installed source)
+        id: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum AgentsCmd {
+    /// List `*.agent.md` files found in `[agents] extra_dirs` (name, path, first paragraph).
+    ListExtensions {
         /// Machine-readable output
         #[arg(long)]
         json: bool,
@@ -425,6 +577,8 @@ fn run() -> anyhow::Result<u8> {
     match Cli::parse().cmd {
         Cmd::Scan {
             target,
+            batch,
+            serial,
             profile,
             openapi,
             policy,
@@ -440,8 +594,8 @@ fn run() -> anyhow::Result<u8> {
             plugins,
             settings,
         } => {
-            let opts = ScanOpts {
-                target,
+            let base = ScanOpts {
+                target: target.clone().unwrap_or_default(),
                 profile: Some(profile),
                 openapi,
                 policy,
@@ -456,6 +610,16 @@ fn run() -> anyhow::Result<u8> {
                 settings,
                 ..Default::default()
             };
+            if let Some(file) = batch {
+                return run_batch_scan(&file, base, out, format, !serial);
+            }
+            let target = match target {
+                Some(t) => t,
+                None => {
+                    anyhow::bail!("scan needs a target, or --batch FILE (see `readyhai scan --help`)")
+                }
+            };
+            let opts = ScanOpts { target, ..base };
             let id = engine::new_run_id();
             eprintln!(
                 "readyhai {} · run {id} · {} · profile {:?}",
@@ -713,6 +877,111 @@ fn run() -> anyhow::Result<u8> {
                 Ok(0)
             }
         },
+        Cmd::Toolbox { cmd } => {
+            if !toolbox::enabled() {
+                eprintln!(
+                    "the toolbox is disabled, so nothing was read or installed.\n  \
+                     enable it with\n  \
+                     [toolbox]\nenabled = true\nin the settings file in use."
+                );
+                return Ok(1);
+            }
+            match run_toolbox(cmd.unwrap_or(ToolboxCmd::List { json: false })) {
+                Ok(()) => Ok(0),
+                Err(e) if e.exit_code() == 3 => {
+                    // input the operator must fix: same exit 3 path as a plain bail!
+                    Err(anyhow::anyhow!("toolbox: {e}"))
+                }
+                Err(e) => {
+                    // operational failure (git transport, disk, size cap): exit 1,
+                    // like the exploits "disabled" refusal maps to a non-3 code.
+                    eprintln!("readyhai: error: toolbox: {e}");
+                    Ok(1)
+                }
+            }
+        }
+        Cmd::Agents { cmd } => match cmd {
+            AgentsCmd::ListExtensions { json } => {
+                let items = agent::extensions::discover();
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&items)?);
+                } else if items.is_empty() {
+                    println!("no *.agent.md extensions found");
+                    println!("  add directories with [agents] extra_dirs = [\"…\"] (see settings.example.toml)");
+                } else {
+                    for e in &items {
+                        println!("{:<20} {}", e.name, e.path.display());
+                        if !e.description.is_empty() {
+                            println!("{:<20} {}", "", e.description);
+                        }
+                    }
+                    println!("extensions are listed only; ReadyHai never runs them");
+                }
+                Ok(0)
+            }
+        },
+        Cmd::AiAudit {
+            target,
+            settings,
+            scope,
+            json,
+        } => {
+            // Same settings resolution as `exploits run`: the operator env file wins,
+            // else the data-dir copy the Settings UI writes. Validated, never ignored.
+            let settings_path = settings.or_else(settings::settings_path_from_env).or_else(|| {
+                let d = engine::data_dir().join("settings.toml");
+                d.is_file().then_some(d)
+            });
+            let st = settings::Settings::load(settings_path.as_deref())?;
+            let url = target.starts_with("http://") || target.starts_with("https://");
+            if url && !st.ai_agent.enabled {
+                eprintln!(
+                    "the injection canary sends requests, so nothing was sent.\n  \
+                     enable it with\n  \
+                     [ai_agent]\nenabled = true\n  \
+                     in the settings file in use ({})\n  \
+                     or audit a repository instead (static analysis only, no requests):\n  \
+                     `readyhai ai-audit ./repo`",
+                    settings_path
+                        .as_ref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|| "<none: defaults>".into())
+                );
+                return Ok(1);
+            }
+            let report = if url {
+                // Rules of engagement: an internal endpoint must be listed in scope.toml,
+                // and every canary URL passes the egress guard with intrusive = true, so a
+                // host tagged env = "prod" is refused. A configured-but-broken scope file is
+                // an error, never "no scope".
+                let sc = match &scope {
+                    Some(p) => Some(scope::Scope::load(p)?),
+                    None => None,
+                };
+                let egress = |u: &str| -> Result<String, String> {
+                    scope::egress_guard(u, sc.as_ref(), true)
+                        .map(|eg| eg.url)
+                        .map_err(|e| format!("{e:#}"))
+                };
+                let endpoint = egress(&target).map_err(anyhow::Error::msg)?;
+                exploits::ai_agent::audit_url(&endpoint, st.ai_agent.max_probes, &egress)?
+            } else {
+                let path = std::path::Path::new(&target);
+                if !path.is_dir() {
+                    eprintln!(
+                        "readyhai: error: '{target}' is neither a directory nor an http(s) URL"
+                    );
+                    return Ok(1);
+                }
+                exploits::ai_agent::audit_repo(path)?
+            };
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                return Ok(report.verdict.exit_code() as u8);
+            }
+            print_ai_audit(&report);
+            Ok(report.verdict.exit_code() as u8)
+        }
         Cmd::Checks => {
             let plugins = std::env::var("READYHAI_PLUGINS").ok().map(PathBuf::from);
             for c in checks::all(plugins.as_deref()) {
@@ -979,6 +1248,37 @@ fn run() -> anyhow::Result<u8> {
             serve::serve(&bind)?;
             Ok(0)
         }
+        Cmd::Worker {
+            hub,
+            name,
+            labels,
+            wait,
+            max_jobs,
+            out,
+            scope,
+            settings,
+            plugins,
+        } => {
+            let token = std::env::var("READYHAI_WORKER_TOKEN")
+                .or_else(|_| std::env::var("READYHAI_TOKEN"))
+                .unwrap_or_default();
+            serve::auth::validate_token(Some(&token))?;
+            let conf = worker_cli::WorkerConf {
+                hub,
+                token,
+                name,
+                labels,
+                wait: wait.clamp(1, 60),
+                max_jobs,
+                out,
+                scope,
+                settings,
+                plugins,
+                allowed_roots: mcp::mcp_allowed_roots()?,
+                formats: vec!["html".into(), "json".into(), "sarif".into(), "junit".into()],
+            };
+            Ok(worker_cli::run(conf)? as u8)
+        }
         Cmd::Dashboard { out } => {
             let p = dashboard::generate(&out)?;
             eprintln!("dashboard: {}", p.display());
@@ -997,6 +1297,174 @@ fn run() -> anyhow::Result<u8> {
                 .map(|r| r.status().is_success())
                 .unwrap_or(false);
             Ok(if ok { 0 } else { 1 })
+        }
+    }
+}
+
+// ---------------------------------------------------------------- toolbox
+
+/// `readyhai toolbox …`. Install / uninstall / update-check run inline with live
+/// progress lines — the same `toolbox::queue::run_task` body the server's queue worker
+/// runs — so CLI and `POST /api/toolbox/install` land in identical state and audit log.
+fn run_toolbox(cmd: ToolboxCmd) -> Result<(), toolbox::ToolboxError> {
+    use toolbox::queue::{self, TaskOp};
+    let root = toolbox::state::root();
+    match cmd {
+        ToolboxCmd::List { json } => {
+            let sources = toolbox::state::all_sources(&root)?;
+            let st = toolbox::ToolboxState::load(&root)?;
+            if json {
+                let out: Vec<serde_json::Value> = sources
+                    .iter()
+                    .map(|(s, origin)| {
+                        let mut v = serde_json::to_value(s).unwrap_or(serde_json::json!({}));
+                        v["origin"] = serde_json::json!(match origin {
+                            toolbox::SourceOrigin::Builtin => "builtin",
+                            toolbox::SourceOrigin::Custom => "custom",
+                        });
+                        if let Some(r) = st.installed.get(&s.id) {
+                            v["installed"] = serde_json::json!(true);
+                            v["installed_commit"] = serde_json::json!(r.commit);
+                            v["update_available"] = serde_json::json!(r
+                                .remote_commit
+                                .as_deref()
+                                .is_some_and(|t| t != r.commit));
+                        } else {
+                            v["installed"] = serde_json::json!(false);
+                        }
+                        v
+                    })
+                    .collect();
+                println!("{}", serde_json::to_string_pretty(&out).expect("serialisable"));
+                return Ok(());
+            }
+            println!(
+                "{:<28} {:<12} {:<14} {:<12} PIN/NOTE",
+                "ID", "KIND", "LICENSE", "INSTALLED"
+            );
+            let mut installed_n = 0usize;
+            for (s, origin) in &sources {
+                let rec = st.installed.get(&s.id);
+                if rec.is_some() {
+                    installed_n += 1;
+                }
+                let mut note = s.ref_or_commit.clone();
+                if note.is_empty() {
+                    note = "floating".into();
+                }
+                if *origin == toolbox::SourceOrigin::Custom {
+                    note.push_str(" [custom]");
+                }
+                if let Some(r) = rec {
+                    let upd = r
+                        .remote_commit
+                        .as_deref()
+                        .is_some_and(|t| t != r.commit);
+                    note.push_str(if upd { " update available" } else { "" });
+                }
+                println!(
+                    "{:<28} {:<12} {:<14} {:<12} {}",
+                    s.id,
+                    s.kind.as_str(),
+                    s.license,
+                    rec.map(|r| format!("{} MiB", r.size_bytes.div_ceil(1_048_576)))
+                        .unwrap_or_else(|| "-".into()),
+                    note
+                );
+            }
+            println!(
+                "\n{} sources, {installed_n} installed · repos live under {} (ReadyHai never runs them)",
+                sources.len(),
+                root.join("repos").display()
+            );
+            Ok(())
+        }
+        ToolboxCmd::Install { id } => {
+            let id = id.trim().to_string();
+            let source = queue::install_source(&root, &id)?;
+            println!(
+                "installing {} ({}) — clone only, depth 1, pinned {}",
+                source.id, source.url, source.ref_or_commit
+            );
+            queue::run_inline(TaskOp::Install, &id, Some(source), &mut |l| println!("  {l}"))
+        }
+        ToolboxCmd::Uninstall { id } => {
+            let id = id.trim().to_string();
+            let source = queue::uninstall_source(&root, &id)?;
+            queue::run_inline(TaskOp::Uninstall, &id, Some(source), &mut |l| println!("  {l}"))
+        }
+        ToolboxCmd::AddSource {
+            url,
+            ref_or_commit,
+            kind,
+            name,
+            id,
+            license,
+            description,
+        } => {
+            let kind = toolbox::SourceKind::parse(&kind).ok_or_else(|| {
+                toolbox::ToolboxError::BadInput(format!(
+                    "kind must be one of {}",
+                    toolbox::SourceKind::ALL
+                        .iter()
+                        .map(|k| k.as_str())
+                        .collect::<Vec<_>>()
+                        .join("|")
+                ))
+            })?;
+            let url = url.trim().to_string();
+            let id = id
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| {
+                    url.trim_end_matches('/')
+                        .trim_end_matches(".git")
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or("source")
+                        .to_ascii_lowercase()
+                        .replace('.', "-")
+                });
+            let name = name.unwrap_or_else(|| {
+                url.trim_end_matches('/')
+                    .trim_end_matches(".git")
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or("source")
+                    .to_string()
+            });
+            let src = toolbox::ToolSource {
+                id,
+                name,
+                description: description.unwrap_or_default().trim().to_string(),
+                url,
+                ref_or_commit: ref_or_commit.unwrap_or_default().trim().to_string(),
+                kind,
+                license: license.unwrap_or_else(|| "unknown".into()).trim().to_string(),
+                tags: vec![],
+                cmd: None,
+            };
+            let settings = toolbox::state::settings();
+            toolbox::validate_custom_source(&src, settings.allow_custom_sources)?;
+            let created = toolbox::add_custom_source(&root, src)?;
+            println!("added source {} -> {}", created.id, created.url);
+            if created.ref_or_commit.is_empty() {
+                println!("  no pin given: installs use the remote default branch and warn about it");
+            }
+            println!("install it with:  readyhai toolbox install {}", created.id);
+            Ok(())
+        }
+        ToolboxCmd::RemoveSource { id } => {
+            toolbox::remove_custom_source(&root, id.trim())?;
+            println!("removed custom source {}", id.trim());
+            Ok(())
+        }
+        ToolboxCmd::UpdateCheck { id } => {
+            let id = id.unwrap_or_else(|| "*".into()).trim().to_string();
+            if id != "*" {
+                let _ = queue::uninstall_source(&root, &id)?; // must be installed to check
+            }
+            queue::run_inline(TaskOp::UpdateCheck, &id, None, &mut |l| println!("  {l}"))
         }
     }
 }
@@ -1094,6 +1562,75 @@ fn print_exploit_verdicts(results: &[exploits::Verdict]) {
     println!("database: {}", vulndb::path().display());
 }
 
+/// `readyhai ai-audit`: findings, then the canary probe table, then the gate reasons -
+/// the same shape as `readyhai checks` output, honest about inconclusive probes.
+fn print_ai_audit(report: &exploits::ai_agent::AuditReport) {
+    println!("ai-agent audit: {}", report.target);
+    for c in &report.checks {
+        println!(
+            "  {:<28} {:<16} {} finding(s)",
+            c.id,
+            c.status.label(),
+            c.findings
+        );
+    }
+    if report.findings.is_empty() {
+        println!("\nno AI-agent findings.");
+    } else {
+        println!("\n{} finding(s):", report.findings.len());
+        for f in &report.findings {
+            println!(
+                "\n[{}] {} · {}",
+                f.severity.as_str().to_uppercase(),
+                f.rule,
+                f.location
+            );
+            println!("  title:  {}", fold(&f.title, 100, 8));
+            println!("  detail: {}", fold(&f.detail, 100, 8));
+            if !f.remediation.is_empty() {
+                println!("  fix:    {}", fold(&f.remediation, 100, 8));
+            }
+            println!("  id:     {}", f.fingerprint);
+        }
+    }
+    if !report.probes.is_empty() {
+        println!("\ncanary probes ({}):", report.probes.len());
+        for p in &report.probes {
+            println!(
+                "  {:<22} {:<24} {}",
+                p.canary,
+                p.class,
+                p.verdict.to_uppercase()
+            );
+            println!("    reason:   {}", fold(&p.reason, 96, 12));
+            if !p.evidence.is_empty() {
+                println!("    evidence: {}", fold(&p.evidence, 96, 12));
+            }
+        }
+        let counts = exploits::OUTCOMES
+            .iter()
+            .map(|o| {
+                let n = report.probes.iter().filter(|p| &p.verdict == o).count();
+                format!("{n} {o}")
+            })
+            .collect::<Vec<_>>()
+            .join(" · ");
+        println!("  {counts}");
+    }
+    for n in &report.notes {
+        println!("\nnote: {n}");
+    }
+    println!(
+        "\nverdict: {:?}{}",
+        report.verdict,
+        if report.reasons.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", report.reasons.join("; "))
+        }
+    );
+}
+
 /// `readyhai vulns`: the plain table (severity desc, newest first), same column style as
 /// `readyhai checks`.
 fn print_vulns(rows: &[vulndb::VulnRecord], status: Option<&str>, path: &std::path::Path) {
@@ -1132,6 +1669,89 @@ fn print_vulns(rows: &[vulndb::VulnRecord], status: Option<&str>, path: &std::pa
         );
     }
     println!("\n{} finding(s) · {}", rows.len(), path.display());
+}
+
+/// `readyhai scan --batch FILE`: parse the batch file, run every target
+/// (bounded by the governor), write per-target reports plus the aggregate
+/// `readyhai-batch.json` / `.md`, and exit with the worst verdict. An engine
+/// error on one target is an ERROR row (counts as FAIL); the batch never
+/// aborts its siblings.
+fn run_batch_scan(
+    file: &Path,
+    base: ScanOpts,
+    out: PathBuf,
+    format: Vec<String>,
+    parallel: bool,
+) -> anyhow::Result<u8> {
+    use crate::engine::batch;
+    let spec = batch::load_batch_file(file)?;
+    let batch_id = engine::new_run_id();
+    let total = spec.targets.len();
+    eprintln!(
+        "readyhai {} · batch {batch_id} · {total} target(s) · {}",
+        engine::VERSION,
+        if parallel { "parallel (governor-bounded)" } else { "serial" }
+    );
+    let fmt = format.clone();
+    let printed = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
+    let summary = batch::run_batch(
+        &batch_id,
+        &spec,
+        &out,
+        &base,
+        parallel,
+        Some(std::sync::Arc::new(move |rows: Vec<batch::BatchRow>, n: i64| {
+            let mut seen = printed.lock().unwrap_or_else(|e| e.into_inner());
+            for row in rows.iter().filter(|r| {
+                matches!(
+                    r.state,
+                    batch::BatchRowState::Done | batch::BatchRowState::Error
+                )
+            }) {
+                if !seen.insert(row.run_id.clone()) {
+                    continue;
+                }
+                let word = match row.state {
+                    batch::BatchRowState::Error => "ERROR".to_string(),
+                    _ => batch::verdict_word(row.verdict.unwrap_or(model::Verdict::Warn))
+                        .to_string(),
+                };
+                let note = row
+                    .error
+                    .as_deref()
+                    .map(|e| format!(" — {e}"))
+                    .unwrap_or_default();
+                eprintln!("[{n}/{total}] {word}  {}{note}", row.target);
+            }
+        })),
+        move |row, opts| match engine::scan(opts, &row.run_id) {
+            Ok(run) => {
+                let dir = std::path::Path::new(&row.report_dir);
+                crate::report::write(&run, dir, &fmt)
+                    .map(|_| run.verdict)
+                    .map_err(|e| format!("{e:#}"))
+            }
+            Err(e) => Err(format!("{e:#}")),
+        },
+    );
+    for f in batch::write_summary_files(std::path::Path::new(&out), &batch_id, &summary.rows) {
+        eprintln!("batch summary: {}", f.display());
+    }
+    let worst = summary.worst.unwrap_or(model::Verdict::Warn);
+    eprintln!(
+        "batch {batch_id}: {} pass · {} warn · {} fail · {} error → {}",
+        summary.pass,
+        summary.warn,
+        summary.fail,
+        summary.error,
+        batch::verdict_word(worst)
+    );
+    for row in summary.rows.iter().filter(|r| r.error.is_some()) {
+        if let Some(err) = &row.error {
+            eprintln!("  [{}] {}: {}", row.index + 1, row.target, err);
+        }
+    }
+    Ok(worst.exit_code() as u8)
 }
 
 fn print_summary(run: &Run) {

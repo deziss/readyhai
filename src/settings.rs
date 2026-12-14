@@ -17,6 +17,10 @@ use globset::Glob;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+/// Upper bound for `[toolbox] max_size_mb`. Larger than any curated catalog repo by a wide
+/// margin, small enough that a typo cannot turn one install into a full-disk write.
+pub const MAX_TOOLBOX_SIZE_MB: u32 = 32_768;
+
 #[derive(Debug, Default, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
@@ -31,6 +35,141 @@ pub struct Settings {
     /// Exploitation verification (`readyhai exploits`, `POST /api/exploits/run`).
     #[serde(default)]
     pub exploits: Exploits,
+    /// AI-agent attack surface (`readyhai ai-audit`, `POST /api/ai-audit/run`).
+    #[serde(default)]
+    pub ai_agent: AiAgent,
+    /// Third-party tool toolbox (`readyhai toolbox`, `GET /api/toolbox/tools`).
+    #[serde(default)]
+    pub toolbox: Toolbox,
+    /// Operator-supplied agent prompt extensions (`readyhai agents list-extensions`).
+    #[serde(default)]
+    pub agents: Agents,
+    /// Concurrency governor: in-flight admission caps and load pressure gating
+    /// ([`crate::engine::governor`]).
+    #[serde(default)]
+    pub runtime: Runtime,
+}
+
+/// The adaptive concurrency governor. `readyhai scan --batch` and `readyhai worker` admit
+/// scans through these caps instead of starting everything at once, and every scan's check
+/// loop admits through them; when the machine is already loaded past `pressure_threshold`,
+/// admission of *new* work is delayed (the queue keeps the work — nothing is rejected or
+/// dropped). The API's own queues (`/runs`, the section queues) keep their historic
+/// serialisation and are not bounded by the scan cap — see
+/// [`crate::engine::governor`]'s module docs.
+///
+/// A malformed value is a hard load error, exactly like every other section: a silently
+/// ignored `[runtime]` section would silently restore the unlimited behaviour it exists to
+/// prevent. Zero is refused for the two caps — a cap of 0 can never be admitted, which is
+/// a deadlock, not a limit.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Runtime {
+    /// Checks running concurrently inside one process. 1 = strictly serial (the historic
+    /// behaviour). Larger values only parallelise a scan's own check loop.
+    pub max_concurrent_checks: usize,
+    /// Scan sections (single-target scans) admitted concurrently across the process.
+    pub max_concurrent_scans: usize,
+    /// Machine-load ratio (1-min load average / CPU count) above which NEW sections wait
+    /// in the queue instead of being admitted. 0 disables pressure gating entirely.
+    pub pressure_threshold: f64,
+    /// Available-memory fraction (of total) below which the same gating applies.
+    /// 0 disables the memory part of the check.
+    pub min_available_mem_fraction: f64,
+    /// How often the governor re-reads /proc while work is waiting for admission.
+    pub pressure_poll_ms: u64,
+    /// When false, the governor never gates anything: behaves exactly like before it
+    /// existed. The kill switch for "the governor is making my scans wait".
+    pub enabled: bool,
+}
+
+impl Default for Runtime {
+    fn default() -> Self {
+        Runtime {
+            // Serial by default: the historic behaviour, so upgrading changes nothing
+            // unless the operator asks for parallelism.
+            max_concurrent_checks: 1,
+            // One section at a time by default; the per-section queue already serialises
+            // user work, and this is the knob to raise it deliberately.
+            max_concurrent_scans: 1,
+            pressure_threshold: 2.0,
+            min_available_mem_fraction: 0.05,
+            pressure_poll_ms: 1000,
+            enabled: true,
+        }
+    }
+}
+
+/// Bounds enforced at load. Kept as named constants so the error text and the check
+/// cannot drift apart.
+pub const MAX_CONCURRENT_CHECKS_LIMIT: usize = 64;
+pub const MAX_CONCURRENT_SCANS_LIMIT: usize = 64;
+pub const PRESSURE_THRESHOLD_LIMIT: f64 = 1024.0;
+pub const PRESSURE_POLL_MIN_MS: u64 = 100;
+pub const PRESSURE_POLL_MAX_MS: u64 = 60_000;
+
+/// The toolbox: a registry of third-party open-source pentest/exploitation repos with
+/// safe, reviewed installs ([`crate::toolbox`]). On by default — the registry itself is
+/// inert data (a catalog of pinned URLs). Nothing is ever cloned, built or executed
+/// without an explicit per-tool user action: there is no setting that installs anything,
+/// and ReadyHai never runs an installed tool. The gate here only decides whether the
+/// registry/CLI/API surface exists at all.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Toolbox {
+    /// When off, `readyhai toolbox` refuses and every `/api/toolbox/*` route answers 409.
+    pub enabled: bool,
+    /// Hard cap on one installed checkout (working tree, `.git` included). A clone that
+    /// ends up past it is removed and reported as an error, never kept.
+    pub max_size_mb: u32,
+    /// When off, `POST /api/toolbox/sources/add` and `toolbox add-source` refuse: only
+    /// the built-in curated catalog is installable.
+    pub allow_custom_sources: bool,
+    /// Directory for `toolbox/` state, repos and audit log instead of `<data>/toolbox/`.
+    /// Relative paths are taken as they are, against the process working directory.
+    pub data_dir: Option<String>,
+}
+
+impl Default for Toolbox {
+    fn default() -> Self {
+        Toolbox {
+            enabled: true,
+            max_size_mb: 2048,
+            allow_custom_sources: true,
+            data_dir: None,
+        }
+    }
+}
+
+/// Extra directories scanned at startup for `*.agent.md` station prompts
+/// ([`crate::agent::extensions`]). The files are read as text and offered to the API;
+/// they are never executed.
+#[derive(Debug, Default, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Agents {
+    pub extra_dirs: Vec<String>,
+}
+
+/// GitLost-style AI-agent testing ([`crate::exploits::ai_agent`]). Off by default like
+/// `[exploits]`: the injection canary sends requests at an endpoint the operator names,
+/// so turning it on is an explicit operator decision. The static workflow analysis in a
+/// normal `readyhai scan` sends nothing and is not gated here.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AiAgent {
+    /// When off, `ai-audit` against a URL refuses and only static analysis runs.
+    pub enabled: bool,
+    /// Hard cap on canary requests per `ai-audit` run (one GET per canary).
+    pub max_probes: u32,
+}
+
+impl Default for AiAgent {
+    fn default() -> Self {
+        AiAgent {
+            enabled: false,
+            max_probes: 10,
+        }
+    }
 }
 
 /// Safe re-verification of recorded findings ([`crate::exploits`]). Off by default:
@@ -122,6 +261,64 @@ impl TriState {
     }
 }
 
+impl Runtime {
+    /// Rejects values that would deadlock the governor (a 0 cap can never be admitted) or
+    /// make it meaningless (a NaN threshold compares false against everything, which would
+    /// silently disable pressure gating). Everything else is passed through as written.
+    pub fn validate(&self) -> Result<()> {
+        if self.max_concurrent_checks == 0 {
+            return Err(anyhow!(
+                "runtime.max_concurrent_checks must be at least 1 (0 would admit nothing and hang every scan)"
+            ));
+        }
+        if self.max_concurrent_checks > MAX_CONCURRENT_CHECKS_LIMIT {
+            return Err(anyhow!(
+                "runtime.max_concurrent_checks must be at most {MAX_CONCURRENT_CHECKS_LIMIT}, got {}",
+                self.max_concurrent_checks
+            ));
+        }
+        if self.max_concurrent_scans == 0 {
+            return Err(anyhow!(
+                "runtime.max_concurrent_scans must be at least 1 (0 would admit nothing and hang every scan)"
+            ));
+        }
+        if self.max_concurrent_scans > MAX_CONCURRENT_SCANS_LIMIT {
+            return Err(anyhow!(
+                "runtime.max_concurrent_scans must be at most {MAX_CONCURRENT_SCANS_LIMIT}, got {}",
+                self.max_concurrent_scans
+            ));
+        }
+        for (name, v, limit) in [
+            (
+                "pressure_threshold",
+                self.pressure_threshold,
+                PRESSURE_THRESHOLD_LIMIT,
+            ),
+            (
+                "min_available_mem_fraction",
+                self.min_available_mem_fraction,
+                1.0,
+            ),
+        ] {
+            if !v.is_finite() {
+                return Err(anyhow!("runtime.{name} must be a finite number"));
+            }
+            if v < 0.0 || v > limit {
+                return Err(anyhow!(
+                    "runtime.{name} must be between 0 and {limit}, got {v}"
+                ));
+            }
+        }
+        if !(PRESSURE_POLL_MIN_MS..=PRESSURE_POLL_MAX_MS).contains(&self.pressure_poll_ms) {
+            return Err(anyhow!(
+                "runtime.pressure_poll_ms must be between {PRESSURE_POLL_MIN_MS} and {PRESSURE_POLL_MAX_MS}, got {}",
+                self.pressure_poll_ms
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// What a disabled decision looks like to the run: a Skipped status with reason.
 /// Surfaced in the report like every other skip, so a toggle never hides coverage.
 impl Settings {
@@ -162,6 +359,33 @@ impl Settings {
                 "exploits.max_probes must be between 1 and 100, got {}",
                 self.exploits.max_probes
             ));
+        }
+        if !(1..=100).contains(&self.ai_agent.max_probes) {
+            return Err(anyhow!(
+                "ai_agent.max_probes must be between 1 and 100, got {}",
+                self.ai_agent.max_probes
+            ));
+        }
+        if !(16..=MAX_TOOLBOX_SIZE_MB).contains(&self.toolbox.max_size_mb) {
+            return Err(anyhow!(
+                "toolbox.max_size_mb must be between 16 and {MAX_TOOLBOX_SIZE_MB}, got {}",
+                self.toolbox.max_size_mb
+            ));
+        }
+        if let Some(d) = &self.toolbox.data_dir
+            && d.trim().is_empty()
+        {
+            return Err(anyhow!(
+                "toolbox.data_dir must be a directory path, not empty (leave it unset for <data>/toolbox)"
+            ));
+        }
+        self.runtime.validate()?;
+        for d in &self.agents.extra_dirs {
+            if d.trim().is_empty() {
+                return Err(anyhow!(
+                    "agents.extra_dirs entries must be directory paths, not empty strings"
+                ));
+            }
         }
         for t in &self.toggle {
             if t.id.is_empty() {
@@ -259,6 +483,41 @@ mod tests {
             "recording is on unless the operator says otherwise"
         );
         assert_eq!(st.vulndb.path, None);
+        assert!(st.toolbox.enabled, "the registry is inert data, on by default");
+        assert_eq!(st.toolbox.max_size_mb, 2048);
+        assert!(st.toolbox.allow_custom_sources);
+        assert_eq!(st.toolbox.data_dir, None);
+        assert!(st.agents.extra_dirs.is_empty());
+    }
+
+    #[test]
+    fn toolbox_bounds_and_round_trip() {
+        // default section absent
+        s("").validate().expect("absent toolbox section is fine");
+        // size cap bounds: below 16 MiB or above the hard ceiling is refused
+        assert!(s("[toolbox]\nmax_size_mb = 8\n").validate().is_err());
+        assert!(s(&format!("[toolbox]\nmax_size_mb = {}\n", MAX_TOOLBOX_SIZE_MB + 1))
+            .validate()
+            .is_err());
+        // blank data_dir is refused, a real path is the operator's machine
+        assert!(s("[toolbox]\ndata_dir = \"  \"\n").validate().is_err());
+        let st = s("[toolbox]\nenabled = false\nmax_size_mb = 512\nallow_custom_sources = false\ndata_dir = \"/srv/tools\"\n");
+        st.validate().expect("valid toolbox section");
+        assert!(!st.toolbox.enabled && !st.toolbox.allow_custom_sources);
+        assert_eq!(st.toolbox.max_size_mb, 512);
+        assert_eq!(st.toolbox.data_dir.as_deref(), Some("/srv/tools"));
+        // API-written section must read back unchanged
+        let back = toml::from_str::<Settings>(&toml::to_string(&st).unwrap()).unwrap();
+        assert_eq!(back.toolbox.data_dir.as_deref(), Some("/srv/tools"));
+        // unknown keys inside are rejected like every other section
+        assert!(toml::from_str::<Settings>("[toolbox]\nnope = 1").is_err());
+        // [agents] extra_dirs: blank entries refused, real paths round-trip
+        assert!(s("[agents]\nextra_dirs = [\"\"]\n").validate().is_err());
+        let st = s("[agents]\nextra_dirs = [\"/srv/prompts\", \"prompts\"]\n");
+        st.validate().expect("valid agents section");
+        assert_eq!(st.agents.extra_dirs.len(), 2);
+        let back = toml::from_str::<Settings>(&toml::to_string(&st).unwrap()).unwrap();
+        assert_eq!(back.agents.extra_dirs, st.agents.extra_dirs);
     }
 
     #[test]

@@ -155,6 +155,9 @@ pub async fn require_auth(State(app): State<Arc<App>>, mut req: Request, next: N
                             super::rbac::Action::Operate => "trigger work (needs operator)",
                             super::rbac::Action::Admin => "govern (needs admin)",
                             super::rbac::Action::Read => "read",
+                            super::rbac::Action::Work => {
+                                "claim or report hub jobs (needs a worker key)"
+                            }
                         },
                     );
                 }

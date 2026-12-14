@@ -5,7 +5,10 @@ use super::auth::{require_auth, validate_principal, validate_scope_path, validat
 use super::badges::*;
 use super::eval_api::*;
 use super::exploits_api::{api_exploits_run, api_exploits_templates};
+use super::guards;
 use super::guards::err;
+use super::hub::JobStore;
+use super::hub_api;
 use super::network_api::*;
 use super::queue::SectionQueueManager;
 use super::scans::*;
@@ -13,6 +16,7 @@ use super::section_api::*;
 use super::settings_api::{
     api_rbac_get, api_settings_checks, api_settings_delete, api_settings_get, api_settings_put,
 };
+use super::toolbox_api;
 use super::types::{App, FORCED_SHUTDOWN, MAX_CONCURRENT_PROBES, SHUTDOWN_REAP_PER_CALL};
 use super::vulns_api::{api_vulns_get, api_vulns_status_post};
 use super::worker::{
@@ -23,8 +27,10 @@ use crate::engine::{self, ScanOpts};
 use anyhow::Result;
 use axum::Json;
 use axum::Router;
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::middleware;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -74,6 +80,11 @@ pub fn serve(bind: &str) -> Result<()> {
     if sec_resumed > 0 {
         eprintln!("resumed {sec_resumed} queued section task(s) across server restart");
     }
+    // Toolbox queue: persisted task log, one background worker (see src/toolbox).
+    let toolbox_queue = crate::toolbox::TaskQueue::new(crate::toolbox::state::root());
+    // Distributed hub: jobs remote workers claim, persisted like the section queues.
+    let jobs = JobStore::new(engine::data_dir());
+    jobs.spawn_reaper(std::time::Duration::from_secs(30));
 
     let app = Arc::new(App {
         token_digest: Sha256::digest(token.as_bytes()).into(),
@@ -86,12 +97,16 @@ pub fn serve(bind: &str) -> Result<()> {
         active: Mutex::new(HashSet::new()),
         probes: Arc::new(Semaphore::new(MAX_CONCURRENT_PROBES)),
         section_queue,
+        toolbox: toolbox_queue,
+        governor: engine::governor::shared(),
+        jobs,
     });
 
     let rt = tokio::runtime::Runtime::new()?;
     let app2 = app.clone();
     let res: Result<()> = rt.block_on(async move {
         spawn_section_workers(app2.clone());
+        app2.toolbox.spawn_worker();
         let workers = worker_count();
         let rx = Arc::new(tokio::sync::Mutex::new(rx));
         for _ in 0..workers {
@@ -163,6 +178,25 @@ async fn shutdown_signal() {
     tokio::select! {
         _ = ctrl_c => {},
         _ = term => {},
+    }
+}
+
+/// `GET /health` — the one public route (see `auth::PUBLIC_GET`). Deliberately answers
+/// `{"status":"ok","version":...}` and nothing else: a public endpoint must not map the
+/// server's state (contract in `docs/api.md`).
+pub async fn api_health() -> Response {
+    Json(json!({"status": "ok", "version": engine::VERSION})).into_response()
+}
+
+/// `GET /api/runtime/stats` — the governor and the hub job store in one read: the two
+/// places "why is my scan waiting / why is my worker idle?" are actually decided.
+/// Read-class, so any authenticated role (but not a `worker` key) can see it.
+pub async fn api_runtime_stats(State(app): State<Arc<App>>) -> Response {
+    let gov = app.governor.clone();
+    let jobs = app.jobs.clone();
+    match guards::offload(move || json!({"governor": gov.stats(), "jobs": jobs.stats()})).await {
+        Ok(v) => Json(v).into_response(),
+        Err(r) => r,
     }
 }
 
@@ -245,6 +279,8 @@ pub fn build_router(app: Arc<App>) -> Router {
             "/api/targets/trends",
             get(crate::serve::fleet::api_target_trends),
         )
+        .route("/api/scans/batch", post(api_scans_batch))
+        .route("/api/scans/batch/{batch_id}", get(api_scan_batch_get))
         .route("/api/scans/{id}", get(api_scan_get).delete(api_scan_delete))
         .route("/api/scans/{id}/report/{fmt}", get(api_scan_report))
         .route("/api/agent/requester-ip", get(get_requester_ip))
@@ -263,10 +299,7 @@ pub fn build_router(app: Arc<App>) -> Router {
         .route("/api/badges/network", get(badge_network))
         .route("/api/badges/gate/{id}", get(badge_gate_run))
         .route("/api/badges/ledger/{id}", get(badge_ledger_run))
-        .route(
-            "/health",
-            get(|| async { Json(json!({"status": "ok", "version": engine::VERSION})) }),
-        )
+        .route("/health", get(api_health))
         .route("/api/whoami", get(whoami))
         .route(
             "/api/settings",
@@ -280,6 +313,31 @@ pub fn build_router(app: Arc<App>) -> Router {
         .route("/api/vulns/{fp}", post(api_vulns_status_post))
         .route("/api/exploits/templates", get(api_exploits_templates))
         .route("/api/exploits/run", post(api_exploits_run))
+        .route("/api/toolbox/tools", get(toolbox_api::api_toolbox_tools))
+        .route("/api/toolbox/sources", get(toolbox_api::api_toolbox_sources))
+        .route("/api/toolbox/install", post(toolbox_api::api_toolbox_install))
+        .route("/api/toolbox/uninstall", post(toolbox_api::api_toolbox_uninstall))
+        .route("/api/toolbox/update-check", post(toolbox_api::api_toolbox_update_check))
+        .route("/api/toolbox/sources/add", post(toolbox_api::api_toolbox_source_add))
+        .route("/api/toolbox/sources/{id}", axum::routing::delete(toolbox_api::api_toolbox_source_delete))
+        .route("/api/toolbox/tasks/{id}", get(toolbox_api::api_toolbox_task))
+        .route("/api/agents/extensions", get(toolbox_api::api_agents_extensions))
+        .route(
+            "/api/jobs",
+            get(hub_api::api_jobs_list).post(hub_api::api_jobs_create),
+        )
+        .route("/api/jobs/batch", post(hub_api::api_jobs_batch))
+        .route("/api/jobs/cancel", post(hub_api::api_jobs_cancel))
+        .route("/api/jobs/{id}", get(hub_api::api_job_get))
+        // Pull-mode worker contract. These paths are `Action::Work` in the RBAC matrix
+        // (`rbac::WORKER_PATHS`), i.e. reachable with a scoped `worker` key only.
+        .route("/api/worker/claim", get(hub_api::api_worker_claim))
+        .route("/api/worker/jobs/claim", post(hub_api::api_worker_claim_post))
+        .route("/api/worker/jobs/renew", post(hub_api::api_worker_renew))
+        .route("/api/worker/jobs/complete", post(hub_api::api_worker_complete))
+        .route("/api/worker/jobs/fail", post(hub_api::api_worker_fail))
+        .route("/api/worker/status", get(hub_api::api_worker_status))
+        .route("/api/runtime/stats", get(api_runtime_stats))
         .route("/checks", get(list_checks))
         .route("/runs", post(create_run).get(list_runs))
         .route("/runs/{id}", get(get_run))

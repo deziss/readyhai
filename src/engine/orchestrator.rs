@@ -237,6 +237,9 @@ pub fn scan(opts: &ScanOpts, run_id: &str) -> Result<Run> {
         .clone()
         .or_else(crate::settings::settings_path_from_env);
     let settings = crate::settings::Settings::load(settings_path.as_deref())?;
+    // The governor re-reads `[runtime]` with the same cadence as the toggles, so raising a
+    // cap needs no restart and never applies mid-check.
+    crate::engine::governor::configure(&settings);
     if let Some(p) = &settings_path
         && settings.override_count() > 0
     {
@@ -297,6 +300,9 @@ pub fn scan(opts: &ScanOpts, run_id: &str) -> Result<Run> {
             )
         } else {
             eprintln!("  · {} …", c.id);
+            // Admission ticket for the whole duration of the check. Dropped by the `drop`
+            // below or by an unwind, so a panicking check cannot leak the slot.
+            let _check_permit = crate::engine::governor::shared().acquire_check();
             match catch_unwind(AssertUnwindSafe(|| (c.run)(&ctx))) {
                 Ok(Ok(out)) => {
                     let st = out.status.unwrap_or(if out.findings.is_empty() {

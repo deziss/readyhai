@@ -35,3 +35,47 @@ enabled = false     # NEVER defaults to true; verification re-reads the finding'
                     # own URL through the scope guard (prod hosts stay refused)
 max_probes = 25     # template executions per run (1..100); rows past the budget
                     # are reported as skipped, never silently dropped
+
+# GitLost-style AI-agent testing (`readyhai ai-audit https://...`, src/exploits/ai_agent).
+# Strictly opt-in like [exploits]: the injection canary sends GET requests at ONE endpoint
+# the operator names, and every request passes the scope egress guard in intrusive mode
+# (a host tagged env = "prod" is refused). Static analysis of a repository target
+# (`readyhai ai-audit ./repo`, and the `ai_agent` check in a normal scan) sends nothing
+# and is never gated by this section.
+[ai_agent]
+enabled = false     # NEVER defaults to true; while off, `ai-audit <url>` refuses (exit 1)
+max_probes = 10     # canary GET requests per run (1..100), one per injection canary;
+                    # canaries past the budget are reported as skipped, never dropped
+
+# Third-party tool toolbox (src/toolbox, `readyhai toolbox`, /api/toolbox/*).
+# The built-in catalog is inert metadata: no source is ever cloned, built or run
+# without an explicit per-tool action, and ReadyHai never runs an installed tool.
+# This gate only decides whether the registry/CLI/API surface exists at all.
+[toolbox]
+enabled = true            # off: `toolbox` refuses (exit 1), /api/toolbox/* answers 409
+max_size_mb = 2048        # per-install checkout cap (16..32768); an oversized clone
+                          # is deleted and reported, never kept
+allow_custom_sources = true  # off: sources/add and `toolbox add-source` refuse (403)
+# data_dir = "/srv/readyhai/toolbox"  # default: <data dir>/toolbox (state, repos/, audit.log)
+
+# Operator-supplied agent prompt extensions (GET /api/agents/extensions,
+# `readyhai agents list-extensions`). Directories are scanned for *.agent.md text
+# files; the files are listed only — never executed, never sent anywhere.
+[agents]
+extra_dirs = []           # e.g. ["/srv/readyhai/prompts"]
+
+# Adaptive concurrency governor (src/engine/governor.rs). `readyhai scan --batch` and
+# `readyhai worker` admit scans through these caps; every scan's check loop admits checks.
+# Work that cannot be admitted WAITS — nothing is rejected or dropped. Kill switch:
+# `enabled = false` here, or READYHAI_GOVERNOR=off in the environment.
+[runtime]
+enabled = true
+max_concurrent_checks = 1       # checks in flight in one process (1..=64); 1 = serial,
+                                # the historic behaviour — larger only parallelises a
+                                # scan's own check loop
+max_concurrent_scans = 1        # scan sections admitted at once (1..=64); bounds
+                                # `scan --batch` and `worker`, not the API queues
+pressure_threshold = 2.0        # 1-min load average per CPU above which NEW scans wait
+                                # in the queue (0 disables the load part)
+min_available_mem_fraction = 0.05  # wait below this fraction of RAM free (0 disables it)
+pressure_poll_ms = 1000         # 100..=60000: how often /proc is re-read while waiting

@@ -13,9 +13,15 @@ The `serve` module provides the HTTP REST API, SSE event streams, agent studio c
 - `agent_api.rs`: Agent Studio runs, SSE streaming, human-in-the-loop approvals, and discovery.
 - `network_api.rs`: Network Lab routes (regressions, curl tests, deep audit, HAR export).
 - `eval_api.rs`: AI evaluation, code mutation, automated patch generation, and PR comments.
+- `toolbox_api.rs`: Toolbox routes (`/api/toolbox/*`, `/api/agents/extensions`) — catalog listings, install/uninstall/update-check enqueues over `crate::toolbox::TaskQueue`, custom-source management.
 - `badges.rs`: Dynamic SVG badge generation for CI/CD status embedding; text comes only from a verdict allowlist, a clamped score, or a stored run — never from caller prose.
-- `router.rs`: Axum router assembly, static asset delivery, and graceful shutdown.
-- `tests.rs`: Isolated unit and integration test suite (38 tests).
+- `queue.rs` / `queue_tests.rs`: The 5 section queues (user/agent actor classes, ordering, per-section history) behind `/api/sections/*`; `section_api.rs` exposes them (incl. the agent section orchestrator).
+- `rbac.rs`: Role keyring (viewer/worker/operator/admin), constant-time key lookup, the route→action classifier (`action_for`) that fails unclosed writes as Admin, and `WORKER_PATHS` (the hub's pull contract, `worker` role only).
+- `hub.rs` / `hub_tests.rs`: Distributed job store for pull-mode workers (`readyhai worker`): submit/claim/renew/complete/fail with leases, attempt caps, label matching, 30 s lease reaper, atomic persistence to `<data>/hub/jobs.json`. Contract: [docs/distributed.md](../../docs/distributed.md).
+- `hub_api.rs`: HTTP handlers for the hub — operator routes (`/api/jobs*`) and the worker contract (`/api/worker/*`); authorization lives entirely in `rbac.rs`.
+- `scans.rs`: also hosts batch scans — `POST /api/scans/batch` (per-row scope precheck, persisted registry under `<data>/batches/`) and `GET /api/scans/batch/{id}` (aggregate refreshed from per-run status/report).
+- `router.rs`: Axum router assembly, static asset delivery, graceful shutdown, `GET /api/runtime/stats` (governor + hub counters).
+- `tests.rs`: Isolated unit and integration test suite (incl. the ROUTES 401/403 drift table and the hub↔worker end-to-end contract test).
 
 ## Public Interfaces
 - `serve(bind: &str) -> anyhow::Result<()>`: Launches the API server and worker pool.

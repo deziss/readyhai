@@ -3,7 +3,7 @@
 use super::agent_api::{read_report_file, regenerate_reports};
 use super::guards::{err, offload};
 use super::types::{App, MAX_LISTED_RUNS, TriggerScanReq};
-use super::worker::{enqueue, prepare_scan, read_json, run_in_progress};
+use super::worker::{enqueue, prepare_scan, read_json, run_in_progress, write_queued};
 use crate::engine::{self, ScanOpts};
 use crate::model::Profile;
 use axum::Json;
@@ -457,4 +457,200 @@ pub async fn list_runs() -> Response {
         Ok(l) => Json(l).into_response(),
         Err(r) => r,
     }
+}
+
+// ---------------------------------------------------------------------------
+// Batch scans: POST /api/scans/batch · GET /api/scans/batch/{batch_id}
+// ---------------------------------------------------------------------------
+//
+// A batch is a list of `{target, profile?, scope?, settings?}` entries in the
+// same shape the CLI `scan --batch FILE` accepts (`crate::engine::batch`).
+// Each accepted entry is enqueued on the server's normal scan queue (the
+// same path `POST /api/scans` takes), so per-target runs get the usual
+// status.json, reports, cancel and delete behaviour. The batch itself is a
+// persisted registry that maps the batch id to its run ids; `GET` derives
+// progress and the worst-verdict aggregate from the individual runs.
+//
+// Partial failure by design: an entry that fails the scope check or hits a
+// full queue is reported in `rejected` and the rest still run.
+
+use crate::engine::batch::{
+    self, BatchRow, BatchRowState, MAX_BATCH_TARGETS, parse_batch_spec,
+};
+use crate::serve::worker::write_status;
+
+/// In-body cap; also mirrored by `parse_batch_spec` via [`MAX_BATCH_TARGETS`].
+const MAX_BATCH_BODY_BYTES: usize = 1024 * 1024;
+
+fn batches_dir() -> std::path::PathBuf {
+    engine::data_dir().join("batches")
+}
+
+fn batch_file(batch_id: &str) -> std::path::PathBuf {
+    batches_dir().join(batch_id).join("batch.json")
+}
+
+/// POST /api/scans/batch — JSON batch spec (or a bare array of entries).
+pub async fn api_scans_batch(
+    State(app): State<Arc<App>>,
+    Json(body): Json<serde_json::Value>,
+) -> Response {
+    let raw = body.to_string();
+    if raw.len() > MAX_BATCH_BODY_BYTES {
+        return err(StatusCode::PAYLOAD_TOO_LARGE, "batch body too large");
+    }
+    let spec = match parse_batch_spec(&raw, "json") {
+        Ok(s) => s,
+        Err(e) => return err(StatusCode::BAD_REQUEST, format!("bad batch: {e}")),
+    };
+    let batch_id = engine::new_run_id();
+    let base = ScanOpts {
+        target: String::new(),
+        profile: spec.profile,
+        settings: spec.settings.clone(),
+        ..Default::default()
+    };
+    let mut accepted: Vec<serde_json::Value> = Vec::new();
+    let mut rejected: Vec<serde_json::Value> = Vec::new();
+    let mut rows: Vec<BatchRow> = Vec::new();
+    for (index, entry) in spec.targets.iter().enumerate() {
+        let opts = batch::entry_opts(entry, &spec, &base);
+        let row_run_id = format!("{batch_id}-{}", index + 1);
+        let mut row = BatchRow {
+            index,
+            target: entry.target.clone(),
+            profile: opts.profile.unwrap_or(Profile::Quick),
+            run_id: row_run_id.clone(),
+            report_dir: engine::run_dir(&row_run_id)
+                .join("report")
+                .display()
+                .to_string(),
+            state: BatchRowState::Pending,
+            verdict: None,
+            error: None,
+            elapsed_ms: None,
+        };
+        match prepare_scan(&app, opts).await {
+            Ok(opts) => match enqueue_run(&app, &row_run_id, opts) {
+                Ok(()) => {
+                    accepted.push(json!({"index": index, "target": entry.target, "run_id": row_run_id}));
+                }
+                Err(msg) => {
+                    row.state = BatchRowState::Error;
+                    row.error = Some(msg);
+                    rejected.push(json!({"index": index, "target": entry.target, "error": row.error}));
+                }
+            },
+            Err(resp) => {
+                let msg = response_error_text(resp).await;
+                row.state = BatchRowState::Error;
+                row.error = Some(msg.clone());
+                rejected.push(json!({"index": index, "target": entry.target, "error": msg}));
+            }
+        }
+        rows.push(row);
+    }
+    if accepted.is_empty() {
+        return err(
+            StatusCode::BAD_REQUEST,
+            format!("no target accepted (of {} listed); see `rejected` in a retried call with valid scope", spec.targets.len()),
+        );
+    }
+    let doc = json!({"batch_id": batch_id, "created_at": engine::now(), "rows": rows});
+    let path = batch_file(&batch_id);
+    if let Err(e) = std::fs::create_dir_all(path.parent().unwrap()).and_then(|_| {
+        engine::write_atomic(
+            &path,
+            serde_json::to_vec_pretty(&doc).unwrap_or_default().as_slice(),
+        )
+    }) {
+        eprintln!("batch registry write failed: {}", engine_safe_io(&e));
+    }
+    (
+        StatusCode::ACCEPTED,
+        Json(json!({
+            "batch_id": batch_id,
+            "accepted": accepted.len(),
+            "rejected": rejected,
+            "total": spec.targets.len(),
+            "max_batch_targets": MAX_BATCH_TARGETS,
+        })),
+    )
+        .into_response()
+}
+
+/// Enqueue a batch row's scan under a *fixed* run id (the row's `{batch}-{n}`),
+/// mirroring [`enqueue`] but without minting a new id.
+fn enqueue_run(app: &App, id: &str, opts: ScanOpts) -> Result<(), String> {
+    if write_queued(id, &opts.target).is_err() {
+        return Err("cannot create run directory".to_string());
+    }
+    if let Ok(opts_str) = serde_json::to_string_pretty(&opts) {
+        let _ = std::fs::write(engine::run_dir(id).join("opts.json"), opts_str);
+    }
+    if app.tx.try_send((id.to_string(), opts)).is_err() {
+        write_status(id, "error", Some("queue full"));
+        return Err("queue full".to_string());
+    }
+    Ok(())
+}
+
+/// Extract the `{"error": ...}` text of a prepared error response so the
+/// batch's `rejected` rows carry the real reason (scope refusal, bad id, ...).
+async fn response_error_text(resp: Response) -> String {
+    let bytes = axum::body::to_bytes(resp.into_body(), 4096).await.ok();
+    bytes
+        .and_then(|b| serde_json::from_str::<serde_json::Value>(&String::from_utf8_lossy(&b)).ok())
+        .and_then(|v| v["error"].as_str().map(|s| s.chars().take(300).collect::<String>()))
+        .unwrap_or_else(|| "rejected by the scope guard".to_string())
+}
+
+fn engine_safe_io(e: &std::io::Error) -> String {
+    format!("{}", e.kind())
+}
+
+/// GET /api/scans/batch/{batch_id} — aggregate view over the batch's runs.
+pub async fn api_scan_batch_get(Path(id): Path<String>) -> Response {
+    if !engine::valid_run_id(&id) {
+        return err(StatusCode::BAD_REQUEST, "bad batch id");
+    }
+    match offload(move || api_scan_batch_get_blocking(&id)).await {
+        Ok(r) | Err(r) => r,
+    }
+}
+
+pub fn api_scan_batch_get_blocking(id: &str) -> Response {
+    let Some(doc) = read_json_file(&batch_file(id)) else {
+        return err(StatusCode::NOT_FOUND, "no such batch");
+    };
+    let mut rows: Vec<BatchRow> = serde_json::from_value(doc["rows"].clone()).unwrap_or_default();
+    for row in &mut rows {
+        // Refresh each row from its run's status.json / run.json.
+        let status = read_json(&row.run_id, "status.json");
+        let run = read_json(&row.run_id, "run.json");
+        if let Some(run) = run {
+            row.state = BatchRowState::Done;
+            row.verdict = run
+                .get("verdict")
+                .and_then(|v| serde_json::from_value(v.clone()).ok());
+        } else if let Some(st) = status {
+            match st["state"].as_str().unwrap_or("queued") {
+                "error" => {
+                    row.state = BatchRowState::Error;
+                    row.error = st
+                        .get("error")
+                        .and_then(|e| e.as_str())
+                        .map(|s| s.chars().take(300).collect());
+                }
+                "running" => row.state = BatchRowState::Running,
+                _ => row.state = BatchRowState::Pending,
+            }
+        }
+    }
+    Json(batch::json(id, &rows)).into_response()
+}
+
+fn read_json_file(path: &std::path::Path) -> Option<serde_json::Value> {
+    let s = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&s).ok()
 }
