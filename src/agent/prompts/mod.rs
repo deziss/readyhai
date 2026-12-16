@@ -15,6 +15,7 @@
 pub mod attestation;
 pub mod discovery;
 pub mod juror;
+pub mod overrides;
 pub mod plan;
 pub mod react;
 pub mod recon;
@@ -26,6 +27,7 @@ pub mod tests;
 pub use attestation::*;
 pub use discovery::*;
 pub use juror::*;
+pub use overrides::*;
 pub use plan::*;
 pub use react::*;
 pub use recon::*;

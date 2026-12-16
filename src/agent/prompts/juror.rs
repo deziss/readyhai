@@ -1,5 +1,6 @@
 //! Contextual Taint Tracing Juror Prompt Templates for False Positive Elimination and Diff Patch Generation.
 
+use super::overrides::{PromptId, resolve_prompt};
 use super::{PromptBuilder, TAINT_JUROR_ROLE, system_with_fencing_preamble};
 
 /// JSON schema expected from the Contextual Taint Juror.
@@ -11,8 +12,15 @@ pub const TAINT_JUROR_JSON_SCHEMA: &str = r#"{
   "explanation": "Direct interpolation of unsanitized query parameter into SQL query string constitutes exploitable SQL injection."
 }"#;
 
-/// Builds the system prompt for the Taint Juror.
+/// Builds the system prompt for the Taint Juror. Resolves the operator override
+/// (`<prompts-dir>/taint_juror.md`); byte-identical to [`default_taint_juror_system_prompt`]
+/// when no override exists.
 pub fn build_taint_juror_system_prompt() -> String {
+    resolve_prompt(PromptId::TaintJuror, &default_taint_juror_system_prompt())
+}
+
+/// The compiled-in taint juror system prompt, with no override resolution.
+pub fn default_taint_juror_system_prompt() -> String {
     let mut sys = system_with_fencing_preamble(TAINT_JUROR_ROLE);
     sys.push_str("\n\nReturn ONLY valid JSON matching this schema:\n");
     sys.push_str(TAINT_JUROR_JSON_SCHEMA);

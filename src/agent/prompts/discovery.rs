@@ -1,5 +1,6 @@
 //! Semantic Discoverer Prompt Templates for Shadow API and Parameter Schema Prediction.
 
+use super::overrides::{PromptId, resolve_prompt};
 use super::{PromptBuilder, SEMANTIC_DISCOVERER_ROLE, system_with_fencing_preamble};
 
 /// JSON schema expected from the semantic route discoverer.
@@ -13,8 +14,18 @@ pub const SEMANTIC_ROUTES_JSON_SCHEMA: &str = r#"[
   }
 ]"#;
 
-/// Builds the system prompt for semantic route discovery.
+/// Builds the system prompt for semantic route discovery. Resolves the operator override
+/// (`<prompts-dir>/semantic_discovery.md`); byte-identical to
+/// [`default_semantic_discovery_system_prompt`] when no override exists.
 pub fn build_semantic_discovery_system_prompt() -> String {
+    resolve_prompt(
+        PromptId::SemanticDiscovery,
+        &default_semantic_discovery_system_prompt(),
+    )
+}
+
+/// The compiled-in semantic discovery system prompt, with no override resolution.
+pub fn default_semantic_discovery_system_prompt() -> String {
     let mut sys = system_with_fencing_preamble(SEMANTIC_DISCOVERER_ROLE);
     sys.push_str("\n\nReturn ONLY a valid JSON array matching this schema:\n");
     sys.push_str(SEMANTIC_ROUTES_JSON_SCHEMA);

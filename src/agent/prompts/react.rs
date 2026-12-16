@@ -1,5 +1,6 @@
 //! Adaptive Mutator Prompt Templates for OODA Anomaly Payload Synthesis.
 
+use super::overrides::{PromptId, resolve_prompt};
 use super::{ADAPTIVE_MUTATOR_ROLE, PromptBuilder, system_with_fencing_preamble};
 
 /// JSON schema expected from the Adaptive Mutator.
@@ -20,8 +21,18 @@ pub const ADAPTIVE_MUTATOR_JSON_SCHEMA: &str = r#"{
   ]
 }"#;
 
-/// Builds the system prompt for the Adaptive Mutator.
+/// Builds the system prompt for the Adaptive Mutator. Resolves the operator override
+/// (`<prompts-dir>/adaptive_mutator.md`) first; byte-identical to
+/// [`default_adaptive_mutator_system_prompt`] when no override exists.
 pub fn build_adaptive_mutator_system_prompt() -> String {
+    resolve_prompt(
+        PromptId::AdaptiveMutator,
+        &default_adaptive_mutator_system_prompt(),
+    )
+}
+
+/// The compiled-in Adaptive Mutator system prompt, with no override resolution.
+pub fn default_adaptive_mutator_system_prompt() -> String {
     let mut sys = system_with_fencing_preamble(ADAPTIVE_MUTATOR_ROLE);
     sys.push_str("\n\nReturn ONLY valid JSON matching this schema:\n");
     sys.push_str(ADAPTIVE_MUTATOR_JSON_SCHEMA);

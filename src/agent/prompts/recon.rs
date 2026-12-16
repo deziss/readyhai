@@ -1,5 +1,6 @@
 //! Reconnaissance Profiler & Dynamic Directives Prompt Templates.
 
+use super::overrides::{PromptId, resolve_prompt};
 use super::{
     DIRECTIVES_SYNTHESIZER_ROLE, PromptBuilder, RECON_PROFILER_ROLE, system_with_fencing_preamble,
 };
@@ -22,16 +23,33 @@ pub const RECON_PROFILER_JSON_SCHEMA: &str = r#"{
   "summary": "string"
 }"#;
 
-/// Builds the system prompt for dynamic directives synthesis.
+/// Builds the system prompt for dynamic directives synthesis. Resolves the operator override
+/// (`<prompts-dir>/directives.md`); byte-identical to [`default_directives_system_prompt`] when
+/// no override exists.
 pub fn build_directives_system_prompt() -> String {
+    resolve_prompt(PromptId::Directives, &default_directives_system_prompt())
+}
+
+/// The compiled-in directives system prompt, with no override resolution.
+pub fn default_directives_system_prompt() -> String {
     let mut sys = system_with_fencing_preamble(DIRECTIVES_SYNTHESIZER_ROLE);
     sys.push_str("\n\nReturn ONLY valid JSON matching this schema:\n");
     sys.push_str(DIRECTIVES_JSON_SCHEMA);
     sys
 }
 
-/// Builds the system prompt for target reconnaissance profiling.
+/// Builds the system prompt for target reconnaissance profiling. Resolves the operator override
+/// (`<prompts-dir>/recon_profiler.md`); byte-identical to
+/// [`default_recon_profiler_system_prompt`] when no override exists.
 pub fn build_recon_profiler_system_prompt() -> String {
+    resolve_prompt(
+        PromptId::ReconProfiler,
+        &default_recon_profiler_system_prompt(),
+    )
+}
+
+/// The compiled-in recon profiler system prompt, with no override resolution.
+pub fn default_recon_profiler_system_prompt() -> String {
     let mut sys = system_with_fencing_preamble(RECON_PROFILER_ROLE);
     sys.push_str("\n\nReturn ONLY valid JSON matching this schema:\n");
     sys.push_str(RECON_PROFILER_JSON_SCHEMA);

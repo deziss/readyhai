@@ -1,5 +1,6 @@
 //! Software Factory Attestation and Readiness Gate Prompt Templates.
 
+use super::overrides::{PromptId, resolve_prompt};
 use super::{
     FACTORY_ATTESTER_ROLE, PromptBuilder, READINESS_GATE_ROLE, system_with_fencing_preamble,
 };
@@ -24,16 +25,36 @@ pub const READINESS_GATE_JSON_SCHEMA: &str = r#"{
   "evidence_score": 88
 }"#;
 
-/// Builds the system prompt for the Software Factory Attestation Officer.
+/// Builds the system prompt for the Software Factory Attestation Officer. Resolves the operator
+/// override (`<prompts-dir>/factory_attestation.md`); byte-identical to
+/// [`default_factory_attestation_system_prompt`] when no override exists.
 pub fn build_factory_attestation_system_prompt() -> String {
+    resolve_prompt(
+        PromptId::FactoryAttestation,
+        &default_factory_attestation_system_prompt(),
+    )
+}
+
+/// The compiled-in attestation system prompt, with no override resolution.
+pub fn default_factory_attestation_system_prompt() -> String {
     let mut sys = system_with_fencing_preamble(FACTORY_ATTESTER_ROLE);
     sys.push_str("\n\nReturn ONLY valid JSON matching this schema:\n");
     sys.push_str(FACTORY_ATTESTATION_JSON_SCHEMA);
     sys
 }
 
-/// Builds the system prompt for the Readiness Gate Reviewer.
+/// Builds the system prompt for the Readiness Gate Reviewer. Resolves the operator override
+/// (`<prompts-dir>/readiness_gate.md`); byte-identical to [`default_readiness_gate_system_prompt`]
+/// when no override exists.
 pub fn build_readiness_gate_system_prompt() -> String {
+    resolve_prompt(
+        PromptId::ReadinessGate,
+        &default_readiness_gate_system_prompt(),
+    )
+}
+
+/// The compiled-in readiness gate system prompt, with no override resolution.
+pub fn default_readiness_gate_system_prompt() -> String {
     let mut sys = system_with_fencing_preamble(READINESS_GATE_ROLE);
     sys.push_str("\n\nReturn ONLY valid JSON matching this schema:\n");
     sys.push_str(READINESS_GATE_JSON_SCHEMA);

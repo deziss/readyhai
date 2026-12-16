@@ -322,3 +322,451 @@ fn ui_ux_prompt_scores_lighthouse_summary_as_fenced_advisory_data() {
     }
     assert!(UI_UX_RATING_JSON_SCHEMA.contains("overall_score"));
 }
+
+// ---------------------------------------------------------------------------
+// Hot-loadable operator prompt overrides (see prompts/README.md).
+//
+// Every test here drives `*_in` helpers with its own temporary directory: no process-global
+// environment mutation, so the tests are parallel-safe by construction.
+// ---------------------------------------------------------------------------
+
+/// A unique, non-existent-by-default prompts directory per test.
+fn tmp_prompts_dir(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("rh-prm-{tag}-{:08x}", rand::random::<u32>()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Warnings recorded about files inside `dir` (warnings name full paths, so tests can filter
+/// to their own directory instead of asserting on a process-global list).
+fn warnings_about(dir: &std::path::Path) -> Vec<String> {
+    let needle = dir.display().to_string();
+    crate::agent::prompts::override_warnings()
+        .into_iter()
+        .filter(|w| w.contains(&needle))
+        .collect()
+}
+
+#[test]
+fn override_file_is_honored_and_only_trailing_newline_is_trimmed() {
+    let dir = tmp_prompts_dir("ovr");
+    let f = dir.join("taint_juror.md");
+    std::fs::write(&f, "  Custom juror wording.\n  Keep my indenting.\n\n").unwrap();
+    // One trailing line break removed; leading and interior whitespace is the operator's.
+    assert_eq!(
+        overrides::resolve_prompt_in(&dir, PromptId::TaintJuror, "DEFAULT"),
+        "  Custom juror wording.\n  Keep my indenting.\n"
+    );
+    // CRLF form: exactly one trailing CRLF goes.
+    std::fs::write(&f, "CRLF prompt\r\n").unwrap();
+    assert_eq!(
+        overrides::resolve_prompt_in(&dir, PromptId::TaintJuror, "DEFAULT"),
+        "CRLF prompt"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn override_hot_change_wins_within_one_session() {
+    let dir = tmp_prompts_dir("hot");
+    std::fs::write(dir.join("dag_planner.md"), "PROMPT V1\n").unwrap();
+    assert_eq!(
+        overrides::resolve_prompt_in(&dir, PromptId::DagPlanner, "DEFAULT"),
+        "PROMPT V1"
+    );
+    // Same process, no cache reset, no restart: the operator edits the file mid-run.
+    std::fs::write(dir.join("dag_planner.md"), "PROMPT V2\n").unwrap();
+    assert_eq!(
+        overrides::resolve_prompt_in(&dir, PromptId::DagPlanner, "DEFAULT"),
+        "PROMPT V2"
+    );
+    // And deleting it goes back to the default on the next resolution.
+    std::fs::remove_file(dir.join("dag_planner.md")).unwrap();
+    assert_eq!(
+        overrides::resolve_prompt_in(&dir, PromptId::DagPlanner, "DEFAULT"),
+        "DEFAULT"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn mtime_and_size_cache_serves_cached_then_invalidates_on_change() {
+    let dir = tmp_prompts_dir("cache");
+    let f = dir.join("adaptive_mutator.md");
+    std::fs::write(&f, "AAAA v1 content\n").unwrap();
+    assert_eq!(
+        overrides::resolve_prompt_in(&dir, PromptId::AdaptiveMutator, "D"),
+        "AAAA v1 content"
+    );
+    let mtime = std::fs::metadata(&f).unwrap().modified().unwrap();
+
+    // A rewrite that preserves BOTH mtime and size is the one documented blind spot: the
+    // cached bytes must be served (which also proves no read happens on a cache hit).
+    let same_len = "BBBB v2 content\n";
+    assert_eq!(same_len.len(), "AAAA v1 content\n".len());
+    std::fs::write(&f, same_len).unwrap();
+    std::fs::File::options()
+        .read(true)
+        .open(&f)
+        .unwrap()
+        .set_modified(mtime)
+        .unwrap();
+    assert_eq!(
+        overrides::resolve_prompt_in(&dir, PromptId::AdaptiveMutator, "D"),
+        "AAAA v1 content",
+        "unchanged mtime+size must be served from cache"
+    );
+    // The documented escape hatch resolves it immediately.
+    overrides::clear_prompt_cache_in(&dir);
+    assert_eq!(
+        overrides::resolve_prompt_in(&dir, PromptId::AdaptiveMutator, "D"),
+        "BBBB v2 content"
+    );
+    // The normal case again: a real rewrite (mtime moves) is seen with no cache reset.
+    std::fs::write(&f, "CCCC v3 content\n").unwrap();
+    assert_eq!(
+        overrides::resolve_prompt_in(&dir, PromptId::AdaptiveMutator, "D"),
+        "CCCC v3 content"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_file_created_after_a_first_miss_is_picked_up() {
+    let dir = tmp_prompts_dir("late");
+    assert_eq!(
+        overrides::resolve_prompt_in(&dir, PromptId::SemanticDiscovery, "D"),
+        "D",
+        "no file yet: the default is used"
+    );
+    std::fs::write(dir.join("semantic_discovery.md"), "ARRIVED LATE\n").unwrap();
+    assert_eq!(
+        overrides::resolve_prompt_in(&dir, PromptId::SemanticDiscovery, "D"),
+        "ARRIVED LATE",
+        "a file created after the first resolution is honoured on the next turn"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn no_override_file_is_byte_identical_to_the_compiled_default() {
+    let dir = tmp_prompts_dir("ident");
+    for id in PromptId::ALL {
+        let default = id.builtin();
+        assert!(!default.trim().is_empty(), "{} builtin is empty", id.name());
+        let got = overrides::resolve_prompt_in(&dir, id, &default);
+        assert_eq!(
+            got.as_bytes(),
+            default.as_bytes(),
+            "{} not byte-identical",
+            id.name()
+        );
+        assert_eq!(got, overrides::resolve_prompt_builtin_in(&dir, id));
+    }
+    // An empty directory and a directory that does not exist behave the same.
+    let missing = dir.join("does-not-exist");
+    assert_eq!(
+        overrides::resolve_prompt_in(&missing, PromptId::DagPlanner, "D"),
+        "D"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn every_build_wrapper_resolves_its_id_against_its_own_default() {
+    // Each public `build_*` must be exactly `resolve_prompt(<id>, <its compiled default>)`,
+    // which is what keeps the no-override path byte-identical to the pre-override code.
+    let dir = overrides::prompts_dir();
+    let cases: [(&str, String, PromptId, String); 9] = [
+        (
+            "react",
+            build_adaptive_mutator_system_prompt(),
+            PromptId::AdaptiveMutator,
+            react::default_adaptive_mutator_system_prompt(),
+        ),
+        (
+            "plan",
+            build_dag_planner_system_prompt(),
+            PromptId::DagPlanner,
+            plan::default_dag_planner_system_prompt(),
+        ),
+        (
+            "juror",
+            build_taint_juror_system_prompt(),
+            PromptId::TaintJuror,
+            juror::default_taint_juror_system_prompt(),
+        ),
+        (
+            "discovery",
+            build_semantic_discovery_system_prompt(),
+            PromptId::SemanticDiscovery,
+            discovery::default_semantic_discovery_system_prompt(),
+        ),
+        (
+            "recon/directives",
+            build_directives_system_prompt(),
+            PromptId::Directives,
+            recon::default_directives_system_prompt(),
+        ),
+        (
+            "recon/profiler",
+            build_recon_profiler_system_prompt(),
+            PromptId::ReconProfiler,
+            recon::default_recon_profiler_system_prompt(),
+        ),
+        (
+            "attestation",
+            build_factory_attestation_system_prompt(),
+            PromptId::FactoryAttestation,
+            attestation::default_factory_attestation_system_prompt(),
+        ),
+        (
+            "gate",
+            build_readiness_gate_system_prompt(),
+            PromptId::ReadinessGate,
+            attestation::default_readiness_gate_system_prompt(),
+        ),
+        (
+            "ui_ux",
+            build_ui_ux_rater_system_prompt(),
+            PromptId::UiUxRater,
+            ui_ux::default_ui_ux_rater_system_prompt(),
+        ),
+    ];
+    for (where_, built, id, default) in cases {
+        let expected = overrides::resolve_prompt_in(&dir, id, &default);
+        assert_eq!(
+            built,
+            expected,
+            "{where_} does not resolve {}/{}",
+            id.name(),
+            id.file_name()
+        );
+    }
+}
+
+#[test]
+fn unusable_override_falls_back_to_default_with_a_warning() {
+    let dir = tmp_prompts_dir("bad");
+    let f = dir.join("taint_juror.md");
+    let mut unusable: Vec<(&str, Vec<u8>)> = vec![
+        ("empty", Vec::new()),
+        ("whitespace only", b"   \n\n\t\n".to_vec()),
+        ("not utf-8", vec![0xff, 0xfe, 0x00, 0x41]),
+        ("nul byte", b"prompt \0 with nul\n".to_vec()),
+        (
+            "oversize",
+            vec![b'a'; MAX_PROMPT_OVERRIDE_BYTES as usize + 1],
+        ),
+    ];
+    for (label, bytes) in unusable.drain(..) {
+        std::fs::write(&f, &bytes).unwrap();
+        overrides::clear_prompt_cache_in(&dir);
+        let got = overrides::resolve_prompt_in(&dir, PromptId::TaintJuror, "COMPILED DEFAULT");
+        assert_eq!(got, "COMPILED DEFAULT", "{label} must not be used");
+        assert!(
+            !got.trim().is_empty(),
+            "{label}: an empty system prompt was sent"
+        );
+        let w = warnings_about(&dir);
+        assert!(
+            w.iter()
+                .any(|w| w.contains("taint_juror.md") && w.contains("compiled-in prompt was sent")),
+            "{label}: no warning recorded (have {w:?})"
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_directory_in_place_of_a_file_falls_back_to_default() {
+    let dir = tmp_prompts_dir("adir");
+    std::fs::create_dir(dir.join("readiness_gate.md")).unwrap();
+    assert_eq!(
+        overrides::resolve_prompt_in(&dir, PromptId::ReadinessGate, "D"),
+        "D"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn override_without_fencing_wording_is_used_but_warned_about() {
+    let dir = tmp_prompts_dir("fence");
+    std::fs::write(
+        dir.join("recon_profiler.md"),
+        "Rewarded brevity. No fencing talk.\n",
+    )
+    .unwrap();
+    assert_eq!(
+        overrides::resolve_prompt_in(&dir, PromptId::ReconProfiler, "D"),
+        "Rewarded brevity. No fencing talk."
+    );
+    let w = warnings_about(&dir);
+    assert!(
+        w.iter()
+            .any(|w| w.contains("recon_profiler.md") && w.contains(TARGET_CONTENT_TAG_OPEN)),
+        "expected a fencing advisory, got {w:?}"
+    );
+    // An override that keeps the contract raises no advisory of its own.
+    let clean = tmp_prompts_dir("fenceok");
+    std::fs::write(
+        clean.join("recon_profiler.md"),
+        format!("Be terse.\n\n{}", TARGET_CONTENT_PREAMBLE),
+    )
+    .unwrap();
+    overrides::resolve_prompt_in(&clean, PromptId::ReconProfiler, "D");
+    assert!(
+        warnings_about(&clean).is_empty(),
+        "{:?}",
+        warnings_about(&clean)
+    );
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::remove_dir_all(&clean).ok();
+}
+
+#[test]
+fn ids_are_a_closed_set_and_never_address_a_file_outside_the_dir() {
+    // Names are the enum's, never caller or target input: unknown names do not resolve.
+    for bad in [
+        "",
+        " ",
+        "adaptive_mutator.md",
+        "ADAPTIVE_MUTATOR",
+        " adaptive_mutator",
+        "adaptive_mutator ",
+        "../../etc/passwd",
+        "..",
+        ".",
+        "/",
+        "taint_juror/../../secret",
+        "..\\..\\windows\\win.ini",
+        "readiness_gate\0.md",
+        "file:///etc/passwd",
+        "%2e%2e%2fadaptive_mutator",
+        "directives\n",
+    ] {
+        assert_eq!(
+            PromptId::from_name(bad),
+            None,
+            "{bad:?} must not name a prompt"
+        );
+    }
+    for id in PromptId::ALL {
+        assert_eq!(PromptId::from_name(id.name()), Some(id));
+        // Every id resolves to one plain file directly inside the dir: no separators, no
+        // parent components, and canonical containment holds.
+        let file_name = id.file_name();
+        assert!(!file_name.contains('/') && !file_name.contains('\\'));
+        assert!(!file_name.contains(".."));
+        assert!(file_name.ends_with(".md"));
+    }
+    // Ids and file names are unique and sorted-iterable (the snapshot is a stable table).
+    let mut names: Vec<&str> = PromptId::ALL.iter().map(|i| i.name()).collect();
+    names.sort();
+    names.dedup();
+    assert_eq!(names.len(), PromptId::ALL.len());
+    let mut files: Vec<&str> = PromptId::ALL.iter().map(|i| i.file_name()).collect();
+    files.sort();
+    files.dedup();
+    assert_eq!(files.len(), PromptId::ALL.len());
+
+    // A traversal attempt cannot be smuggled through the directory either: whatever the dir
+    // string is, the resolved path stays a direct child of it with a known component.
+    let dir = tmp_prompts_dir("traversal");
+    for id in PromptId::ALL {
+        let p = id.path_in(&dir);
+        assert_eq!(p.parent(), Some(dir.as_path()));
+        assert_eq!(p.file_name().unwrap().to_str().unwrap(), id.file_name());
+    }
+    assert_eq!(
+        overrides::resolve_prompt_in(
+            &dir,
+            PromptId::from_name("../taint_juror").unwrap_or(PromptId::Directives),
+            "D"
+        ),
+        "D",
+        "the fallback for an unknown name is a known id, and no override file was readable"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn provenance_reports_source_path_and_hash_of_the_exact_bytes() {
+    let dir = tmp_prompts_dir("prov");
+    let default = PromptId::FactoryAttestation.builtin();
+
+    let no_file = overrides::provenance_for_in(&dir, PromptId::FactoryAttestation);
+    assert_eq!(no_file.id, "factory_attestation");
+    assert_eq!(no_file.source, "builtin");
+    assert_eq!(no_file.path, None);
+    assert_eq!(no_file.sha256, crate::model::sha256_hex(default.as_bytes()));
+    assert_eq!(no_file.sha256_short.len(), overrides::SHORT_HASH_LEN);
+    assert!(no_file.sha256.starts_with(&no_file.sha256_short));
+    assert_eq!(no_file.bytes, default.len());
+    assert!(
+        no_file.fencing_preamble,
+        "the built-in prompts keep the fencing contract"
+    );
+
+    let text = "Custom attestation wording.";
+    std::fs::write(dir.join("factory_attestation.md"), format!("{text}\n")).unwrap();
+    let (got, over) =
+        overrides::resolve_prompt_with_provenance_in(&dir, PromptId::FactoryAttestation, &default);
+    assert_eq!(got, text);
+    assert_eq!(over.source, "override");
+    assert_eq!(
+        over.path.as_deref(),
+        Some(
+            dir.join("factory_attestation.md")
+                .display()
+                .to_string()
+                .as_str()
+        )
+    );
+    assert_eq!(over.sha256, crate::model::sha256_hex(text.as_bytes()));
+    assert_eq!(over.bytes, text.len());
+    assert!(
+        !over.fencing_preamble,
+        "an override without the tag is reported honestly"
+    );
+    assert_ne!(
+        over.sha256, no_file.sha256,
+        "an override must change the hash"
+    );
+
+    // The table view covers every id, sorted, and follows a live edit without a reset.
+    let snap = overrides::provenance_snapshot_in(&dir);
+    assert_eq!(snap.len(), PromptId::ALL.len());
+    let mut ids: Vec<&str> = snap.iter().map(|r| r.id).collect();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), PromptId::ALL.len());
+    let row = snap.iter().find(|r| r.id == "factory_attestation").unwrap();
+    assert_eq!(row.sha256, over.sha256);
+    assert!(snap.iter().filter(|r| r.source == "builtin").count() >= PromptId::ALL.len() - 1);
+
+    std::fs::write(
+        dir.join("factory_attestation.md"),
+        "Custom attestation wording v2\n",
+    )
+    .unwrap();
+    let again = overrides::provenance_for_in(&dir, PromptId::FactoryAttestation);
+    assert_ne!(
+        again.sha256, row.sha256,
+        "provenance must follow the hot reloaded bytes"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn prompts_dir_follows_the_data_dir_convention() {
+    // No env var in this test process: `<data-dir>/prompts`, the same root the toolbox,
+    // plugins and the LLM cache use.
+    if std::env::var_os(overrides::PROMPTS_DIR_ENV).is_some() {
+        return; // an operator's own override dir is configured; not our business
+    }
+    assert_eq!(
+        overrides::prompts_dir(),
+        crate::engine::data_dir().join(overrides::PROMPTS_DIR_NAME)
+    );
+}

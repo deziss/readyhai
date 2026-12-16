@@ -6,6 +6,7 @@
 
 use serde_json::json;
 
+use super::overrides::{PromptId, resolve_prompt};
 use super::{PromptBuilder, UI_UX_RATER_ROLE, system_with_fencing_preamble};
 
 /// JSON schema expected from the UI/UX vision rater. Scores are integers 0-100.
@@ -46,8 +47,15 @@ pub const UI_UX_DIMENSIONS: [&str; 7] = [
     "navigation_and_flow",
 ];
 
-/// Builds the system prompt for the vision UI/UX rater.
+/// Builds the system prompt for the vision UI/UX rater. Resolves the operator override
+/// (`<prompts-dir>/ui_ux_rater.md`); byte-identical to
+/// [`default_ui_ux_rater_system_prompt`] when no override exists.
 pub fn build_ui_ux_rater_system_prompt() -> String {
+    resolve_prompt(PromptId::UiUxRater, &default_ui_ux_rater_system_prompt())
+}
+
+/// The compiled-in UI/UX rater system prompt, with no override resolution.
+pub fn default_ui_ux_rater_system_prompt() -> String {
     let mut sys = system_with_fencing_preamble(UI_UX_RATER_ROLE);
     sys.push_str(
         "\n\nScore every rubric dimension 0-100, then derive ui_score (visual \

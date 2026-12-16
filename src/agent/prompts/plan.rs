@@ -1,5 +1,6 @@
 //! Attack DAG Planner Prompt Templates for Stateful Multi-Step Scenario Synthesis.
 
+use super::overrides::{PromptId, resolve_prompt};
 use super::{DAG_PLANNER_ROLE, PromptBuilder, system_with_fencing_preamble};
 
 /// JSON schema expected from the DagPlanner.
@@ -26,8 +27,15 @@ pub const ATTACK_DAG_JSON_SCHEMA: &str = r#"{
   ]
 }"#;
 
-/// Builds the system prompt for Attack DAG synthesis.
+/// Builds the system prompt for Attack DAG synthesis. Resolves the operator override
+/// (`<prompts-dir>/dag_planner.md`); byte-identical to [`default_dag_planner_system_prompt`]
+/// when no override exists.
 pub fn build_dag_planner_system_prompt() -> String {
+    resolve_prompt(PromptId::DagPlanner, &default_dag_planner_system_prompt())
+}
+
+/// The compiled-in DAG planner system prompt, with no override resolution.
+pub fn default_dag_planner_system_prompt() -> String {
     let mut sys = system_with_fencing_preamble(DAG_PLANNER_ROLE);
     sys.push_str("\n\nReturn ONLY valid JSON matching this schema:\n");
     sys.push_str(ATTACK_DAG_JSON_SCHEMA);
