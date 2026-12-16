@@ -754,3 +754,13 @@ tr.rh-lift:hover {
 [data-motion="off"] .rh-timeline-bar:active {
   transform: none;
 }
+
+/* Rail icon-collapse transition follows the same kill switches as everything else. */
+@media (prefers-reduced-motion: reduce) {
+  .rh-rail-toggle-icon {
+    transition-duration: 0.01ms !important;
+  }
+}
+[data-motion="off"] .rh-rail-toggle-icon {
+  transition-duration: 0.01ms !important;
+}

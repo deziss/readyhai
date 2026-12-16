@@ -6,9 +6,11 @@ vi.mock("@/lib/cache", () => ({
   useCachedApi: () => ({ data: { status: "online", model: "qwen3.8-flash-next", provider: "vllm", latency_ms: 42 } }),
 }));
 
+const setPref = vi.fn();
 vi.mock("@/lib/prefs", () => ({
   pollIntervalMs: () => null,
-  usePrefs: () => ({}),
+  usePrefs: () => ({ theme: "dark", density: "comfortable", motion: true }),
+  setPref: (...args: unknown[]) => setPref(...args),
 }));
 
 vi.mock("./QuickToggles", () => ({
@@ -19,40 +21,37 @@ vi.mock("./ApiTokenSettings", () => ({
   ApiTokenSettings: () => <div data-testid="api-token-settings" />,
 }));
 
-describe("Header navigation", () => {
-  it("renders primary tabs and moves secondary views into the More dropdown", () => {
-    const onViewChange = vi.fn();
-    render(
-      <Header
-        currentTarget="http://localhost:3000"
-        activeView="dashboard"
-        onViewChange={onViewChange}
-        scansCount={4}
-      />
-    );
+describe("Header topbar (phase 1B)", () => {
+  it("no longer renders view tabs: navigation belongs to the rail", () => {
+    render(<Header currentTarget="http://localhost:3000" />);
+    expect(screen.queryByRole("button", { name: "Dashboard" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "More" })).toBeNull();
+  });
 
-    expect(screen.getByRole("button", { name: "Dashboard" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Agent studio" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "UI & UX" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /Scans/i })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Vulns" })).toBeTruthy();
+  it("shows the target chip and hands clicks to the caller", () => {
+    const onTargetClick = vi.fn();
+    render(<Header currentTarget="http://localhost:3000" onTargetClick={onTargetClick} />);
+    const chip = screen.getByRole("button", { name: /Target/ });
+    expect(chip.textContent).toContain("localhost:3000");
+    fireEvent.click(chip);
+    expect(onTargetClick).toHaveBeenCalledTimes(1);
+  });
 
-    // Secondary items are hidden until More is clicked
-    expect(screen.queryByRole("menuitem", { name: "Network lab" })).toBeNull();
+  it("cycles the theme from the topbar toggle", () => {
+    render(<Header currentTarget="" />);
+    fireEvent.click(screen.getByRole("button", { name: /Colour theme: Dark/ }));
+    expect(setPref).toHaveBeenCalledWith("theme", "light");
+  });
 
-    fireEvent.click(screen.getByRole("button", { name: "More" }));
+  it("toggles motion from the topbar", () => {
+    render(<Header currentTarget="" />);
+    fireEvent.click(screen.getByRole("button", { name: /Animations on/ }));
+    expect(setPref).toHaveBeenCalledWith("motion", false);
+  });
 
-    expect(screen.getByRole("menuitem", { name: "Network lab" })).toBeTruthy();
-    expect(screen.getByRole("menuitem", { name: "Toolbox" })).toBeTruthy();
-    expect(screen.getByRole("menuitem", { name: "Fleet" })).toBeTruthy();
-    expect(screen.getByRole("menuitem", { name: "Settings" })).toBeTruthy();
-    expect(screen.getByRole("menuitem", { name: "Docs" })).toBeTruthy();
-
-    fireEvent.click(screen.getByRole("menuitem", { name: "Network lab" }));
-    expect(onViewChange).toHaveBeenCalledWith("network_lab");
-
-    fireEvent.click(screen.getByRole("button", { name: "More" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "Toolbox" }));
-    expect(onViewChange).toHaveBeenCalledWith("toolbox");
+  it("reveals model details from the status chip", () => {
+    render(<Header currentTarget="" />);
+    fireEvent.click(screen.getByRole("button", { name: /Model/ }));
+    expect(screen.getByText("qwen3.8-flash-next")).toBeTruthy();
   });
 });

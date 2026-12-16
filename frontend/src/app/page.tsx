@@ -2,6 +2,9 @@
 
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { Header, SaaSViewMode } from "@/components/Header";
+import NavRail from "@/components/NavRail";
+import { KeyLegend } from "@/components/KeyLegend";
+import { NAV_ITEMS, isTypingTarget, useRailCollapsed } from "@/lib/ui-nav";
 import { Composer } from "@/components/Composer";
 import { ToolCallList, buildStages, type StageState } from "@/components/ToolCallList";
 import { SideCanvas } from "@/components/SideCanvas";
@@ -21,7 +24,7 @@ import { AgentAllSectionsPanel } from "@/components/AgentAllSectionsPanel";
 import DashboardView from "@/components/DashboardView";
 import { apiRequest, errorText, notify } from "@/lib/api";
 import { invalidate, useCachedApi } from "@/lib/cache";
-import { initPrefs, pollIntervalMs, usePrefs } from "@/lib/prefs";
+import { initPrefs, pollIntervalMs, PREF_CHOICES, setPref, usePrefs } from "@/lib/prefs";
 import { CACHE_KEYS } from "@/lib/dashboard";
 import { useSectionQueue } from "@/lib/sectionQueue";
 import type { SectionTask } from "@/types/sectionQueue";
@@ -56,6 +59,73 @@ export default function Home() {
   // not to configure a run. prefs.landingView honours anyone who prefers the Studio.
   const prefs = usePrefs();
   const [activeView, setActiveView] = useState<SaaSViewMode>(prefs.landingView);
+
+  // Rail icon-collapse is page state: the NavRail renders it and the `b` shortcut mutates it.
+  // toggle is a stable callback (module-level store), safe in the shortcut effect's deps.
+  const { collapsed: railCollapsed, toggle: toggleRail } = useRailCollapsed();
+
+  /*
+   * Global shortcuts (FINALIST spec): t cycles the theme, b folds the rail, and a "g" chord
+   * jumps to a view (g d = Dashboard, keys per nav item). They stay silent while an input,
+   * textarea or menu owns the caret or a modifier is held, so nothing fires mid-typing.
+   */
+  useEffect(() => {
+    let gPendingUntil = 0;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (isTypingTarget(e.target)) return;
+      // While the More-style menus or dialogs hold focus, they own Esc and arrows; we stand down.
+      if (e.shiftKey && e.key !== "?") return;
+      const now = Date.now();
+      if (e.key === "?" || e.key === "Escape") {
+        const legend = document.getElementById("key-legend-popover");
+        if (legend && !legend.hidden) {
+          e.preventDefault();
+          legend.hidden = true;
+          return;
+        }
+        if (e.key === "?") {
+          e.preventDefault();
+          if (legend) legend.hidden = false;
+          return;
+        }
+      }
+      if (e.key === "/") {
+        // "search" in this app begins with the target, which the Studio composer owns.
+        e.preventDefault();
+        setActiveView("studio");
+        requestAnimationFrame(() => document.getElementById("composer-target-url")?.focus());
+        return;
+      }
+      if (now < gPendingUntil) {
+        const item = NAV_ITEMS.find((n) => n.go === e.key.toLowerCase());
+        if (item) {
+          e.preventDefault();
+          setActiveView(item.view);
+        }
+        gPendingUntil = 0;
+        return;
+      }
+      if (e.key === "g") {
+        gPendingUntil = now + 1500;
+        return;
+      }
+      if (e.key === "t") {
+        e.preventDefault();
+        const order = PREF_CHOICES.theme;
+        const cur = document.documentElement.dataset.theme as (typeof order)[number];
+        const idx = order.indexOf(cur);
+        setPref("theme", order[(idx + 1 + order.length) % order.length]);
+        return;
+      }
+      if (e.key === "b") {
+        e.preventDefault();
+        toggleRail();
+      }
+    }
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [toggleRail]);
 
   // Studio Form state
   const [target, setTarget] = useState("https://app-prod.nuhire.in/");
@@ -639,15 +709,26 @@ export default function Home() {
     return null;
   }
 
+  // Number shown as the Studio rail dot: floating tasks still executing plus the agent run.
+  const runningTaskCount =
+    activeTasks.filter((t) => t.status === "running").length + (isRunning ? 1 : 0);
+
   return (
-    <div className="flex h-dvh w-screen flex-col overflow-hidden bg-rh-bg text-rh-text">
-      {/* Global navigation */}
-      <Header
-        currentTarget={target}
+    <div className="flex h-dvh w-screen overflow-hidden bg-rh-bg text-rh-text">
+      {/* Left rail: every view, one click or one g-chord away at every width. */}
+      <NavRail
         activeView={activeView}
         onViewChange={setActiveView}
+        collapsed={railCollapsed}
+        onToggleCollapsed={toggleRail}
+        runningAgentTasks={runningTaskCount}
         scansCount={scansCount}
       />
+
+      {/* The rest of the shell: a thin topbar above the view stack, which keeps its old
+          column-flex layout so none of the persistent mounts below need to change. */}
+      <div className="flex min-w-0 flex-1 flex-col">
+      <Header currentTarget={target} onTargetClick={() => setActiveView("studio")} />
 
       {/* API-token prompt (after a 401) and error notices */}
       <GlobalNotices />
@@ -827,13 +908,24 @@ export default function Home() {
         <SettingsView onBackToStudio={() => setActiveView("studio")} />
       </div>
 
-      {/* 8. Floating task status window */}
-      <FloatingTaskWidget
-        tasks={activeTasks}
-        currentView={activeView}
-        onJumpToView={(view) => setActiveView(view)}
-        onDismiss={handleDismissTask}
-      />
+        {/* ? opens the same key list the Dashboard footer shows, as a card: below xl the
+            footer strip is hidden, so without this the keys would be undiscoverable there. */}
+        <div
+          id="key-legend-popover"
+          hidden
+          className="fixed bottom-4 left-4 z-[60] w-80 rounded-md border border-rh-line bg-rh-surface p-3 text-xs shadow-lg"
+        >
+          <KeyLegend label="Shortcuts" className="flex-wrap gap-y-2" />
+        </div>
+
+        {/* 8. Floating task status window */}
+        <FloatingTaskWidget
+          tasks={activeTasks}
+          currentView={activeView}
+          onJumpToView={(view) => setActiveView(view)}
+          onDismiss={handleDismissTask}
+        />
+      </div>
     </div>
   );
 }

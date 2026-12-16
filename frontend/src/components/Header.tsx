@@ -1,24 +1,19 @@
 "use client";
 
-import { useState, useRef, useEffect } from "react";
-import {
-  Activity,
-  BookOpen,
-  Bug,
-  ChevronDown,
-  Cpu,
-  Globe,
-  LayoutDashboard,
-  LayoutTemplate,
-  Settings,
-  ShieldCheck,
-  TrendingUp,
-  Wrench,
-} from "lucide-react";
+import { Globe } from "lucide-react";
 import { useCachedApi } from "@/lib/cache";
-import { pollIntervalMs, usePrefs } from "@/lib/prefs";
+import { pollIntervalMs, setPref, usePrefs } from "@/lib/prefs";
+import type { ThemeMode } from "@/lib/prefs";
 import { ApiTokenSettings } from "./ApiTokenSettings";
 import { QuickToggles } from "./QuickToggles";
+import { useState } from "react";
+
+/**
+ * The topbar. Since phase 1B the views live in the left rail (NavRail); this strip carries only
+ * context and controls: the target chip (click = edit it where you launched), model status, and
+ * the instant theme/motion toggles. `SaaSViewMode` stays exported here: it names the app's views,
+ * not this component's tabs, and half the components import it from this module.
+ */
 
 export type SaaSViewMode =
   | "dashboard"
@@ -34,213 +29,141 @@ export type SaaSViewMode =
 
 interface HeaderProps {
   currentTarget: string;
-  activeView: SaaSViewMode;
-  onViewChange: (view: SaaSViewMode) => void;
-  scansCount?: number;
+  onTargetClick?: () => void;
 }
 
-const PRIMARY_NAV_ITEMS: { id: string; view: SaaSViewMode; label: string; icon: typeof Cpu }[] = [
-  { id: "nav-tab-dashboard", view: "dashboard", label: "Dashboard", icon: LayoutDashboard },
-  { id: "nav-tab-studio", view: "studio", label: "Agent studio", icon: Cpu },
-  { id: "nav-tab-ui-ux", view: "ui_ux", label: "UI & UX", icon: LayoutTemplate },
-  { id: "nav-tab-scans-history", view: "scans_history", label: "Scans", icon: ShieldCheck },
-  { id: "nav-tab-vulns", view: "vulns", label: "Vulns", icon: Bug },
+const BTN =
+  "inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-[6px] border border-rh-line bg-rh-raised/40 text-rh-muted transition-colors hover:bg-rh-raised hover:text-rh-text focus-visible:outline-2 focus-visible:outline-rh-primary";
+
+const THEME_ORDER: { id: ThemeMode; label: string }[] = [
+  { id: "dark", label: "Dark" },
+  { id: "light", label: "Light" },
+  { id: "system", label: "Follow the system" },
 ];
 
-const MORE_NAV_ITEMS: { id: string; view: SaaSViewMode; label: string; icon: typeof Cpu }[] = [
-  { id: "nav-tab-network-lab", view: "network_lab", label: "Network lab", icon: Activity },
-  { id: "nav-tab-toolbox", view: "toolbox", label: "Toolbox", icon: Wrench },
-  { id: "nav-tab-trends", view: "trends", label: "Fleet", icon: TrendingUp },
-  { id: "nav-tab-settings", view: "settings", label: "Settings", icon: Settings },
-];
+function MoonIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z" />
+    </svg>
+  );
+}
+function SunIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <circle cx="12" cy="12" r="4" />
+      <path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
+    </svg>
+  );
+}
+function MonitorIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <rect x="2" y="4" width="20" height="13" rx="2" />
+      <path d="M8 21h8M12 17v4" />
+    </svg>
+  );
+}
 
-export function Header({
-  currentTarget,
-  activeView,
-  onViewChange,
-  scansCount = 0,
-}: HeaderProps) {
+const THEME_ICON: Record<ThemeMode, (p: { className?: string }) => React.ReactElement> = {
+  dark: MoonIcon,
+  light: SunIcon,
+  system: MonitorIcon,
+};
+
+const MotionIcon = ({ paused }: { paused: boolean }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="h-3.5 w-3.5" aria-hidden="true">
+    <path d="M13 2 4 14h6l-1 8 9-12h-6l1-8Z" />
+    {paused && <path d="M4 4l16 16" />}
+  </svg>
+);
+
+export function Header({ currentTarget, onTargetClick }: HeaderProps) {
   const prefs = usePrefs();
-  const [moreOpen, setMoreOpen] = useState(false);
-  const moreRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!moreOpen) return;
-    function onPointerDown(e: MouseEvent) {
-      if (moreRef.current && !moreRef.current.contains(e.target as Node)) {
-        setMoreOpen(false);
-      }
-    }
-    function onKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape") setMoreOpen(false);
-    }
-    document.addEventListener("mousedown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [moreOpen]);
+  const [statusOpen, setStatusOpen] = useState(false);
 
   const status = useCachedApi<{ model?: string; provider?: string; status?: string; latency_ms?: number }>(
     "/api/agent/status",
     { label: "Model status", pollMs: pollIntervalMs(prefs) ?? 15000 }
   );
   const modelStatus = status.data;
-
-  const isOnline = modelStatus?.status === "online";
   const statusKnown = !!modelStatus?.status;
+  const isOnline = modelStatus?.status === "online";
   const dotClass = !statusKnown ? "bg-rh-muted" : isOnline ? "bg-rh-go" : "bg-rh-cond";
-  const latency = typeof modelStatus?.latency_ms === "number" ? ` · ${modelStatus.latency_ms} ms` : "";
+  const latency = typeof modelStatus?.latency_ms === "number" ? `${modelStatus.latency_ms} ms` : "unknown";
 
-  const activeMoreItem = MORE_NAV_ITEMS.find((item) => item.view === activeView);
+  const themeIndex = THEME_ORDER.findIndex((t) => t.id === prefs.theme);
+  const theme = THEME_ORDER[themeIndex] ?? THEME_ORDER[0];
+  const ThemeIcon = THEME_ICON[theme.id];
+  const nextTheme = () => setPref("theme", THEME_ORDER[(themeIndex + 1) % THEME_ORDER.length].id);
 
   return (
-    <header className="z-50 flex h-14 shrink-0 items-center justify-between gap-4 border-b border-rh-line bg-rh-surface px-4">
-      {/* Brand */}
-      <div className="flex shrink-0 items-center gap-2.5">
-        <span
-          className="flex h-8 w-8 items-center justify-center overflow-hidden rounded-md border border-rh-line bg-rh-raised"
-          aria-hidden="true"
-        >
-          <img src="/icon.svg" alt="ReadyHai Logo" className="h-7 w-7 object-contain" />
-        </span>
-        <div className="leading-tight">
-          <span className="block text-base font-semibold text-rh-text">ReadyHai</span>
-          <span className="hidden text-xs text-rh-muted sm:block">QA and release readiness</span>
-        </div>
-      </div>
+    <header className="relative z-50 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-rh-line bg-rh-surface px-4">
+      {/* Target chip: where you are. Click jumps to the Studio composer where targets are set. */}
+      <button
+        id="topbar-target-chip"
+        type="button"
+        onClick={onTargetClick}
+        title={onTargetClick ? `Target: ${currentTarget || "not set"}. Click to change in Agent Studio.` : `Target: ${currentTarget || "not set"}`}
+        className="flex h-8 min-w-0 max-w-[420px] cursor-pointer items-center gap-2 rounded-sm border border-rh-line bg-rh-raised px-2.5 text-xs focus-visible:outline-2 focus-visible:outline-rh-primary"
+      >
+        <Globe className="h-3.5 w-3.5 shrink-0 text-rh-muted" aria-hidden="true" />
+        <span className="shrink-0 text-rh-muted">Target</span>
+        <span className="truncate font-mono text-rh-text">{currentTarget || "not set"}</span>
+      </button>
 
-      {/* Primary Views + More Dropdown */}
-      <div className="flex h-full min-w-0 flex-1 items-stretch gap-1">
-        <nav
-          aria-label="Views"
-          className="flex h-full min-w-0 items-stretch gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-        >
-          {PRIMARY_NAV_ITEMS.map(({ id, view, label, icon: Icon }) => {
-            const active = activeView === view;
-            return (
-              <button
-                key={view}
-                id={id}
-                type="button"
-                onClick={() => {
-                  setMoreOpen(false);
-                  onViewChange(view);
-                }}
-                aria-current={active ? "page" : undefined}
-                title={label}
-                className={`inline-flex shrink-0 cursor-pointer items-center gap-2 border-b-2 px-3 text-ui font-medium [--rh-focus-offset:-3px] ${
-                  active
-                    ? "border-rh-primary text-rh-text"
-                    : "border-transparent text-rh-muted hover:bg-rh-raised hover:text-rh-text"
-                }`}
-              >
-                <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span className="max-md:sr-only">{label}</span>
-                {view === "scans_history" && scansCount > 0 && (
-                  <span className="rounded-sm bg-rh-primary/15 px-1.5 text-xs font-medium tabular-nums text-rh-primary">
-                    {scansCount}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </nav>
-
-        {/* Secondary views dropdown (outside overflow-x-auto so the menu is never clipped) */}
-        <div ref={moreRef} className="relative flex h-full shrink-0 items-stretch">
+      <div className="flex shrink-0 items-center gap-2">
+        <div className="relative">
           <button
-            id="nav-tab-more"
+            id="topbar-model-chip"
             type="button"
-            aria-haspopup="menu"
-            aria-expanded={moreOpen}
-            onClick={() => setMoreOpen((o) => !o)}
-            title="More tools and settings"
-            className={`inline-flex cursor-pointer items-center gap-1.5 border-b-2 px-3 text-ui font-medium [--rh-focus-offset:-3px] ${
-              activeMoreItem
-                ? "border-rh-primary text-rh-text"
-                : "border-transparent text-rh-muted hover:bg-rh-raised hover:text-rh-text"
-            }`}
+            onClick={() => setStatusOpen((o) => !o)}
+            title={`Model status: ${statusKnown ? modelStatus?.status : "unknown"}`}
+            className="flex h-8 cursor-pointer items-center gap-2 rounded-sm border border-rh-line bg-rh-raised px-2.5 text-xs focus-visible:outline-2 focus-visible:outline-rh-primary"
           >
-            <span>{activeMoreItem ? activeMoreItem.label : "More"}</span>
-            <ChevronDown
-              className={`h-3.5 w-3.5 shrink-0 transition-transform ${moreOpen ? "rotate-180" : ""}`}
-              aria-hidden="true"
-            />
+            <span className={`h-2 w-2 shrink-0 rounded-full ${dotClass}`} aria-hidden="true" />
+            <span className="hidden text-rh-text lg:inline">
+              {statusKnown ? `Model ${modelStatus?.status}` : "Model status unknown"}
+            </span>
+            <span className="tnum hidden text-rh-muted xl:inline">{statusKnown ? latency : ""}</span>
           </button>
-
-          {moreOpen && (
-            <div
-              role="menu"
-              aria-label="More views"
-              className="absolute left-0 top-full z-50 mt-1 w-48 rounded-md border border-rh-line bg-rh-surface p-1 shadow-lg"
-            >
-              {MORE_NAV_ITEMS.map(({ id, view, label, icon: Icon }) => {
-                const active = activeView === view;
-                return (
-                  <button
-                    key={view}
-                    id={id}
-                    role="menuitem"
-                    type="button"
-                    onClick={() => {
-                      setMoreOpen(false);
-                      onViewChange(view);
-                    }}
-                    className={`flex w-full cursor-pointer items-center gap-2 rounded-sm px-2.5 py-2 text-left text-ui font-medium ${
-                      active
-                        ? "bg-rh-primary/15 text-rh-text"
-                        : "text-rh-muted hover:bg-rh-raised hover:text-rh-text"
-                    }`}
-                  >
-                    <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    <span>{label}</span>
-                  </button>
-                );
-              })}
-              <div className="my-1 border-t border-rh-line" role="separator" />
-              <a
-                id="nav-link-docs"
-                role="menuitem"
-                href="/docs"
-                onClick={() => setMoreOpen(false)}
-                className="flex w-full cursor-pointer items-center gap-2 rounded-sm px-2.5 py-2 text-left text-ui font-medium text-rh-muted hover:bg-rh-raised hover:text-rh-text"
-              >
-                <BookOpen className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>Docs</span>
-              </a>
+          {statusOpen && (
+            <div className="absolute right-0 top-full z-50 mt-1 w-64 rounded-md border border-rh-line bg-rh-surface p-2 text-xs shadow-lg">
+              <p className="text-rh-muted">
+                Model: <span className="font-mono text-rh-text">{modelStatus?.model ?? "unknown"}</span>
+              </p>
+              <p className="mt-1 text-rh-muted">
+                Provider: <span className="font-mono text-rh-text">{modelStatus?.provider ?? "unknown"}</span>
+              </p>
+              <p className="mt-1 text-rh-muted">
+                Status: <span className="text-rh-text">{modelStatus?.status ?? "unknown"}</span>
+              </p>
             </div>
           )}
         </div>
-      </div>
 
-      {/* Context and settings */}
-      <div className="flex shrink-0 items-center gap-2.5">
-        <div className="hidden h-8 max-w-[260px] items-center gap-2 rounded-sm border border-rh-line bg-rh-raised px-2.5 text-xs 2xl:flex">
-          <Globe className="h-3.5 w-3.5 shrink-0 text-rh-muted" aria-hidden="true" />
-          <span className="text-rh-muted">Target</span>
-          <span className="truncate font-mono text-rh-text" title={currentTarget}>
-            {currentTarget || "not set"}
-          </span>
-        </div>
-
-        <div
-          className="hidden h-8 items-center gap-2 rounded-sm border border-rh-line bg-rh-raised px-2.5 text-xs md:flex"
-          title={`Model status: ${statusKnown ? modelStatus?.status : "unknown"}`}
+        {/* Instant theme + motion toggles (spec: one click, no settings trip). `t` cycles theme. */}
+        <button
+          id="topbar-theme-toggle"
+          type="button"
+          className={BTN}
+          onClick={nextTheme}
+          title={`${theme.label} theme. Click or press t to change.`}
+          aria-label={`Colour theme: ${theme.label}`}
         >
-          <span className={`h-2 w-2 shrink-0 rounded-full ${dotClass}`} aria-hidden="true" />
-          <span className="hidden text-rh-text lg:inline">
-            {statusKnown ? `Model ${modelStatus?.status}${latency}` : "Model status unknown"}
-          </span>
-          {modelStatus?.model && (
-            <span className="hidden border-l border-rh-line pl-2 font-mono text-rh-muted lg:inline">
-              {modelStatus.model}
-              {modelStatus.provider ? ` · ${modelStatus.provider}` : ""}
-            </span>
-          )}
-        </div>
-
+          <ThemeIcon className="h-3.5 w-3.5" />
+        </button>
+        <button
+          id="topbar-motion-toggle"
+          type="button"
+          className={BTN}
+          onClick={() => setPref("motion", !prefs.motion)}
+          title={prefs.motion ? "Animations on. Click to pause them." : "Animations paused. Click to resume."}
+          aria-label={`Animations ${prefs.motion ? "on" : "off"}`}
+          aria-pressed={!prefs.motion}
+        >
+          <MotionIcon paused={!prefs.motion} />
+        </button>
         <QuickToggles />
         <ApiTokenSettings />
       </div>
