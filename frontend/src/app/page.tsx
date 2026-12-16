@@ -13,6 +13,7 @@ import { RunBudgetsStrip } from "@/components/RunBudgetsStrip";
 import { SideCanvas } from "@/components/SideCanvas";
 import { ApprovalCard, type SignOffAction } from "@/components/ApprovalCard";
 import { GlobalNotices } from "@/components/GlobalNotices";
+import { ChunkErrorBoundary } from "@/components/ChunkErrorBoundary";
 import { PwaControls } from "@/components/PwaControls";
 import { ScansHistoryView } from "@/components/ScansHistoryView";
 import { AgentHistoryView } from "@/components/AgentHistoryView";
@@ -822,6 +823,19 @@ export default function Home() {
       {/* API-token prompt (after a 401) and error notices */}
       <GlobalNotices />
 
+      {/*
+        Stale-chunk resilience (A4): every view lives in this region, and a view that lazily pulls in
+        a bundle is the one thing that dies when a redeploy replaces the hashed chunks. The boundary
+        says "ReadyHai was updated while this page was open" and hands over a working Reload instead of
+        leaving a dead panel; resetKey follows activeView, so switching views clears it. Any error that
+        is NOT a bundle-load failure still gets its own wording, so a real bug is never blamed on an
+        update. The shell (rail, topbar, palette, drawer, notices, floating widget) stays outside: it
+        must keep working while a view is down.
+      */}
+      <ChunkErrorBoundary
+        resetKey={activeView}
+        region={`the ${NAV_ITEMS.find((item) => item.view === activeView)?.label ?? "current view"}`}
+      >
       {/* 0. Dashboard: release gate first. Read-only and cache-fed, so it is safe to mount always. */}
       <div className={`min-h-0 flex-1 overflow-y-auto ${activeView === "dashboard" ? "flex flex-col" : "hidden"}`}>
         <div className="flex min-h-0 flex-1 flex-col p-4">
@@ -1013,6 +1027,7 @@ export default function Home() {
       <div className={`flex-1 min-h-0 overflow-hidden ${activeView === "settings" ? "flex flex-col" : "hidden"}`}>
         <SettingsView onBackToStudio={() => setActiveView("studio")} />
       </div>
+      </ChunkErrorBoundary>
 
         {/* ? opens the same key list the Dashboard footer shows, as a card: below xl the
             footer strip is hidden, so without this the keys would be undiscoverable there. */}
