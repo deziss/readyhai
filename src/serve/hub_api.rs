@@ -37,11 +37,12 @@ fn parse_status(raw: Option<&str>) -> Result<Option<JobStatus>, Response> {
     };
     // `JobStatus` is `snake_case` in serde, so the same spelling the API emits is the
     // spelling it accepts — no second mapping to keep in sync.
-    let v: JobStatus = serde_json::from_value(Value::String(raw.to_string()))
-        .map_err(|_| err(
+    let v: JobStatus = serde_json::from_value(Value::String(raw.to_string())).map_err(|_| {
+        err(
             StatusCode::BAD_REQUEST,
             "status must be pending|claimed|done|failed|cancelled",
-        ))?;
+        )
+    })?;
     Ok(Some(v))
 }
 
@@ -61,7 +62,11 @@ pub async fn api_jobs_create(
     match offload(move || store.submit(body, &name)).await {
         Ok(Ok(job)) => {
             let state = job.status.as_str().to_string();
-            (StatusCode::ACCEPTED, Json(json!({"job": hub::job_json_detail(&job), "state": state}))).into_response()
+            (
+                StatusCode::ACCEPTED,
+                Json(json!({"job": hub::job_json_detail(&job), "state": state})),
+            )
+                .into_response()
         }
         Ok(Err(e)) => map_hub_err(e),
         Err(r) => r,
@@ -132,7 +137,11 @@ pub async fn api_jobs_list(State(app): State<Arc<App>>, Query(q): Query<JobListQ
     };
     let store = app.jobs.clone();
     match offload(move || {
-        let jobs: Vec<Value> = store.list(status).iter().map(hub::job_json_detail).collect();
+        let jobs: Vec<Value> = store
+            .list(status)
+            .iter()
+            .map(hub::job_json_detail)
+            .collect();
         json!({"jobs": jobs, "stats": store.stats()})
     })
     .await
@@ -159,7 +168,10 @@ pub struct CancelJobBody {
 
 /// `POST /api/jobs/cancel` — operator override. The hub cannot stop a worker's process; it
 /// marks the job cancelled so it stops being handed out and a late result is refused.
-pub async fn api_jobs_cancel(State(app): State<Arc<App>>, Json(body): Json<CancelJobBody>) -> Response {
+pub async fn api_jobs_cancel(
+    State(app): State<Arc<App>>,
+    Json(body): Json<CancelJobBody>,
+) -> Response {
     let store = app.jobs.clone();
     match offload(move || store.cancel(&body.id)).await {
         Ok(Ok(job)) => Json(hub::job_json_detail(&job)).into_response(),
@@ -204,12 +216,19 @@ pub struct ClaimQuery {
     /// a human probing the endpoint is not left hanging.
     #[serde(default)]
     pub wait: Option<u64>,
+    /// Jobs the worker may hold at once (its `--concurrency`). Advertised only: the hub
+    /// claims FIFO regardless today; 1..=16 clamped, absent = unknown (older workers).
+    #[serde(default)]
+    pub capacity: Option<u32>,
 }
 
 /// `GET /api/worker/claim?worker=w1&labels=env=staging&wait=20` — `204` when there is
 /// nothing for this worker, `200` with the job and its lease otherwise.
-pub async fn api_worker_claim(State(app): State<Arc<App>>, Query(q): Query<ClaimQuery>) -> Response {
-    claim_now(&app, &q.identity, q.wait.unwrap_or(0)).await
+pub async fn api_worker_claim(
+    State(app): State<Arc<App>>,
+    Query(q): Query<ClaimQuery>,
+) -> Response {
+    claim_now(&app, &q.identity, q.wait.unwrap_or(0), q.capacity).await
 }
 
 /// `POST /api/worker/jobs/claim` — the same contract with the identity in the body.
@@ -217,15 +236,20 @@ pub async fn api_worker_claim_post(
     State(app): State<Arc<App>>,
     Json(q): Json<ClaimQuery>,
 ) -> Response {
-    claim_now(&app, &q.identity, q.wait.unwrap_or(0)).await
+    claim_now(&app, &q.identity, q.wait.unwrap_or(0), q.capacity).await
 }
 
-async fn claim_now(app: &Arc<App>, identity: &WorkerIdentity, wait: u64) -> Response {
+async fn claim_now(app: &Arc<App>, identity: &WorkerIdentity, wait: u64, capacity: Option<u32>) -> Response {
     if !hub::valid_worker_id(&identity.worker) {
         return err(
             StatusCode::BAD_REQUEST,
             "worker must be 1-128 characters of [A-Za-z0-9._:-]",
         );
+    }
+    // Capacity is honesty, not scheduling: the claim path stays FIFO, but the hub says once
+    // (per change) what each worker advertises, so operators can see --concurrency in effect.
+    if let Some(c) = capacity {
+        note_capacity(&identity.worker, c.min(16));
     }
     let wait = wait.min(MAX_CLAIM_WAIT_SECS);
     let store = app.jobs.clone();
@@ -285,10 +309,12 @@ pub struct RenewBody {
 }
 
 /// `POST /api/worker/jobs/renew`
-pub async fn api_worker_renew(State(app): State<Arc<App>>, Json(body): Json<RenewBody>) -> Response {
+pub async fn api_worker_renew(
+    State(app): State<Arc<App>>,
+    Json(body): Json<RenewBody>,
+) -> Response {
     let store = app.jobs.clone();
-    match offload(move || store.renew(&body.job_id, &body.identity.worker, body.lease_secs)).await
-    {
+    match offload(move || store.renew(&body.job_id, &body.identity.worker, body.lease_secs)).await {
         Ok(Ok(job)) => Json(json!({
             "id": job.id,
             "status": job.status.as_str(),
@@ -371,5 +397,20 @@ pub async fn api_worker_status(State(app): State<Arc<App>>) -> Response {
     match offload(move || json!({"jobs": jobs.stats(), "governor": gov.stats()})).await {
         Ok(v) => Json(v).into_response(),
         Err(r) => r,
+    }
+}
+
+/// Log each worker's advertised capacity only when it CHANGES (or is first seen): claim is a
+/// long-poll loop, and per-claim lines would bury the log without adding information.
+fn note_capacity(worker: &str, capacity: u32) {
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+    static SEEN: Mutex<Option<BTreeMap<String, u32>>> = Mutex::new(None);
+    if let Ok(mut guard) = SEEN.lock() {
+        let map = guard.get_or_insert_with(BTreeMap::new);
+        if map.get(worker) != Some(&capacity) {
+            map.insert(worker.to_string(), capacity);
+            eprintln!("hub: worker {worker} advertised capacity {capacity}");
+        }
     }
 }

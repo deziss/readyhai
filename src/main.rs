@@ -348,6 +348,9 @@ enum Cmd {
         /// Exit after N jobs (0 = run until Ctrl-C)
         #[arg(long, default_value_t = 0)]
         max_jobs: u32,
+        /// Jobs this worker may run at once (1..=16). Local governor still bounds actual scans.
+        #[arg(long, default_value_t = 1)]
+        concurrency: u32,
         /// Where per-job reports go (reports stay on the worker; the hub
         /// only receives the verdict summary)
         #[arg(long, default_value = "worker-reports")]
@@ -1254,6 +1257,7 @@ fn run() -> anyhow::Result<u8> {
             labels,
             wait,
             max_jobs,
+            concurrency,
             out,
             scope,
             settings,
@@ -1263,6 +1267,7 @@ fn run() -> anyhow::Result<u8> {
                 .or_else(|_| std::env::var("READYHAI_TOKEN"))
                 .unwrap_or_default();
             serve::auth::validate_token(Some(&token))?;
+            let max_jobs_at_once = worker_cli::parse_concurrency(concurrency)?;
             let conf = worker_cli::WorkerConf {
                 hub,
                 token,
@@ -1277,7 +1282,7 @@ fn run() -> anyhow::Result<u8> {
                 allowed_roots: mcp::mcp_allowed_roots()?,
                 formats: vec!["html".into(), "json".into(), "sarif".into(), "junit".into()],
             };
-            Ok(worker_cli::run(conf)? as u8)
+            Ok(worker_cli::run_with_capacity(conf, max_jobs_at_once)? as u8)
         }
         Cmd::Dashboard { out } => {
             let p = dashboard::generate(&out)?;

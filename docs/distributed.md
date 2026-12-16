@@ -103,7 +103,7 @@ export READYHAI_RBAC_FILE=rbac.toml           # with a [[key]] role = "worker" e
 readyhai serve --bind 0.0.0.0:8080
 ```
 
-Worker side (any machine that can reach the hub; one job at a time per process):
+Worker side (any machine that can reach the hub; `--concurrency 1` per process is the default, i.e. one job at a time):
 
 ```bash
 export READYHAI_WORKER_TOKEN='…worker key…'   # never in argv
@@ -112,10 +112,10 @@ readyhai worker \
   --name worker-1 --labels env=staging,os=linux \
   --scope scope.staging.toml --settings settings.toml \
   --out worker-reports
-# env: READYHAI_HUB, READYHAI_WORKER; flags: --wait 20, --max-jobs N (0 = forever)
+# env: READYHAI_HUB, READYHAI_WORKER; flags: --wait 20, --max-jobs N (0 = forever), --concurrency K (1..=16 jobs at once, default 1)
 ```
 
-`--max-jobs 1` is the one-shot shape for CI: claim (or exit), scan, report, quit. Ctrl-C stops the loop between jobs; a job in flight is not abandoned mid-scan but its lease will expire and be requeued.
+`--max-jobs 1` is the one-shot shape for CI: claim (or exit), scan, report, quit. Ctrl-C stops claiming and lets in-flight jobs finish — renewal keeps running and their reports still arrive (SIGKILL is how you really abandon a scan). With `--concurrency K` a job lives on its own thread, so K jobs scan on one box; `[runtime] max_concurrent_scans` below still decides how many of them scan at a time.
 
 Submitting jobs:
 
@@ -140,9 +140,9 @@ Job ids are `job-<run id>`. The store keeps at most `MAX_JOBS = 500` terminal jo
 
 | Dimension | Behaviour |
 |---|---|
-| N targets from one machine | `readyhai scan --batch FILE` / `POST /api/scans/batch` — concurrency bounded by `[runtime] max_concurrent_scans`, in one process |
+| N targets from one machine | `readyhai scan --batch FILE` / `POST /api/scans/batch` — concurrency bounded by `[runtime] max_concurrent_scans`, in one process. A hub worker does the same with `readyhai worker --concurrency K` (K = 1 default), still bounded by the same governor |
 | N targets across machines | Hub jobs + N worker processes. Hub submission is a queue insert, so it does not saturate with target count |
-| N workers per hub | Any number; each holds at most one job and claims FIFO among the jobs its labels match |
+| N workers per hub | Any number; each holds at most `--concurrency` jobs (1 by default) and claims FIFO among the jobs its labels match |
 | Checks inside one scan | `[runtime] max_concurrent_checks` (default 1 = serial, the historic behaviour) |
 | Hub job store | One mutex + one file, rewritten per state change. Fine for the job volumes a hub schedules; it is not a general-purpose broker and there is no pagination (`GET /api/jobs` returns what the store retains) |
 
@@ -158,7 +158,7 @@ Not implemented, by design or by omission (honest list):
 
 ## The concurrency governor (`[runtime]`)
 
-`readyhai scan --batch` and `readyhai worker` admit **scans** through `src/engine/governor.rs`, and every scan's check loop admits **checks** through it, so raising concurrency cannot OOM the box:
+`readyhai scan --batch` and `readyhai worker` admit **scans** through `src/engine/governor.rs`, and every scan's check loop admits **checks** through it, so raising concurrency cannot OOM the box (`readyhai worker --concurrency K` claims up to K jobs, but each in-flight job holds one scan permit, so `max_concurrent_scans` remains the real bound):
 
 ```toml
 [runtime]
