@@ -3,6 +3,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
+  Check,
   ChevronDown,
   ChevronRight,
   CircleDot,
@@ -19,7 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { notify } from "@/lib/api";
-import { EmptyState, Panel, Skeleton } from "./ui";
+import { Panel, Skeleton } from "./ui";
 import { ViewSubbar } from "./ViewSubbar";
 import {
   AddSourceErrors,
@@ -31,8 +32,6 @@ import {
   formatStamp,
   hasErrors,
   isTaskActive,
-  kindChipClass,
-  toolStatusChipClass,
   toolStatusLabel,
   useToolbox,
   useToolboxTasks,
@@ -57,8 +56,61 @@ const MUTED_NOTE = "text-xs text-rh-muted";
 /** Toolbar/body rhythm: the density-aware panel token at phone width, 24px from `lg` up, where
  *  there is room to line the content up with the subbar's own px-6. */
 const PAD_X = "px-[var(--rh-pad-panel)] lg:px-6";
-/** Table header cells: horizontal rhythm only — body rows take their height from --rh-row-h. */
-const TH = "px-3 py-2 text-left align-middle font-medium";
+/**
+ * Table header cells. Comp 02 draws `th` as micro caps on a 45% raised wash; the vertical padding
+ * lives here (only `tr.rh-density-row > td` is driven by --rh-row-h), so a density change moves the
+ * body rows and leaves the header's own rhythm alone.
+ */
+const TH =
+  "px-3 py-2 text-left align-middle text-micro font-semibold uppercase tracking-[0.07em] whitespace-nowrap";
+/** Right-aligned numeric header/cell pair: comp `th.r, td.r`, digits on tabular figures. */
+const TH_R = `${TH} text-right`;
+const TD_NUM = "px-3 text-right font-mono tabular-nums whitespace-nowrap";
+/**
+ * Filter chip, comp `.fchip`: 26px pill, hairline, muted word, count in mono. `aria-pressed` carries
+ * the state and the selected chip takes the raised wash + strong hairline (comp's `[aria-pressed]`).
+ * `.rh-type` is deliberately NOT used here: it is unlayered CSS, so its neutral wash could not be
+ * overridden by utilities for the selected state, and this control needs that state.
+ */
+const FCHIP =
+  "inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-full border border-rh-line bg-rh-bg px-3 text-xs text-rh-muted transition-colors hover:bg-rh-hover hover:text-rh-text disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-[26px] sm:px-2 " +
+  FOCUS;
+const FCHIP_ON = "border-rh-line-strong bg-rh-raised font-semibold text-rh-text hover:bg-rh-raised";
+/**
+ * The count inside a chip: mono, one step smaller (comp `.fchip .num`, which uses `--rh-faint`).
+ * Muted instead of faint: faint measures 4.22:1 on `--rh-bg` in dark, under the 4.5:1 floor, and a
+ * count is read, not admired.
+ */
+const FCHIP_NUM = "font-mono text-micro tabular-nums text-rh-muted";
+/** One `.rh-type` category pill in the KIND column: the word is the information, the tone only hints. */
+const TYPE = "rh-type";
+/**
+ * `kind` → `.rh-type` tone, and why each choice is what it is:
+ *
+ * - `exploitation` → `nogo`. The comp tints exactly this one kind (`kind--exploit`), and it is the
+ *   kind an operator should notice without reading: the category whose whole purpose is to break
+ *   something. The word stays on the pill, so colour is never the only signal.
+ * - `recon` → `info`. Comp `kind--recon`; read-only gathering, the calmest of the tinted kinds.
+ * - `payloads` → `cond`. Comp `kind--payload`: inert material until it is used, so a caution tint
+ *   and not a danger one.
+ * - `kernel`, `mobile`, `appliance`, `reference`, `apple` → `neutral`. The comp draws every kind it
+ *   does not tint as a plain pill, and the tint set is finite on purpose. `--go` is never used for a
+ *   kind: it is a verdict colour, and a category is not a verdict (same reason saffron stays out).
+ *
+ * An unknown kind (a newer server may add one) falls back to `neutral` rather than to a loud tone.
+ */
+export function kindTypeTone(kind: string): string {
+  switch (kind.toLowerCase()) {
+    case "exploitation":
+      return "rh-type--nogo";
+    case "recon":
+      return "rh-type--info";
+    case "payloads":
+      return "rh-type--cond";
+    default:
+      return "rh-type--neutral";
+  }
+}
 
 type OriginFilter = "all" | "builtin" | "custom";
 
@@ -113,6 +165,259 @@ function opLabel(op: string): string {
 }
 
 /**
+ * Short form of a stamp for a table cell: `MM-DD HH:MM` in UTC, suffixed `z`. Built from
+ * `toISOString()` rather than a locale formatter so the first client render matches the server render
+ * (no hydration flicker) and no comparison against "now" is needed — the cell never claims a row is
+ * "recent", it prints the moment. The full local stamp belongs to the `title`.
+ */
+function formatCheckStamp(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const s = d.toISOString();
+  return `${s.slice(5, 10)} ${s.slice(11, 16)}z`;
+}
+
+/**
+ * How a single log line should be coloured. The backend appends plain strings — `error: …` from the
+ * queue, whatever git and the pin resolver print — and keeps no level or timestamp field, so the
+ * level is read off the line itself. Anything that is not visibly an error or a warning stays
+ * uncoloured rather than being dressed up as `ok`.
+ */
+function logLineLevel(line: string): { token: string | null; rest: string; tone: "err" | "warn" | null } {
+  const m = /^(error|warn(?:ing)?|warning|note|ok|done)\b[:\s-]?\s*/i.exec(line);
+  if (!m) return { token: null, rest: line, tone: null };
+  const word = m[1].toLowerCase();
+  const tone = word.startsWith("err") ? "err" : word.startsWith("w") || word === "note" ? "warn" : null;
+  return { token: `${m[1]}:`, rest: line.slice(m[0].length), tone };
+}
+
+/** One `.rh-logline`: leading level token, then the text. No time column — the task payload has none,
+ *  so `.rh-logline__t` stays an empty grid cell rather than showing an invented clock. */
+function LogLine({ line }: { line: string }) {
+  const { token, rest, tone } = logLineLevel(line);
+  return (
+    <span className="rh-logline">
+      <span className="rh-logline__t" aria-hidden="true" />
+      {token ? (
+        <span className={`rh-logline__lvl${tone ? ` rh-logline__lvl--${tone}` : ""}`}>{token}</span>
+      ) : (
+        <span className="rh-logline__lvl" aria-hidden="true" />
+      )}
+      <span>{rest}</span>
+    </span>
+  );
+}
+
+/**
+ * A live task: one `.rh-tstrip` frame (comp `.task`). The meter is deliberately an indeterminate
+ * sweep — a task carries no progress field, and the honest reading of "in flight, unknown amount" is
+ * a moving fill, not a number invented here.
+ */
+function TaskStripCard({
+  task,
+  onOpenLog,
+}: {
+  task: ToolboxTask;
+  onOpenLog: () => void;
+}) {
+  const tail = task.log_tail[task.log_tail.length - 1];
+  return (
+    <section className="rh-tstrip" aria-label={`${opLabel(task.op)} task in progress`}>
+      <div className="rh-tstrip__head">
+        {/* `queued` keeps the dashed hollow pill, `running` the pulsing dot: "accepted, not started"
+            and "working" must not collapse into one look. */}
+        {task.status === "queued" ? (
+          <span className="rh-queued shrink-0">queued</span>
+        ) : (
+          <span className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-rh-info">
+            <span className="rh-dot rh-dot--running" aria-hidden="true" />
+            {task.status}
+          </span>
+        )}
+        {/* Comp's title is a sentence: `installing pwndbg — cloning depth 1 (54 MB / 112 MB)`. The
+            honest version here is operation + source, with the newest real log line carrying the
+            "what is happening now" part underneath it. The status word is not repeated — the pill on
+            the left already says `queued` or `running`. */}
+        <span className="rh-tstrip__title">
+          {opLabel(task.op)} <span className="font-mono">{task.source_id || task.id}</span>
+        </span>
+        <span className="rh-bar w-24 shrink-0" role="img" aria-label="In progress; no progress reported">
+          <span className="rh-bar__fill rh-bar__fill--anim block h-full w-full" />
+        </span>
+        <div className="rh-tstrip__actions">
+          <button
+            type="button"
+            onClick={onOpenLog}
+            className={BTN_GHOST}
+            title="Show the log of this task"
+            aria-label={`Show log for ${opLabel(task.op)} ${task.source_id || task.id}`}
+          >
+            <History className="w-3 h-3" aria-hidden="true" /> Log
+          </button>
+          {/* No Dismiss and no Cancel here, deliberately. This view has no way to pause or cancel a
+              queued task (the API exposes neither) and a task that is still running must keep being
+              polled, so hiding it would only lose sight of live work. The control appears once the
+              task settles, on the quiet row below. */}
+        </div>
+      </div>
+      <div className="rh-tstrip__meta">
+        task <span className="text-rh-text">{task.id}</span>
+        {task.source_id ? ` · src ${task.source_id}` : ""} · {task.status} ·{" "}
+        {task.log_tail.length} log line{task.log_tail.length === 1 ? "" : "s"}
+      </div>
+      <p className="min-w-0 max-w-full overflow-wrap-anywhere text-xs text-rh-muted">
+        {tail ?? (task.error ? task.error : "queued")}
+      </p>
+      {task.log_tail.length > 0 && (
+        <div className="rh-tstrip__log">
+          <div className="rh-tstrip__loghead">
+            <span>log · last {Math.min(task.log_tail.length, 8)} lines</span>
+            <span className="font-mono">
+              task {task.id.length > 14 ? `${task.id.slice(0, 14)}…` : task.id}
+            </span>
+          </div>
+          <div className="rh-tstrip__logbody">
+            {task.log_tail.slice(-8).map((line, i) => (
+              <LogLine key={`${i}:${line}`} line={line} />
+            ))}
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** A settled task: one quiet row, the same Log / Dismiss controls, no frame. */
+function TaskSettledRow({
+  task,
+  onOpenLog,
+  onForget,
+}: {
+  task: ToolboxTask;
+  onOpenLog: () => void;
+  onForget: () => void;
+}) {
+  const failed = task.status === "failed";
+  return (
+    <div className="flex flex-wrap items-center gap-2 rounded-[6px] border border-rh-line/60 px-3 py-1.5 text-xs">
+      {failed ? (
+        <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rh-nogo" aria-hidden="true" />
+      ) : (
+        <Terminal className="h-3.5 w-3.5 shrink-0 text-rh-go" aria-hidden="true" />
+      )}
+      <span className="shrink-0 font-medium text-rh-text">{opLabel(task.op)}</span>
+      {task.source_id ? (
+        <span className="shrink-0 font-mono text-micro text-rh-muted">{task.source_id}</span>
+      ) : null}
+      <span className={`shrink-0 ${failed ? "rh-rowmsg" : "text-rh-muted"}`}>{task.status}</span>
+      {/* The tail line keeps the same `.rh-logline` grammar as the framed card and the drawer, so one
+          log line looks the same wherever it is read. `rh-rowmsg` on a failed task, as in the comp. */}
+      <span
+        className={`min-w-0 max-w-full flex-1 basis-full sm:basis-auto ${failed ? "rh-rowmsg" : ""}`}
+        title={task.log_tail[task.log_tail.length - 1] ?? task.error ?? ""}
+      >
+        {(() => {
+          const line = task.log_tail[task.log_tail.length - 1] ?? task.error ?? "";
+          return line ? <LogLine line={line} /> : <span className="text-rh-muted">no progress lines</span>;
+        })()}
+      </span>
+      <div className="ml-auto flex shrink-0 items-center gap-1.5">
+        <button
+          type="button"
+          onClick={onOpenLog}
+          className={BTN_GHOST}
+          title="Show the log of this task"
+          aria-label={`Show log for ${opLabel(task.op)} ${task.source_id || task.id}`}
+        >
+          <History className="w-3 h-3" aria-hidden="true" /> Log
+        </button>
+        <button
+          type="button"
+          onClick={onForget}
+          className={BTN_ICON}
+          title="Remove from this list"
+          aria-label={`Dismiss task ${task.id}`}
+        >
+          <X className="w-3 h-3" aria-hidden="true" />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Comp `.totline`: one mono line that states the whole ledger of the table — how many sources the
+ * registry holds, how many are installed, how many have an update, how many rows are on screen — and
+ * on the right, the task queue in the same grammar. Every number is a count of rows or tasks already
+ * loaded (see `counts` and `tasks`); nothing is estimated or extrapolated. Separators are `·` and
+ * `aria-hidden` because they are decoration, and the digits sit on tabular figures.
+ */
+function TotalsLine({
+  counts,
+  shown,
+  activeCount,
+  failedCount,
+  taskCount,
+  showAllTasks,
+  onToggleShowAll,
+}: {
+  counts: { total: number; installed: number; updates: number };
+  shown: number;
+  activeCount: number;
+  failedCount: number;
+  taskCount: number;
+  showAllTasks: boolean;
+  onToggleShowAll: () => void;
+}) {
+  return (
+    <div
+      className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-rh-line bg-rh-raised/45 px-[var(--rh-pad-panel)] py-2 font-mono text-micro text-rh-muted lg:px-6"
+      data-testid="toolbox-totals"
+    >
+      <span>
+        <span className="text-rh-text">{counts.total}</span> source{counts.total === 1 ? "" : "s"}
+      </span>
+      <span aria-hidden="true">·</span>
+      <span>
+        <span className="text-rh-text">{counts.installed}</span> installed
+      </span>
+      <span aria-hidden="true">·</span>
+      <span className="inline-flex items-center gap-1.5">
+        {counts.updates > 0 ? <span className="rh-dot rh-dot--cond" aria-hidden="true" /> : null}
+        <span className="text-rh-text">{counts.updates}</span> update
+        {counts.updates === 1 ? "" : "s"} available
+      </span>
+      <span aria-hidden="true">·</span>
+      <span data-testid="toolbox-row-count">
+        showing <span className="text-rh-text">{shown}</span> of {counts.total}
+      </span>
+      {taskCount > 0 && (
+        <span className="ml-auto inline-flex flex-wrap items-center gap-x-3 gap-y-1">
+          <span className="inline-flex items-center gap-1.5">
+            {activeCount > 0 ? <span className="rh-dot rh-dot--running" aria-hidden="true" /> : null}
+            <span className="text-rh-text">{activeCount}</span> task{activeCount === 1 ? "" : "s"} running
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>
+            <span className={failedCount > 0 ? "text-rh-nogo" : "text-rh-text"}>{failedCount}</span> failed
+          </span>
+          {taskCount > 3 && (
+            <button
+              type="button"
+              onClick={onToggleShowAll}
+              aria-expanded={showAllTasks}
+              className="cursor-pointer text-rh-muted underline decoration-dotted underline-offset-2 hover:text-rh-text"
+            >
+              {showAllTasks ? "Active only" : "Show all"}
+            </button>
+          )}
+        </span>
+      )}
+    </div>
+  );
+}
+
+/**
  * Toolbox: the curated third-party tool registry, its install state, and the only two actions
  * the backend allows on it (clone a pinned ref, remove the checkout).
  *
@@ -164,6 +469,11 @@ export function ToolboxView({ onTaskChange }: ToolboxViewProps) {
 
   const taskApi = useToolboxTasks(handleSettled);
   const { tasks, active, activeCount, track } = taskApi;
+  /** Tasks this session saw fail, for the totals line's right-hand count. */
+  const failedCount = useMemo(
+    () => tasks.reduce((n, t) => n + (t.status === "failed" ? 1 : 0), 0),
+    [tasks]
+  );
 
   /** Starts an enqueue and registers the returned task id for polling. */
   const runOp = useCallback(
@@ -333,6 +643,30 @@ export function ToolboxView({ onTaskChange }: ToolboxViewProps) {
     });
   }, [tools, search, kindFilter, originFilter, installedOnly]);
 
+  /**
+   * Kind chips: "All" plus one chip per kind the catalog actually holds, in the registry's own
+   * `TOOL_KINDS` order so the row is stable. A kind a newer server invents still gets a chip (it
+   * appears after the known ones, alphabetically) — offering a chip with a count of 0 would only be
+   * a control that can never match a row.
+   */
+  const kindChipSpecs = useMemo(() => {
+    const seen = new Set<string>();
+    const specs: { value: string; label: string; count: number | null }[] = [
+      { value: "all", label: "All", count: counts.total },
+    ];
+    const known: readonly string[] = TOOL_KINDS;
+    const ordered = [
+      ...known.filter((k) => counts.kinds.has(k)),
+      ...[...counts.kinds.keys()].filter((k) => !known.includes(k)).sort(),
+    ];
+    for (const k of ordered) {
+      if (seen.has(k)) continue;
+      seen.add(k);
+      specs.push({ value: k, label: k, count: counts.kinds.get(k) ?? 0 });
+    }
+    return specs;
+  }, [counts]);
+
   /** Newest task per source id, for the per-row log toggle. */
   const taskBySource = useMemo(() => {
     const map = new Map<string, ToolboxTask>();
@@ -487,57 +821,68 @@ export function ToolboxView({ onTaskChange }: ToolboxViewProps) {
           </div>
         ) : (
           <>
-            {/* Filters: one field per row at 390px, a wrapped row from `sm` up. Every id, aria-label
-                and handler is unchanged; only the layout and the input sizing moved. Labels keep the
-                `text-xs` type scale even where the control itself grows to 16px type. */}
-            <div className="mb-3 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-end">
-              <div className="flex min-w-0 flex-col gap-1">
-                <label htmlFor="toolbox-search" className="text-xs font-medium text-rh-text">
-                  Search
-                </label>
-                <div className="relative min-w-0">
-                  <Search
-                    className="w-3.5 h-3.5 text-rh-muted absolute left-2.5 top-1/2 -translate-y-1/2"
-                    aria-hidden="true"
-                  />
-                  <input
-                    id="toolbox-search"
-                    type="search"
-                    role="searchbox"
-                    aria-label="Search tools"
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                    placeholder="Search name, id, tag, license…"
-                    className={`${INPUT} w-full pl-8 sm:w-64`}
-                  />
-                </div>
+            {/* Filter row, comp `.frow`: the search field, one pill per kind the catalog actually
+                holds (a kind with zero rows is not offered), then the origin narrow control we keep
+                from the previous layout and the "Installed only" toggle. One field per row at 390px,
+                wrapped from `sm` up. Handlers are unchanged; the kind select became aria-pressed
+                chips so the counts are visible without opening a dropdown. */}
+            <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2">
+              <div className="relative min-w-0 w-full sm:w-64">
+                <Search
+                  className="w-3.5 h-3.5 text-rh-muted absolute left-2.5 top-1/2 -translate-y-1/2"
+                  aria-hidden="true"
+                />
+                <input
+                  id="toolbox-search"
+                  type="search"
+                  role="searchbox"
+                  aria-label="Search tools"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Search name, id, tag, license…"
+                  className={`${INPUT} w-full pl-8`}
+                />
               </div>
-              <label className="flex min-w-0 flex-col gap-1 text-xs text-rh-muted">
-                <span className="font-medium text-rh-text">Kind</span>
-                <select
-                  id="toolbox-kind-filter"
-                  aria-label="Filter by kind"
-                  value={kindFilter}
-                  onChange={(e) => setKindFilter(e.target.value)}
-                  className={`${INPUT} cursor-pointer sm:w-44`}
-                >
-                  <option value="all">All kinds</option>
-                  {TOOL_KINDS.map((k) => (
-                    <option key={k} value={k}>
-                      {k}
-                      {counts.kinds.has(k) ? ` (${counts.kinds.get(k)})` : ""}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="flex min-w-0 flex-col gap-1 text-xs text-rh-muted">
-                <span className="font-medium text-rh-text">Origin</span>
+
+              <div
+                className="flex min-w-0 flex-wrap items-center gap-1.5"
+                role="group"
+                aria-label="Filter by kind"
+                data-testid="toolbox-kind-chips"
+              >
+                {kindChipSpecs.map((k) => {
+                  const on = kindFilter === k.value;
+                  // The accessible name leads with the chip's own visible word (2.5.3) and carries the
+                  // count as context instead of making a screen reader read "recon two".
+                  const name =
+                    k.value === "all"
+                      ? `All kinds, ${k.count} sources`
+                      : `${k.label} kind, ${k.count} source${k.count === 1 ? "" : "s"}`;
+                  return (
+                    <button
+                      key={k.value}
+                      type="button"
+                      data-kind={k.value}
+                      aria-pressed={on}
+                      aria-label={name}
+                      onClick={() => setKindFilter(k.value)}
+                      className={`${FCHIP} ${on ? FCHIP_ON : ""}`}
+                    >
+                      {k.label}
+                      {k.count !== null ? <span className={FCHIP_NUM}>{k.count}</span> : null}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <label className="flex items-center gap-1.5 text-xs text-rh-muted">
+                <span className="font-medium text-rh-text sr-only sm:not-sr-only">Origin</span>
                 <select
                   id="toolbox-origin-filter"
                   aria-label="Filter by origin"
                   value={originFilter}
                   onChange={(e) => setOriginFilter(e.target.value as OriginFilter)}
-                  className={`${INPUT} cursor-pointer sm:w-44`}
+                  className={`${INPUT} cursor-pointer text-xs`}
                 >
                   {ORIGIN_OPTIONS.map((o) => (
                     <option key={o} value={o}>
@@ -546,26 +891,27 @@ export function ToolboxView({ onTaskChange }: ToolboxViewProps) {
                   ))}
                 </select>
               </label>
-              <label className="flex items-center gap-1.5 text-xs font-medium text-rh-text cursor-pointer">
-                <input
-                  id="toolbox-installed-only"
-                  type="checkbox"
-                  checked={installedOnly}
-                  onChange={(e) => setInstalledOnly(e.target.checked)}
-                  className="h-3.5 w-3.5 accent-rh-primary cursor-pointer"
-                />
+
+              <button
+                type="button"
+                id="toolbox-installed-only"
+                aria-pressed={installedOnly}
+                onClick={() => setInstalledOnly((v) => !v)}
+                className={`${FCHIP} ${installedOnly ? FCHIP_ON : ""}`}
+              >
                 Installed only
-              </label>
+              </button>
+
               {filtersActive && (
-                <button type="button" onClick={clearFilters} className={`${BTN_GHOST} self-start sm:self-auto`}>
+                <button type="button" onClick={clearFilters} className={BTN_GHOST}>
                   Clear filters
                 </button>
               )}
-              <span className={`${MUTED_NOTE} sm:ml-auto tabular-nums`} data-testid="toolbox-row-count">
-                {rows.length} of {counts.total}
-              </span>
+              {/* The row count is not repeated here: the totals line under the table is the one
+                  place this view states "showing N of M". While a filter empties the table the
+                  totals line still renders (it sits outside the table branch), so the count is
+                  never missing. */}
             </div>
-
             {actionError && (
               <p
                 className="rh-rowmsg mb-3 w-full max-w-full min-w-0 rounded-[6px] border border-rh-nogo/40 bg-rh-nogo/10 px-3 py-2 overflow-wrap-anywhere"
@@ -581,167 +927,109 @@ export function ToolboxView({ onTaskChange }: ToolboxViewProps) {
               </p>
             )}
 
-            {/* Task strip: one row per task this session started, newest first. An active task
-                keeps the comp's dashed hollow `queued` pill plus the pulsing dot, so "accepted, not
-                started" and "running" stay visually distinct from the finished rows below them. */}
+            {/* Task strip. Comp 02 gives ONE live task a framed, primary-tinted strip (`.rh-tstrip`)
+                and pushes finished work into a quiet list; the foundation CSS says the same ("the one
+                live queue action shown above the list"), so live tasks each get a frame and settled
+                ones share a single hairline list. Which tasks are shown, and the Log / Dismiss
+                handlers, are exactly what this view did before. */}
             {tasks.length > 0 && (
-              <div className="mb-3 rounded-md border border-rh-line bg-rh-surface" data-testid="toolbox-task-strip">
-                {(showAllTasks ? tasks : active.length > 0 ? active : tasks.slice(0, 3)).map((t) => (
-                  <div
-                    key={t.id}
-                    className="flex flex-wrap items-center gap-2 border-b border-rh-line/60 last:border-0 px-3 py-1.5 text-xs"
-                  >
-                    {isTaskActive(String(t.status)) ? (
-                      <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin text-rh-info" aria-hidden="true" />
-                    ) : t.status === "failed" ? (
-                      <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-rh-nogo" aria-hidden="true" />
-                    ) : (
-                      <Terminal className="w-3.5 h-3.5 shrink-0 text-rh-go" aria-hidden="true" />
-                    )}
-                    <span className={`${CHIP} shrink-0`}>
-                      {opLabel(t.op)}
-                      {t.source_id ? ` · ${t.source_id}` : ""}
-                    </span>
-                    {t.status === "queued" ? (
-                      <span className="rh-queued shrink-0">queued</span>
-                    ) : isTaskActive(String(t.status)) ? (
-                      <span className="inline-flex shrink-0 items-center gap-1.5 text-rh-info">
-                        <span className="rh-dot rh-dot--running" aria-hidden="true" />
-                        {t.status}
-                      </span>
-                    ) : (
-                      <span className="shrink-0 text-rh-muted">{t.status}</span>
-                    )}
-                    {/* The tail line is the one long string in the strip: it gets min-w-0 + truncate
-                        with the full text in the title, and failure ink when the task failed. */}
-                    <span
-                      className={`min-w-0 max-w-full flex-1 basis-full truncate sm:basis-auto ${
-                        t.status === "failed" ? "rh-rowmsg" : "text-rh-muted"
-                      }`}
-                      title={t.log_tail[t.log_tail.length - 1] ?? t.error ?? ""}
-                    >
-                      {t.log_tail[t.log_tail.length - 1] ?? (t.error ? t.error : "queued")}
-                    </span>
-
-                    <div className="ml-auto flex shrink-0 items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setOpenTaskId(t.id)}
-                        className={BTN_GHOST}
-                        title="Show the log of this task"
-                        aria-label={`Show log for ${opLabel(t.op)} ${t.source_id || t.id}`}
-                      >
-                        <History className="w-3 h-3" aria-hidden="true" /> Log
-                      </button>
-                      {!isTaskActive(String(t.status)) && (
-                        <button
-                          type="button"
-                          onClick={() => taskApi.forget(t.id)}
-                          className={BTN_ICON}
-                          title="Remove from this list"
-                          aria-label={`Dismiss task ${t.id}`}
-                        >
-                          <X className="w-3 h-3" aria-hidden="true" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                ))}
-                {tasks.length > 3 && (
-                  <button
-                    type="button"
-                    onClick={() => setShowAllTasks((v) => !v)}
-                    className="w-full text-left px-3 py-1 text-micro text-rh-muted hover:text-rh-text cursor-pointer"
-                  >
-                    {showAllTasks ? "Show active only" : `Show all ${tasks.length} tasks`}
-                  </button>
+              <div className="mb-3 flex flex-col gap-2" data-testid="toolbox-task-strip">
+                {(showAllTasks ? tasks : active.length > 0 ? active : tasks.slice(0, 3)).map((t) =>
+                  isTaskActive(String(t.status)) ? (
+                    <TaskStripCard key={t.id} task={t} onOpenLog={() => setOpenTaskId(t.id)} />
+                  ) : (
+                    <TaskSettledRow
+                      key={t.id}
+                      task={t}
+                      onOpenLog={() => setOpenTaskId(t.id)}
+                      onForget={() => taskApi.forget(t.id)}
+                    />
+                  )
                 )}
+                {/* The "Show all / Show active only" control lives once, on the totals line below the
+                    table, exactly as it does in the comp — two controls for the same state would be
+                    two things to keep honest. */}
               </div>
             )}
 
-            {/* Catalog table. Mobile-first: the table scrolls inside this panel (overflow-x-auto +
-                min-w) so the page itself never gains a horizontal scrollbar, and the four columns
-                an operator needs least on a phone (Tags, License, Pin, Source, Size) collapse below
-                `lg:` and reappear as kv rows in the row's own detail. */}
+            {/* Catalog. Mobile-first: the table scrolls inside this panel (overflow-x-auto + min-w)
+                so the page itself never gains a horizontal scrollbar, and the columns an operator
+                needs least on a phone (License, Ref pin, Origin, Size, Tags) collapse below `lg:`
+                and reappear as kv rows in the row's own detail. */}
             {loading && tools.length === 0 ? (
               <Panel title="Tool catalog" flush>
-                <Skeleton rows={6} />
+                <div className="px-[var(--rh-pad-panel)] lg:px-6" aria-busy="true">
+                  <Skeleton rows={6} />
+                </div>
               </Panel>
-            ) : tools.length === 0 ? (
+            ) : (
               <Panel title="Tool catalog" flush>
-                <EmptyState
-                  title="The catalog is empty."
-                  detail={
-                    <>
+                {tools.length === 0 ? (
+                  <div className="rh-empty m-[var(--rh-pad-panel)] lg:m-6">
+                    <p className="rh-empty__title">The catalog is empty.</p>
+                    <p className="rh-empty__detail">
                       Built-in sources ship with the server; add your own repository with{" "}
                       <span className="font-mono text-rh-text">Add source</span> or{" "}
                       <span className="font-mono text-rh-text">readyhai toolbox add-source</span>.
-                    </>
-                  }
-                  action={
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowAddSource(true);
-                        setFormError(null);
-                      }}
-                      className={BTN_PRIMARY}
-                    >
-                      <Plus className="w-3.5 h-3.5" aria-hidden="true" /> Add source
-                    </button>
-                  }
-                />
-              </Panel>
-            ) : rows.length === 0 ? (
-              <Panel title="Tool catalog" flush>
-                <EmptyState
-                  title="No tool matches the current filters."
-                  detail={
-                    <>
+                    </p>
+                    <div className="rh-empty__actions">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowAddSource(true);
+                          setFormError(null);
+                        }}
+                        className={BTN_PRIMARY}
+                        data-testid="toolbox-empty-add-source"
+                      >
+                        <Plus className="w-3.5 h-3.5" aria-hidden="true" /> Add source
+                      </button>
+                    </div>
+                  </div>
+                ) : rows.length === 0 ? (
+                  <div className="rh-empty m-[var(--rh-pad-panel)] lg:m-6">
+                    <p className="rh-empty__title">No tool matches the current filters.</p>
+                    <p className="rh-empty__detail">
                       {counts.total} source{counts.total === 1 ? "" : "s"} in the catalog, none of them
                       matching this combination.
-                    </>
-                  }
-                  action={
-                    <button type="button" onClick={clearFilters} className={BTN_SECONDARY}>
-                      Clear filters
-                    </button>
-                  }
-                />
-              </Panel>
-            ) : (
-              <Panel
-                title="Tool catalog"
-                note={`Showing ${rows.length} of ${counts.total} · open a row for the fields hidden at narrow widths`}
-                flush
-              >
-                <div className="overflow-x-auto">
-                  <table className="w-full min-w-[38rem] text-left text-xs lg:min-w-[64rem]">
+                    </p>
+                    <div className="rh-empty__actions">
+                      <button type="button" onClick={clearFilters} className={BTN_SECONDARY}>
+                        Clear filters
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[38rem] text-left text-xs lg:min-w-[64rem]">
                     <thead>
-                      <tr className="border-b border-rh-line text-rh-muted">
-                        <th scope="col" className={`${TH} min-w-0 pl-[var(--rh-pad-panel)]`}>
-                          Tool
+                      <tr className="border-b border-rh-line bg-rh-raised/45 text-rh-muted">
+                        <th scope="col" className={`${TH} min-w-0 pl-[var(--rh-pad-panel)] lg:pl-3`}>
+                          Source
                         </th>
                         <th scope="col" className={TH}>
                           Kind
                         </th>
-                        <th scope="col" className={`${TH} hidden lg:table-cell`}>
-                          Tags
+                        <th scope="col" className={TH}>
+                          Status
                         </th>
                         <th scope="col" className={`${TH} hidden lg:table-cell`}>
                           License
                         </th>
                         <th scope="col" className={`${TH} hidden lg:table-cell`}>
-                          Pin
+                          Ref pin
                         </th>
                         <th scope="col" className={`${TH} hidden lg:table-cell`}>
-                          Source
+                          Origin
                         </th>
-                        <th scope="col" className={TH}>
-                          State
-                        </th>
-                        <th scope="col" className={`${TH} hidden lg:table-cell`}>
+                        <th scope="col" className={`${TH_R} hidden lg:table-cell`}>
                           Size
+                        </th>
+                        <th scope="col" className={`${TH_R} hidden lg:table-cell`}>
+                          Last check
+                        </th>
+                        <th scope="col" className={`${TH_R} hidden lg:table-cell`}>
+                          Tags
                         </th>
                         <th scope="col" className={TH}>
                           Actions
@@ -779,7 +1067,19 @@ export function ToolboxView({ onTaskChange }: ToolboxViewProps) {
                       })}
                     </tbody>
                   </table>
-                </div>
+                    </div>
+                )}
+                {/* Totals line, comp `.totline`: present whether the table has rows or not, so the
+                    ledger never disappears exactly when the operator is confused by an empty view. */}
+                <TotalsLine
+                  counts={counts}
+                  shown={rows.length}
+                  activeCount={activeCount}
+                  failedCount={failedCount}
+                  taskCount={tasks.length}
+                  showAllTasks={showAllTasks}
+                  onToggleShowAll={() => setShowAllTasks((v) => !v)}
+                />
               </Panel>
             )}
 
@@ -1009,33 +1309,29 @@ interface ToolRowProps {
  * never the only signal: every dot ships with a word, and the words come from fields the backend
  * reported (`status`, `installed`, `installed_commit`, `cmd`) — nothing is inferred.
  */
+function statusDotTone(tool: ToolboxTool, working: boolean): string {
+  if (tool.status === "error") return "rh-dot--nogo";
+  if (working) return "rh-dot--running";
+  if (tool.installed) return tool.update_available ? "rh-dot--cond" : "rh-dot--go";
+  return "rh-dot--info";
+}
+
+/** The sentence behind the dot — what the dot's shape means, in words, from reported fields only. */
+function statusDetail(tool: ToolboxTool, working: boolean): string {
+  if (tool.status === "error") return "last operation failed";
+  if (working) return "task running";
+  if (tool.installed) {
+    if (tool.update_available) return "installed, update available";
+    return tool.installed_commit ? "installed, commit detected" : "installed";
+  }
+  return tool.cmd ? `binary not present: ${tool.cmd}` : "not installed";
+}
+
 function StatusDot({ tool, working }: { tool: ToolboxTool; working: boolean }) {
-  const failed = tool.status === "error";
-  const tone = failed
-    ? "rh-dot--nogo"
-    : working
-      ? "rh-dot--running"
-      : tool.installed
-        ? tool.update_available
-          ? "rh-dot--cond"
-          : "rh-dot--go"
-        : "rh-dot--info";
-  const label = failed
-    ? "last operation failed"
-    : working
-      ? "task running"
-      : tool.installed
-        ? tool.update_available
-          ? "installed, update available"
-          : tool.installed_commit
-            ? "installed, commit detected"
-            : "installed"
-        : tool.cmd
-          ? `binary not present: ${tool.cmd}`
-          : "not installed";
+  const label = statusDetail(tool, working);
   return (
     <span className="inline-flex items-center gap-1.5" title={label}>
-      <span className={`rh-dot ${tone}`} aria-hidden="true" />
+      <span className={`rh-dot ${statusDotTone(tool, working)}`} aria-hidden="true" />
       <span className="text-rh-muted">{label}</span>
     </span>
   );
@@ -1102,15 +1398,56 @@ function ToolRow({
 
   return (
     <tr
-      className={`rh-density-row border-b border-rh-line/50 last:border-0 align-top ${
-        status === "error" ? "bg-rh-nogo/5" : ""
+      className={`rh-density-row rh-lift border-b border-rh-line/50 last:border-0 align-top ${
+        status === "error"
+          ? "bg-rh-nogo/5"
+          : working
+            ? /* Comp 02 gives a row with work in flight a primary wash (`tr.is-running`); in this
+                 vocabulary only live things take saffron, and this row is the live thing. */
+              "bg-rh-primary/10"
+            : ""
       }`}
       data-testid={`toolbox-row-${tool.id}`}
     >
+      {/* SOURCE — comp `.src`: the name, then the owner/repo and binary hint in mono below it. The
+          description is this catalog's own field (the comp invented a one-word owner) so it stays,
+          clamped to two lines with the whole text in `title`. */}
       <td className="px-3 min-w-0 max-w-[340px]">
-        <div className="flex min-w-0 items-center gap-1.5">
-          <span className="min-w-0 truncate font-medium text-rh-text" title={tool.name || tool.id}>
-            {tool.name || tool.id}
+        <span className="block min-w-0 truncate font-semibold text-rh-text" title={tool.name || tool.id}>
+          {tool.name || tool.id}
+        </span>
+        {tool.description && (
+          /* One clamped line, not two: the comp holds a row to a single reading line and lets the
+             row's detail carry the full text (see the Description kv row). */
+          <span className="block min-w-0 text-rh-muted line-clamp-1" title={tool.description}>
+            {tool.description}
+          </span>
+        )}
+        <span className="block min-w-0 truncate font-mono text-micro text-rh-muted" title={tool.url}>
+          {repoName || tool.id}
+          {tool.cmd ? ` · ${tool.cmd}` : ""}
+        </span>
+      </td>
+      {/* KIND — `.rh-type` with the tone from `kindTypeTone`; the word is always on the pill. */}
+      <td className="px-3">
+        <span className={`${TYPE} ${kindTypeTone(tool.kind)}`}>{tool.kind}</span>
+      </td>
+      {/* STATUS — comp `.state`: one dot plus the word the backend's `status` field produced, the
+          update dot beside it, the queued/running task pill (still the log control), and an inline
+          `.rh-rowmsg` with the machine reason when the last operation failed. */}
+      <td className="px-3 min-w-0">
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            className="inline-flex items-center gap-1.5 whitespace-nowrap text-xs text-rh-muted"
+            title={statusDetail(tool, working)}
+          >
+            {status === "installed" && tool.installed ? (
+              /* Comp 02 draws a check glyph for an installed row beside the word. */
+              <Check className="h-3 w-3 shrink-0 text-rh-go" aria-hidden="true" />
+            ) : (
+              <span className={`rh-dot ${statusDotTone(tool, working)}`} aria-hidden="true" />
+            )}
+            {toolStatusLabel(status)}
           </span>
           {tool.update_available && (
             <span
@@ -1124,55 +1461,6 @@ function ToolRow({
               aria-label="Update available"
             />
           )}
-        </div>
-        {tool.description && (
-          <span className="block min-w-0 text-rh-muted line-clamp-2" title={tool.description}>
-            {tool.description}
-          </span>
-        )}
-        <span className="block min-w-0 truncate font-mono text-rh-faint" title={tool.url}>
-          {repoName || tool.id}
-          {tool.cmd ? ` · ${tool.cmd}` : ""}
-        </span>
-      </td>
-      <td className="px-3">
-        <span className={`${KIND_CHIP} ${kindChipClass(tool.kind)}`}>{tool.kind}</span>
-      </td>
-      <td className="px-3 max-w-[200px] hidden lg:table-cell">
-        {tool.tags.length === 0 ? (
-          <NotEvaluated caption="no tags" />
-        ) : (
-          <span className="flex flex-wrap gap-1">
-            {tool.tags.slice(0, 4).map((tag) => (
-              <span key={tag} className="px-1.5 rounded-[4px] bg-rh-raised text-micro text-rh-muted">
-                {tag}
-              </span>
-            ))}
-            {tool.tags.length > 4 && (
-              <span className="text-micro text-rh-faint" title={tool.tags.slice(4).join(", ")}>
-                +{tool.tags.length - 4}
-              </span>
-            )}
-          </span>
-        )}
-      </td>
-      <td className="px-3 font-mono text-rh-muted whitespace-nowrap hidden lg:table-cell">
-        {tool.license || <NotEvaluated caption="license not declared" />}
-      </td>
-      <td
-        className="px-3 font-mono text-rh-muted whitespace-nowrap hidden lg:table-cell"
-        title={tool.ref ? `Pinned to ${tool.ref}` : "Floating pin: the remote default branch"}
-      >
-        {tool.ref || <span className="text-rh-cond">default</span>}
-      </td>
-      <td className="px-3 hidden lg:table-cell">
-        <span className={`${KIND_CHIP} ${isBuiltin ? "bg-rh-raised text-rh-muted border-rh-line" : "bg-rh-primary/10 text-rh-primary border-rh-primary/25"}`}>
-          {isBuiltin ? "builtin" : "custom"}
-        </span>
-      </td>
-      <td className="px-3 min-w-0">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className={`${CHIP} ${toolStatusChipClass(status)}`}>{toolStatusLabel(status)}</span>
           {isActiveTask && task ? (
             /* The queued pill: dashed and hollow while the task waits, with the pulse once the
                backend says it is running. It is the task's log button, so the affordance and the
@@ -1200,17 +1488,61 @@ function ToolRow({
             {failureReason ? <code>{failureReason}</code> : <code>the task recorded no reason</code>}
           </p>
         ) : null}
-        <div className="mt-1 hidden lg:flex">
-          <StatusDot tool={tool} working={working} />
-        </div>
         {tool.installed_commit && (
-          <span className="block font-mono text-rh-muted" title={`Installed ${formatStamp(tool.installed_at)}`}>
+          <span className="block font-mono text-micro text-rh-muted" title={`Installed ${formatStamp(tool.installed_at)}`}>
             {tool.installed_commit.slice(0, 12)}
           </span>
         )}
       </td>
-      <td className="px-3 font-mono text-rh-muted whitespace-nowrap tabular-nums hidden lg:table-cell">
+      {/* LICENSE — comp `td.lic`: plain mono, no chip; a license is a fact, not a verdict. */}
+      <td className="px-3 font-mono text-micro text-rh-muted whitespace-nowrap hidden lg:table-cell">
+        {tool.license || <NotEvaluated caption="license not declared" />}
+      </td>
+      {/* REF PIN — comp `td code`; a floating pin is the one case the comp tints, because it is the
+          only way a row can silently move under the operator. */}
+      <td
+        className="px-3 font-mono text-micro text-rh-muted whitespace-nowrap hidden lg:table-cell"
+        title={tool.ref ? `Pinned to ${tool.ref}` : "Floating pin: the remote default branch"}
+      >
+        {tool.ref || <span className="text-rh-cond">default</span>}
+      </td>
+      <td className="px-3 hidden lg:table-cell">
+        <span className={`${KIND_CHIP} ${isBuiltin ? "bg-rh-raised text-rh-muted border-rh-line" : "bg-rh-primary/10 text-rh-primary border-rh-primary/25"}`}>
+          {isBuiltin ? "builtin" : "custom"}
+        </span>
+      </td>
+      <td className={`${TD_NUM} text-micro hidden lg:table-cell`}>
         {tool.installed ? formatBytes(tool.size_bytes) : <NotEvaluated caption="no checkout" />}
+      </td>
+      {/* LAST CHECK — comp `td.r time`: the moment the server last compared this checkout with its
+          remote pin. The cell carries the short form and the full stamp in `title`; a source no
+          update check has ever covered is a `.rh-ne` with that reason, never a made-up date. */}
+      <td className={`${TD_NUM} hidden lg:table-cell`}>
+        {tool.last_check ? (
+          <time className="text-rh-muted" dateTime={tool.last_check} title={formatStamp(tool.last_check)}>
+            {formatCheckStamp(tool.last_check)}
+          </time>
+        ) : (
+          <NotEvaluated caption="never checked" />
+        )}
+      </td>
+      <td className="px-3 max-w-[200px] hidden lg:table-cell">
+        {tool.tags.length === 0 ? (
+          <NotEvaluated caption="no tags" />
+        ) : (
+          <span className="flex flex-wrap gap-1">
+            {tool.tags.slice(0, 4).map((tag) => (
+              <span key={tag} className="px-1.5 rounded-[4px] bg-rh-raised text-micro text-rh-muted">
+                {tag}
+              </span>
+            ))}
+            {tool.tags.length > 4 && (
+              <span className="font-mono text-micro text-rh-muted" title={tool.tags.slice(4).join(", ")}>
+                +{tool.tags.length - 4}
+              </span>
+            )}
+          </span>
+        )}
       </td>
       <td className="px-3">
         <div className="flex flex-wrap items-center gap-1.5">
@@ -1353,7 +1685,7 @@ function ToolDetailRow({ tool }: { tool: ToolboxTool }) {
       className="border-b border-rh-line/50 bg-rh-bg/60 last:border-0"
       data-testid={`toolbox-detail-${tool.id}`}
     >
-      <td colSpan={10} className="px-[var(--rh-pad-panel)] py-3">
+      <td colSpan={11} className="px-[var(--rh-pad-panel)] py-3">
         <div className="grid min-w-0 gap-x-6 gap-y-3 lg:grid-cols-2">
           <div className="min-w-0">
             <p className="rh-eyebrow mb-1">Source</p>
@@ -1483,11 +1815,22 @@ function TaskLogDrawer({ task, onClose }: { task: ToolboxTask; onClose: () => vo
               {active ? "The task has not written any progress yet." : "No progress lines were recorded."}
             </p>
           ) : (
-            <pre className="font-mono text-xs text-rh-text bg-rh-bg border border-rh-line rounded-[6px] p-3 whitespace-pre-wrap break-words">
-              {task.log_tail.join("\n")}
-            </pre>
+            /* Same `.rh-tstrip__log` / `.rh-logline` structure the task strip uses, so a line looks
+               identical in both places. The leading token is read off the text itself: the backend
+               appends plain strings and keeps no level or timestamp field. */
+            <div className="rh-tstrip__log">
+              <div className="rh-tstrip__loghead">
+                <span>log · {task.log_tail.length} line{task.log_tail.length === 1 ? "" : "s"}</span>
+                <span className="font-mono">last 50 kept by the server</span>
+              </div>
+              <div className="rh-tstrip__logbody max-h-none">
+                {task.log_tail.map((line, i) => (
+                  <LogLine key={`${i}:${line}`} line={line} />
+                ))}
+              </div>
+            </div>
           )}
-          <p className="text-micro text-rh-faint mt-3">
+          <p className="text-micro text-rh-muted mt-3">
             The server keeps the last 50 progress lines per task and prunes old tasks; a task that has
             been pruned stops being polled.
           </p>

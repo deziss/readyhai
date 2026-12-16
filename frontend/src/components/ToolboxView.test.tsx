@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ToolboxView } from "./ToolboxView";
+import { ToolboxView, kindTypeTone } from "./ToolboxView";
 
 // ---------------------------------------------------------------------------
 // Wire fixtures for GET /api/toolbox/tools and the enqueue/poll calls. Payloads
@@ -176,7 +176,11 @@ describe("ToolboxView", () => {
     expect(within(nuclei).getByText("Not installed")).toBeTruthy();
     expect(within(nuclei).getByText("builtin")).toBeTruthy();
     expect(within(nuclei).getByText(/projectdiscovery\/nuclei/)).toBeTruthy();
-    expect(within(nuclei).getByText("—")).toBeTruthy(); // no size for an uninstalled tool
+    // Two not-evaluated cells in one row, each with its own reason: no checkout to measure and no
+    // update check ever run. A bare dash without a caption would be the failure this guards.
+    expect(within(nuclei).getAllByText("—")).toHaveLength(2);
+    expect(within(nuclei).getByText("no checkout")).toBeTruthy();
+    expect(within(nuclei).getByText("never checked")).toBeTruthy();
 
     const msf = await rowOf("metasploit");
     expect(within(msf).getByText("exploitation")).toBeTruthy();
@@ -266,18 +270,37 @@ describe("ToolboxView", () => {
     expect(screen.queryByTestId("toolbox-row-nuclei")).toBeNull();
     expect(screen.getByTestId("toolbox-row-count").textContent).toContain("1 of 3");
 
-    // Kind filter, search cleared.
+    // Kind chips replace the old <select>: one button per kind the catalog holds, aria-pressed for
+    // the state. The accessible name leads with the chip's own visible word (WCAG 2.5.3) and carries
+    // the count as context, so the accessible name is "exploitation kind, 1 source".
+    const chips = screen.getByRole("group", { name: "Filter by kind" });
+    expect(within(chips).getByRole("button", { name: "All kinds, 3 sources" })).toBeTruthy();
+    expect(within(chips).queryByRole("button", { name: /^kernel\b/ })).toBeNull();
     fireEvent.change(screen.getByRole("searchbox", { name: /search tools/i }), { target: { value: "" } });
-    fireEvent.change(screen.getByLabelText("Filter by kind"), { target: { value: "exploitation" } });
+    fireEvent.click(within(chips).getByRole("button", { name: "exploitation kind, 1 source" }));
     expect(screen.getByTestId("toolbox-row-metasploit")).toBeTruthy();
     expect(screen.queryByTestId("toolbox-row-nuclei")).toBeNull();
+    expect(
+      within(chips).getByRole("button", { name: "exploitation kind, 1 source" }).getAttribute("aria-pressed")
+    ).toBe("true");
 
     // Adding the origin filter narrows further to nothing, and the count says so.
     fireEvent.change(screen.getByLabelText("Filter by origin"), { target: { value: "custom" } });
     expect(screen.getByTestId("toolbox-row-count").textContent).toContain("0 of 3");
-    fireEvent.change(screen.getByLabelText("Filter by kind"), { target: { value: "all" } });
+    fireEvent.click(within(chips).getByRole("button", { name: "All kinds, 3 sources" }));
     expect(await screen.findByTestId("toolbox-row-my-fork")).toBeTruthy();
     expect(screen.getByTestId("toolbox-row-count").textContent).toContain("1 of 3");
+
+    // "Installed only" is the comp's toggle chip, not a checkbox any more; it toggles the same state.
+    fireEvent.change(screen.getByLabelText("Filter by origin"), { target: { value: "all" } });
+    fireEvent.click(within(chips).getByRole("button", { name: "recon kind, 1 source" }));
+    expect(await screen.findByTestId("toolbox-row-nuclei")).toBeTruthy();
+    expect(screen.getByTestId("toolbox-row-count").textContent).toContain("1 of 3");
+    fireEvent.click(within(chips).getByRole("button", { name: "All kinds, 3 sources" }));
+    fireEvent.click(screen.getByRole("button", { name: "Installed only" }));
+    expect(await screen.findByTestId("toolbox-row-metasploit")).toBeTruthy();
+    expect(screen.queryByTestId("toolbox-row-nuclei")).toBeNull();
+    expect(screen.getByRole("button", { name: "Installed only" }).getAttribute("aria-pressed")).toBe("true");
 
     fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
     expect(await screen.findByTestId("toolbox-row-nuclei")).toBeTruthy();
@@ -527,5 +550,107 @@ describe("ToolboxView", () => {
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByTestId("toolbox-detail-my-fork")).toBeNull();
+  });
+
+  // -------------------------------------------------------------------------
+  // Comp 02 parity: .rh-type kind pills, the framed task strip, the mono totals
+  // line, and .rh-empty for a catalog with nothing in it.
+  // -------------------------------------------------------------------------
+
+  it("draws each kind as an .rh-type pill whose tone matches the comp mapping", async () => {
+    stubBackend();
+    render(<ToolboxView />);
+
+    // exploitation → nogo, recon → info, payloads → neutral (see kindTypeTone for the reasoning).
+    // The word is on the pill in every case, so colour is never the only signal.
+    const probes: Array<[string, string]> = [
+      ["metasploit", "rh-type--nogo"],
+      ["nuclei", "rh-type--info"],
+      ["my-fork", "rh-type--cond"],
+    ];
+    for (const [id, tone] of probes) {
+      const row = await rowOf(id);
+      const kindCell = row.querySelector(".rh-type");
+      expect(kindCell, `row ${id} has a .rh-type pill`).toBeTruthy();
+      expect(kindCell?.className).toContain(tone);
+    }
+    expect(within(await rowOf("metasploit")).getByText("exploitation")).toBeTruthy();
+
+    // The pure mapping is what the comp encodes, including the kinds the catalog has no row for.
+    expect(kindTypeTone("exploitation")).toBe("rh-type--nogo");
+    expect(kindTypeTone("recon")).toBe("rh-type--info");
+    expect(kindTypeTone("payloads")).toBe("rh-type--cond");
+    expect(kindTypeTone("kernel")).toBe("rh-type--neutral");
+    expect(kindTypeTone("apple")).toBe("rh-type--neutral");
+    // An unknown kind falls back to neutral rather than to a loud tone.
+    expect(kindTypeTone("cloud-native")).toBe("rh-type--neutral");
+  });
+
+  it("frames a live task as .rh-tstrip with a .rh-logline log, and drops it to a plain row when settled", async () => {
+    stubBackend({
+      taskPolls: [
+        { op: "install", source_id: "nuclei", status: "running", log_tail: ["cloning pinned ref"] },
+        { op: "install", source_id: "nuclei", status: "done", log_tail: ["error: checkout refused"] },
+      ],
+    });
+    render(<ToolboxView />);
+    const nuclei = await rowOf("nuclei");
+
+    // Nothing is in flight yet: no strip at all.
+    expect(screen.queryByTestId("toolbox-task-strip")).toBeNull();
+
+    fireEvent.click(within(nuclei).getByLabelText("Install nuclei"));
+
+    // Active task → the framed strip, the saffron-tinted `rh-tstrip` frame, the in-flight meter, and
+    // the log drawer rendered from the same polled task (the toggle's state machine is unchanged).
+    const strip = await screen.findByTestId("toolbox-task-strip");
+    const card = strip.querySelector(".rh-tstrip");
+    expect(card, "active task gets the comp .task frame").toBeTruthy();
+    expect(card?.querySelector(".rh-tstrip__title")?.textContent).toContain("nuclei");
+    expect(card?.querySelector(".rh-bar__fill--anim"), "no fake percentage, an indeterminate sweep").toBeTruthy();
+    expect(screen.getByRole("button", { name: "Show log for Install nuclei" })).toBeTruthy();
+
+    // Level token is read off the line the backend wrote: `error:` gets the error tone, nothing else
+    // is dressed up. The second poll settles the task with such a line.
+    await waitFor(
+      () => {
+        const err = strip.querySelector(".rh-logline__lvl--err");
+        expect(err?.textContent).toBe("error:");
+      },
+      { timeout: 9000 }
+    );
+    // Settled: the frame is gone, the row is quiet, and Dismiss became available.
+    expect(strip.querySelector(".rh-tstrip")).toBeNull();
+    expect(screen.getByRole("button", { name: /^Dismiss task tb-1/ })).toBeTruthy();
+  }, 15000);
+
+  it("states the ledger on one mono totals line and shows .rh-empty for a catalog with no sources", async () => {
+    // Comp `.totline`: mono, `·` separated, showing N of M.
+    stubBackend();
+    const { container, unmount } = render(<ToolboxView />);
+    await rowOf("nuclei");
+    const totals = screen.getByTestId("toolbox-totals");
+    expect(totals.className).toContain("font-mono");
+    expect(totals.textContent).toContain("3 sources");
+    expect(totals.textContent).toContain("1 installed");
+    expect(totals.textContent).toContain("1 update available");
+    expect(totals.textContent).toContain("showing 3 of 3");
+    // The count is stated once: the filter row no longer carries a second copy.
+    expect(screen.getAllByTestId("toolbox-row-count")).toHaveLength(1);
+    // No tasks this session, so the queue half of the line is honestly absent.
+    expect(totals.textContent).not.toContain("task running");
+    expect(container.querySelector('[data-testid="toolbox-totals"] .rh-dot--running')).toBeNull();
+
+    // Empty catalog: the .rh-empty frame (not the generic EmptyState) inside the panel.
+    stubBackend({ tools: [] });
+    unmount();
+    const second = render(<ToolboxView />);
+    expect(await second.findByText("The catalog is empty.")).toBeTruthy();
+    expect(second.container.querySelector(".rh-empty")).toBeTruthy();
+    expect(second.container.querySelector(".rh-empty__title")).toBeTruthy();
+    expect(second.getByTestId("toolbox-empty-add-source")).toBeTruthy();
+    // The totals line still reports the truth: no sources, none installed, showing none.
+    expect(second.getByTestId("toolbox-totals").textContent).toContain("0 sources");
+    expect(second.getByTestId("toolbox-totals").textContent).toContain("showing 0 of 0");
   });
 });
