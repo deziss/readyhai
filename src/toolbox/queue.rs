@@ -123,7 +123,13 @@ impl TaskQueue {
         });
         if interrupted > 0 {
             let _ = q.persist();
-            state::audit(&q.root, "recover", "-", "warn", &format!("{interrupted} task(s) interrupted by restart"));
+            state::audit(
+                &q.root,
+                "recover",
+                "-",
+                "warn",
+                &format!("{interrupted} task(s) interrupted by restart"),
+            );
         }
         q
     }
@@ -135,7 +141,11 @@ impl TaskQueue {
     fn persist(&self) -> TbResult<()> {
         // The root may not exist yet on a fresh install (mirrors state::save).
         std::fs::create_dir_all(&self.root)?;
-        let tasks = &self.inner.lock().map_err(|_| ToolboxError::Internal("queue lock poisoned".into()))?.tasks;
+        let tasks = &self
+            .inner
+            .lock()
+            .map_err(|_| ToolboxError::Internal("queue lock poisoned".into()))?
+            .tasks;
         let bytes = serde_json::to_vec_pretty(tasks)
             .map_err(|e| ToolboxError::Internal(format!("tasks serialisation: {e}")))?;
         crate::engine::write_atomic(&self.root.join("tasks.json"), &bytes)
@@ -144,8 +154,16 @@ impl TaskQueue {
 
     /// Enqueue an operation. `source` must be `Some` for installs. Rejects a second
     /// queued/running task for the same (op, id) with a Conflict carrying its task id.
-    pub fn enqueue(&self, op: TaskOp, source_id: &str, source: Option<ToolSource>) -> TbResult<String> {
-        let mut inner = self.inner.lock().map_err(|_| ToolboxError::Internal("queue lock poisoned".into()))?;
+    pub fn enqueue(
+        &self,
+        op: TaskOp,
+        source_id: &str,
+        source: Option<ToolSource>,
+    ) -> TbResult<String> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| ToolboxError::Internal("queue lock poisoned".into()))?;
         if let Some(t) = inner
             .tasks
             .iter()
@@ -249,7 +267,17 @@ impl TaskQueue {
             }
         }
         let _ = self.persist();
-        state::audit(&self.root, task.op.as_str(), &task.source_id, if status == TaskStatus::Done { "ok" } else { "error" }, &audit_detail);
+        state::audit(
+            &self.root,
+            task.op.as_str(),
+            &task.source_id,
+            if status == TaskStatus::Done {
+                "ok"
+            } else {
+                "error"
+            },
+            &audit_detail,
+        );
         true
     }
 
@@ -512,8 +540,13 @@ mod tests {
         let root = tmp.join("toolbox");
         assert!(!root.exists());
         let q = TaskQueue::new(root.clone());
-        let id = q.enqueue(TaskOp::Install, "x", Some(sample_source("x"))).unwrap();
-        assert!(root.join("tasks.json").is_file(), "tasks.json must be created");
+        let id = q
+            .enqueue(TaskOp::Install, "x", Some(sample_source("x")))
+            .unwrap();
+        assert!(
+            root.join("tasks.json").is_file(),
+            "tasks.json must be created"
+        );
         assert_eq!(q.get(&id).expect("task").status, TaskStatus::Queued);
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -535,12 +568,19 @@ mod tests {
     #[test]
     fn enqueue_rejects_active_duplicates() {
         let q = TaskQueue::new(temp_root("tbq1"));
-        let first = q.enqueue(TaskOp::Install, "dup", Some(sample_source("dup"))).unwrap();
-        let err = q.enqueue(TaskOp::Install, "dup", Some(sample_source("dup"))).unwrap_err();
+        let first = q
+            .enqueue(TaskOp::Install, "dup", Some(sample_source("dup")))
+            .unwrap();
+        let err = q
+            .enqueue(TaskOp::Install, "dup", Some(sample_source("dup")))
+            .unwrap_err();
         assert!(matches!(err, ToolboxError::Conflict(_)), "{err}");
         assert!(err.message().contains(&first));
         // different op for the same id is a different task
-        assert!(q.enqueue(TaskOp::Uninstall, "dup", Some(sample_source("dup"))).is_ok());
+        assert!(
+            q.enqueue(TaskOp::Uninstall, "dup", Some(sample_source("dup")))
+                .is_ok()
+        );
     }
 
     #[test]
@@ -548,7 +588,8 @@ mod tests {
         let root = temp_root("tbq2");
         {
             let q = TaskQueue::new(root.clone());
-            q.enqueue(TaskOp::Install, "a", Some(sample_source("a"))).unwrap();
+            q.enqueue(TaskOp::Install, "a", Some(sample_source("a")))
+                .unwrap();
             // Simulate a task caught mid-run: claim and run its state marker only.
             let claimed = q.claim_next().expect("claim");
             assert_eq!(claimed.status, TaskStatus::Running); // claimed tasks are Running on disk

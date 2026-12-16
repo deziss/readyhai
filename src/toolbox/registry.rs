@@ -222,7 +222,9 @@ mod tests {
         for ok in ["master", "v6.4.0", "release-6.4", "feat+1"] {
             assert!(valid_ref_name(ok), "{ok}");
         }
-        for bad in ["", "-b", "a..b", "a b", "a^{", "a/", "a/.lock", "a:',", "?a", ".tag"] {
+        for bad in [
+            "", "-b", "a..b", "a b", "a^{", "a/", "a/.lock", "a:',", "?a", ".tag",
+        ] {
             assert!(!valid_ref_name(bad), "{bad:?}");
         }
     }

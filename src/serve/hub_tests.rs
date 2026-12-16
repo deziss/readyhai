@@ -12,10 +12,7 @@ static SEQ: AtomicU64 = AtomicU64::new(0);
 /// Fresh temp dir per store so tests never share `hub/jobs.json`.
 fn store_and_dir(tag: &str) -> (Arc<JobStore>, PathBuf) {
     let n = SEQ.fetch_add(1, Ordering::SeqCst);
-    let dir = std::env::temp_dir().join(format!(
-        "readyhai-hub-test-{}-{n}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("readyhai-hub-test-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let store = JobStore::new(dir.clone());
     let _ = tag;
@@ -89,33 +86,18 @@ fn submit_validates_request() {
             "ops",
         )
     };
-    assert!(matches!(
-        bad(req("   ")),
-        Err(HubError::BadRequest(_))
-    ));
+    assert!(matches!(bad(req("   ")), Err(HubError::BadRequest(_))));
     let mut control = req("https://a.test");
     control.target = "https://a.test\n_evil_".into();
-    assert!(matches!(
-        bad(control),
-        Err(HubError::BadRequest(_))
-    ));
+    assert!(matches!(bad(control), Err(HubError::BadRequest(_))));
     let mut profile = req("https://a.test");
     profile.profile = "nuclear".into();
-    assert!(matches!(
-        bad(profile),
-        Err(HubError::BadRequest(_))
-    ));
+    assert!(matches!(bad(profile), Err(HubError::BadRequest(_))));
     let mut browsers = req("https://a.test");
     browsers.browsers = (0..9).map(|i| format!("chrome{i}")).collect();
-    assert!(matches!(
-        bad(browsers),
-        Err(HubError::BadRequest(_))
-    ));
+    assert!(matches!(bad(browsers), Err(HubError::BadRequest(_))));
     let long = req(&format!("https://a.test/{}", "x".repeat(MAX_TARGET_CHARS)));
-    assert!(matches!(
-        bad(long),
-        Err(HubError::BadRequest(_))
-    ));
+    assert!(matches!(bad(long), Err(HubError::BadRequest(_))));
     assert!(s.list(None).is_empty(), "rejected submits must not store");
 }
 
@@ -149,19 +131,13 @@ fn submit_rejects_bad_label_tokens() {
         key: "env space".into(),
         values: vec![],
     }];
-    assert!(matches!(
-        s.submit(j, "ops"),
-        Err(HubError::BadRequest(_))
-    ));
+    assert!(matches!(s.submit(j, "ops"), Err(HubError::BadRequest(_))));
     let mut j = sub("https://a.test");
     j.requires = vec![LabelRequirement {
         key: "env".into(),
         values: vec!["bad value".into()],
     }];
-    assert!(matches!(
-        s.submit(j, "ops"),
-        Err(HubError::BadRequest(_))
-    ));
+    assert!(matches!(s.submit(j, "ops"), Err(HubError::BadRequest(_))));
     // Legit tokens (alnum + .-_:/=%) pass.
     let mut j = sub("https://a.test");
     j.requires = vec![LabelRequirement {
@@ -238,7 +214,10 @@ fn label_matching_gates_claims() {
         .unwrap();
     assert_eq!(c.job.id, gpu.id);
     // Value mismatch waits.
-    assert!(s.claim("gpu2", &labels(&[("gpu", "a100"), ("env", "prod")])).is_none());
+    assert!(
+        s.claim("gpu2", &labels(&[("gpu", "a100"), ("env", "prod")]))
+            .is_none()
+    );
 }
 
 #[test]
@@ -246,19 +225,31 @@ fn requirements_met_matrix() {
     let l = labels(&[("env", "staging"), ("tier", "web")]);
     assert!(requirements_met(&[], &l));
     assert!(requirements_met(
-        &[LabelRequirement { key: "env".into(), values: vec![] }],
+        &[LabelRequirement {
+            key: "env".into(),
+            values: vec![]
+        }],
         &l
     ));
     assert!(requirements_met(
-        &[LabelRequirement { key: "env".into(), values: vec!["staging".into()] }],
+        &[LabelRequirement {
+            key: "env".into(),
+            values: vec!["staging".into()]
+        }],
         &l
     ));
     assert!(!requirements_met(
-        &[LabelRequirement { key: "env".into(), values: vec!["prod".into()] }],
+        &[LabelRequirement {
+            key: "env".into(),
+            values: vec!["prod".into()]
+        }],
         &l
     ));
     assert!(!requirements_met(
-        &[LabelRequirement { key: "missing".into(), values: vec![] }],
+        &[LabelRequirement {
+            key: "missing".into(),
+            values: vec![]
+        }],
         &l
     ));
 }
@@ -316,7 +307,10 @@ fn claimed_without_expiry_counts_as_expired() {
     s.claim("w1", &labels(&[])).unwrap();
     {
         let mut g = s.lock();
-        g.iter_mut().find(|x| x.id == j.id).unwrap().lease_expires_at = None;
+        g.iter_mut()
+            .find(|x| x.id == j.id)
+            .unwrap()
+            .lease_expires_at = None;
     }
     assert_eq!(s.reap_expired_leases(), 1);
     assert_eq!(s.get(&j.id).unwrap().status, JobStatus::Pending);
@@ -331,11 +325,27 @@ fn lease_expiry_blocks_worker_transitions() {
     assert_eq!(s.reap_expired_leases(), 1); // job is back in the queue
     // The original worker wakes up late: its result must be refused, not stored.
     assert!(matches!(
-        s.complete(&j.id, "w1", CompleteJob { run_id: None, verdict: Some("PASS".into()), summary: None, findings: None }),
+        s.complete(
+            &j.id,
+            "w1",
+            CompleteJob {
+                run_id: None,
+                verdict: Some("PASS".into()),
+                summary: None,
+                findings: None
+            }
+        ),
         Err(HubError::Forbidden(_))
     ));
     assert!(matches!(
-        s.fail(&j.id, "w1", FailJob { error: "too late".into(), retry: true }),
+        s.fail(
+            &j.id,
+            "w1",
+            FailJob {
+                error: "too late".into(),
+                retry: true
+            }
+        ),
         Err(HubError::Forbidden(_))
     ));
 }
@@ -386,11 +396,29 @@ fn complete_records_honest_results() {
     );
     // Terminal jobs refuse further transitions.
     assert!(matches!(
-        s.complete(&b.id, "w1", CompleteJob { run_id: None, verdict: None, summary: None, findings: None }),
+        s.complete(
+            &b.id,
+            "w1",
+            CompleteJob {
+                run_id: None,
+                verdict: None,
+                summary: None,
+                findings: None
+            }
+        ),
         Err(HubError::Conflict(_))
     ));
     assert!(matches!(
-        s.complete(&a.id, "w2", CompleteJob { run_id: None, verdict: None, summary: None, findings: None }),
+        s.complete(
+            &a.id,
+            "w2",
+            CompleteJob {
+                run_id: None,
+                verdict: None,
+                summary: None,
+                findings: None
+            }
+        ),
         Err(HubError::Forbidden(_))
     ));
 }
@@ -404,7 +432,12 @@ fn complete_without_verdict_is_warn() {
         .complete(
             &c.job.id,
             "w1",
-            CompleteJob { run_id: None, verdict: None, summary: None, findings: None },
+            CompleteJob {
+                run_id: None,
+                verdict: None,
+                summary: None,
+                findings: None,
+            },
         )
         .unwrap();
     assert_eq!(done.verdict.as_deref(), Some("WARN"));
@@ -422,7 +455,10 @@ fn fail_retries_until_attempts_run_out() {
         .fail(
             &j.id,
             "w1",
-            FailJob { error: "boom".into(), retry: true },
+            FailJob {
+                error: "boom".into(),
+                retry: true,
+            },
         )
         .unwrap();
     assert_eq!(after.status, JobStatus::Pending, "one attempt left");
@@ -433,7 +469,10 @@ fn fail_retries_until_attempts_run_out() {
         .fail(
             &j.id,
             "w2",
-            FailJob { error: "boom again".into(), retry: true },
+            FailJob {
+                error: "boom again".into(),
+                retry: true,
+            },
         )
         .unwrap();
     assert_eq!(after.status, JobStatus::Failed, "budget exhausted");
@@ -444,7 +483,10 @@ fn fail_retries_until_attempts_run_out() {
         .fail(
             &c.job.id,
             "w3",
-            FailJob { error: "no way".into(), retry: false },
+            FailJob {
+                error: "no way".into(),
+                retry: false,
+            },
         )
         .unwrap();
     assert_eq!(after.status, JobStatus::Failed);
@@ -455,7 +497,10 @@ fn fail_retries_until_attempts_run_out() {
         .fail(
             &c.job.id,
             "w4",
-            FailJob { error: "e".repeat(4000), retry: false },
+            FailJob {
+                error: "e".repeat(4000),
+                retry: false,
+            },
         )
         .unwrap();
     assert_eq!(after.error.unwrap().chars().count(), MAX_HUB_TEXT_CHARS);
@@ -540,12 +585,28 @@ fn stats_count_every_state() {
     // FIFO: w1 gets a, w2 gets b, w3 gets d (c is cancelled before w3 asks).
     assert_eq!(s.claim("w1", &labels(&[])).unwrap().job.id, a.id);
     assert_eq!(s.claim("w2", &labels(&[])).unwrap().job.id, b.id);
-    s.complete(&b.id, "w2", CompleteJob { run_id: None, verdict: Some("PASS".into()), summary: None, findings: None })
-        .unwrap();
+    s.complete(
+        &b.id,
+        "w2",
+        CompleteJob {
+            run_id: None,
+            verdict: Some("PASS".into()),
+            summary: None,
+            findings: None,
+        },
+    )
+    .unwrap();
     s.cancel(&c.id).unwrap();
     assert_eq!(s.claim("w3", &labels(&[])).unwrap().job.id, d.id);
-    s.fail(&d.id, "w3", FailJob { error: "x".into(), retry: true })
-        .unwrap();
+    s.fail(
+        &d.id,
+        "w3",
+        FailJob {
+            error: "x".into(),
+            retry: true,
+        },
+    )
+    .unwrap();
     let st = s.stats();
     assert_eq!(st.claimed, 1, "a is still held");
     assert_eq!(st.done, 1);
@@ -588,10 +649,7 @@ fn prune_bounds_terminal_jobs() {
     assert!(jobs.iter().any(|j| j.status == JobStatus::Pending));
     // Oldest dropped first: the first surviving terminal job is #25.
     assert_eq!(
-        jobs.iter()
-            .find(|j| j.status.is_terminal())
-            .unwrap()
-            .id,
+        jobs.iter().find(|j| j.status.is_terminal()).unwrap().id,
         "job-0025"
     );
 }
@@ -622,7 +680,10 @@ fn add_secs_arithmetics_and_fail_safe() {
 fn job_json_exposes_only_what_a_worker_needs() {
     let s = store("json");
     let mut j = sub("https://a.test");
-    j.requires = vec![LabelRequirement { key: "env".into(), values: vec!["staging".into()] }];
+    j.requires = vec![LabelRequirement {
+        key: "env".into(),
+        values: vec!["staging".into()],
+    }];
     j.lease_secs = Some(600);
     let job = s.submit(j, "secret-operator").unwrap();
     let v = job_json(&job);
@@ -650,7 +711,13 @@ fn status_round_trip_and_display() {
         (JobStatus::Cancelled, "cancelled"),
     ] {
         assert_eq!(s.as_str(), txt);
-        assert_eq!(s.is_terminal(), matches!(s, JobStatus::Done | JobStatus::Failed | JobStatus::Cancelled));
+        assert_eq!(
+            s.is_terminal(),
+            matches!(
+                s,
+                JobStatus::Done | JobStatus::Failed | JobStatus::Cancelled
+            )
+        );
     }
     assert_eq!(HubError::NotFound("x".into()).to_string(), "x");
 }
@@ -698,9 +765,18 @@ fn operator_detail_view_adds_results_but_claim_view_does_not() {
     assert!(detail["finished_at"].is_string());
     // The claim/worker view must stay narrow even for a finished job.
     let worker_view = job_json(&done);
-    for private in ["submitted_by", "claimed_by", "error", "summary", "run_id", "verdict"] {
+    for private in [
+        "submitted_by",
+        "claimed_by",
+        "error",
+        "summary",
+        "run_id",
+        "verdict",
+    ] {
         assert!(
-            worker_view.get(private).is_none_or(serde_json::Value::is_null),
+            worker_view
+                .get(private)
+                .is_none_or(serde_json::Value::is_null),
             "{private} leaked into the worker view"
         );
     }

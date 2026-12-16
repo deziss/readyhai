@@ -39,18 +39,18 @@ fn catalog_ids_unique_urls_wellformed_pins_pinned() {
     for (s, origin) in &cat {
         assert_eq!(*origin, SourceOrigin::Builtin);
         assert!(registry::valid_tool_id(&s.id), "bad id {}", s.id);
-        assert!(
-            ids.insert(s.id.clone()),
-            "duplicate catalog id {}",
-            s.id
-        );
+        assert!(ids.insert(s.id.clone()), "duplicate catalog id {}", s.id);
         assert!(registry::valid_source_url(&s.url), "bad url {}", s.url);
         assert!(
             registry::valid_ref_name(&s.ref_or_commit),
             "{}: built-ins must carry a real pin",
             s.id
         );
-        assert!(!s.license.is_empty(), "{}: license must never be blank", s.id);
+        assert!(
+            !s.license.is_empty(),
+            "{}: license must never be blank",
+            s.id
+        );
         assert!(find_builtin(&s.id).is_some());
     }
 }
@@ -66,9 +66,7 @@ fn install_is_idempotent_and_records_the_actual_commit() {
     let src = source("demo", fixture_url(&fixture), "main");
 
     let mut lines = Vec::new();
-    let out = inst
-        .install(&src, &mut |l| lines.push(l))
-        .expect("install");
+    let out = inst.install(&src, &mut |l| lines.push(l)).expect("install");
     assert!(!out.already_installed);
     assert!(out.pinned_ok, "warnings: {:?}", out.warnings);
     assert_eq!(out.commit.len(), 40);
@@ -76,9 +74,7 @@ fn install_is_idempotent_and_records_the_actual_commit() {
     assert!(root.join("repos/demo/README.md").is_file());
 
     // second install: "already installed", no changes, no error
-    let out2 = inst
-        .install(&src, &mut |_| {})
-        .expect("idempotent install");
+    let out2 = inst.install(&src, &mut |_| {}).expect("idempotent install");
     assert!(out2.already_installed);
     assert!(!root.join("repos/demo/.git").join("tmp-anything").exists());
     // nothing left in repos/ besides the checkout (the staging dir was renamed away)
@@ -132,7 +128,10 @@ fn crafted_ids_never_reach_the_filesystem() {
         std::os::unix::fs::symlink(&base, repos.join("link")).unwrap();
         // canonicalise(repos/link) lands in base/, outside repos/ -> refused
         assert!(inst.uninstall("link").is_err());
-        assert!(base.join("victim").exists(), "the removal guard must not have followed the symlink");
+        assert!(
+            base.join("victim").exists(),
+            "the removal guard must not have followed the symlink"
+        );
     }
     std::fs::remove_dir_all(&base).ok();
 }
@@ -152,7 +151,16 @@ fn oversized_checkout_is_deleted_never_kept() {
     assert!(out.status.success());
     let out = std::process::Command::new("git")
         .current_dir(&fixture)
-        .args(["-c", "user.email=t@e.com", "-c", "user.name=t", "commit", "-m", "blob", "--"])
+        .args([
+            "-c",
+            "user.email=t@e.com",
+            "-c",
+            "user.name=t",
+            "commit",
+            "-m",
+            "blob",
+            "--",
+        ])
         .output()
         .unwrap();
     assert!(out.status.success());
@@ -163,10 +171,15 @@ fn oversized_checkout_is_deleted_never_kept() {
     let src = source("big", fixture_url(&fixture), "main");
     let e = inst.install(&src, &mut |_| {}).unwrap_err();
     assert!(matches!(e, error::ToolboxError::TooLarge(_)), "{e}");
-    assert!(!root.join("repos/big").exists(), "oversize checkout must not be kept");
+    assert!(
+        !root.join("repos/big").exists(),
+        "oversize checkout must not be kept"
+    );
     // the staging dir is deleted too: repos/ holds nothing at all
     assert_eq!(
-        std::fs::read_dir(root.join("repos")).map(|d| d.count()).unwrap_or(0),
+        std::fs::read_dir(root.join("repos"))
+            .map(|d| d.count())
+            .unwrap_or(0),
         0
     );
     std::fs::remove_dir_all(&base).ok();
@@ -190,7 +203,16 @@ fn pin_drift_warns_but_installs_stores_actual_commit() {
     assert!(out.status.success());
     let out = std::process::Command::new("git")
         .current_dir(&fixture)
-        .args(["-c", "user.email=t@e.com", "-c", "user.name=t", "commit", "-m", "second", "--"])
+        .args([
+            "-c",
+            "user.email=t@e.com",
+            "-c",
+            "user.name=t",
+            "commit",
+            "-m",
+            "second",
+            "--",
+        ])
         .output()
         .unwrap();
     assert!(out.status.success());
@@ -202,7 +224,11 @@ fn pin_drift_warns_but_installs_stores_actual_commit() {
     let inst = installer::Installer::with_local_file_urls(root.clone(), 64);
     let moved_branch = source("drift", url.clone(), "main");
     let ok = inst.install(&moved_branch, &mut |_| {}).expect("install");
-    assert!(ok.pinned_ok, "a clone of the current tip matches the pin: {:?}", ok.warnings);
+    assert!(
+        ok.pinned_ok,
+        "a clone of the current tip matches the pin: {:?}",
+        ok.warnings
+    );
 
     // Now compare the recorded tag against the moved branch: the stale pin surfaces
     // as an update, never as an install failure.
@@ -225,7 +251,11 @@ fn pin_drift_warns_but_installs_stores_actual_commit() {
     };
     let src_branch = source("drift2", url, "main");
     let upd = inst.check_update(&src_branch, &record).expect("check");
-    assert_eq!(upd.as_deref(), Some(tip.as_str()), "drift must surface as an update");
+    assert_eq!(
+        upd.as_deref(),
+        Some(tip.as_str()),
+        "drift must surface as an update"
+    );
 
     // and the pinned-tag check sees no drift (tag = recorded commit)
     let src_tag2 = source("drift2", fixture_url(&fixture), "v1.0");
@@ -233,9 +263,15 @@ fn pin_drift_warns_but_installs_stores_actual_commit() {
 
     // a floating source (no pin) installs the default branch but warns and is flagged
     let floating = source("float", fixture_url(&fixture), "");
-    let out3 = inst.install(&floating, &mut |_| {}).expect("floating install");
+    let out3 = inst
+        .install(&floating, &mut |_| {})
+        .expect("floating install");
     assert!(!out3.pinned_ok);
-    assert!(out3.warnings.iter().any(|w| w.contains("no pin")), "{:?}", out3.warnings);
+    assert!(
+        out3.warnings.iter().any(|w| w.contains("no pin")),
+        "{:?}",
+        out3.warnings
+    );
     std::fs::remove_dir_all(&base).ok();
 }
 

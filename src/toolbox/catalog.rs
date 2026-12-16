@@ -457,7 +457,11 @@ mod tests {
     fn every_builtin_is_well_formed() {
         let mut seen = std::collections::HashSet::new();
         for s in builtin_catalog() {
-            assert!(crate::toolbox::registry::valid_tool_id(&s.id), "id {:?}", s.id);
+            assert!(
+                crate::toolbox::registry::valid_tool_id(&s.id),
+                "id {:?}",
+                s.id
+            );
             assert!(seen.insert(s.id.clone()), "duplicate id {}", s.id);
             assert!(valid_source_url(&s.url), "url {}", s.url);
             assert!(valid_ref_name(&s.ref_or_commit), "ref {}", s.ref_or_commit);

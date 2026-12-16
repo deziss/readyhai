@@ -16,10 +16,10 @@
 //! scan errored counts as FAIL.
 
 use crate::engine::governor;
-use crate::engine::{valid_run_id, ScanOpts};
+use crate::engine::{ScanOpts, valid_run_id};
 use crate::model::{Profile, Verdict};
-use serde_json::json;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -116,7 +116,11 @@ fn safe_err(e: &impl std::fmt::Display) -> String {
     let s = e.to_string();
     let first = s.lines().next().unwrap_or("").trim();
     let clipped: String = first.chars().take(300).collect();
-    if clipped.is_empty() { "unknown error".to_string() } else { clipped }
+    if clipped.is_empty() {
+        "unknown error".to_string()
+    } else {
+        clipped
+    }
 }
 
 /// Validation problem found while loading a batch file / body.
@@ -162,8 +166,7 @@ pub fn parse_batch_spec(raw: &str, format: &str) -> Result<BatchSpec, BatchError
                 serde_json::from_str(raw).map_err(|e| BatchError(safe_err(&e)))?;
             if v.is_array() {
                 BatchSpec {
-                    targets: serde_json::from_value(v)
-                        .map_err(|e| BatchError(safe_err(&e)))?,
+                    targets: serde_json::from_value(v).map_err(|e| BatchError(safe_err(&e)))?,
                     scope: None,
                     profile: None,
                     settings: None,
@@ -276,7 +279,11 @@ pub fn count_states(rows: &[BatchRow]) -> BTreeMap<String, usize> {
         "error".to_string(),
         rows.iter().filter(|r| r.state == Error).count(),
     );
-    for (name, v) in [("pass", Verdict::Pass), ("warn", Verdict::Warn), ("fail", Verdict::Fail)] {
+    for (name, v) in [
+        ("pass", Verdict::Pass),
+        ("warn", Verdict::Warn),
+        ("fail", Verdict::Fail),
+    ] {
         m.insert(
             name.to_string(),
             rows.iter()
@@ -286,10 +293,10 @@ pub fn count_states(rows: &[BatchRow]) -> BTreeMap<String, usize> {
     }
     m.insert(
         "finished".to_string(),
-        usize::from(rows.iter().all(|r| matches!(
-            r.state,
-            BatchRowState::Done | BatchRowState::Error
-        ))),
+        usize::from(
+            rows.iter()
+                .all(|r| matches!(r.state, BatchRowState::Done | BatchRowState::Error)),
+        ),
     );
     m
 }
@@ -345,10 +352,7 @@ pub fn markdown_table(batch_id: &str, rows: &[BatchRow]) -> String {
             BatchRowState::Pending => "PENDING",
             BatchRowState::Running => "RUNNING",
             BatchRowState::Error => "ERROR",
-            BatchRowState::Done => r
-                .verdict
-                .map(verdict_word)
-                .unwrap_or("WARN"),
+            BatchRowState::Done => r.verdict.map(verdict_word).unwrap_or("WARN"),
         };
         let notes = r.error.as_deref().unwrap_or("");
         s.push_str(&format!(
@@ -469,53 +473,55 @@ where
         let out_dir = out_dir.to_path_buf();
         let spec = spec.clone();
         let base = base.clone();
-        let t = std::thread::spawn(move || loop {
-            let idx = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let mut row = {
-                let mut rs = rows.lock().unwrap_or_else(|e| e.into_inner());
-                if idx >= rs.len() {
-                    break;
+        let t = std::thread::spawn(move || {
+            loop {
+                let idx = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let mut row = {
+                    let mut rs = rows.lock().unwrap_or_else(|e| e.into_inner());
+                    if idx >= rs.len() {
+                        break;
+                    }
+                    rs[idx].report_dir = out_dir.join(&rs[idx].run_id).display().to_string();
+                    rs[idx].state = BatchRowState::Running;
+                    rs[idx].clone()
+                };
+                let opts = spec
+                    .targets
+                    .get(idx)
+                    .map(|e| entry_opts(e, &spec, &base))
+                    .unwrap_or_else(|| base.clone());
+                let gate = gov.acquire_scan();
+                let t0 = Instant::now();
+                let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    scan_fn(&mut row, &opts)
+                }));
+                drop(gate);
+                row.elapsed_ms = Some(t0.elapsed().as_millis());
+                match res {
+                    Ok(Ok(verdict)) => {
+                        row.state = BatchRowState::Done;
+                        row.verdict = Some(verdict);
+                    }
+                    Ok(Err(err)) => {
+                        row.state = BatchRowState::Error;
+                        row.error = Some(err);
+                    }
+                    Err(_) => {
+                        row.state = BatchRowState::Error;
+                        row.error = Some("scan panicked; batch continues".to_string());
+                    }
                 }
-                rs[idx].report_dir = out_dir.join(&rs[idx].run_id).display().to_string();
-                rs[idx].state = BatchRowState::Running;
-                rs[idx].clone()
-            };
-            let opts = spec
-                .targets
-                .get(idx)
-                .map(|e| entry_opts(e, &spec, &base))
-                .unwrap_or_else(|| base.clone());
-            let gate = gov.acquire_scan();
-            let t0 = Instant::now();
-            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                scan_fn(&mut row, &opts)
-            }));
-            drop(gate);
-            row.elapsed_ms = Some(t0.elapsed().as_millis());
-            match res {
-                Ok(Ok(verdict)) => {
-                    row.state = BatchRowState::Done;
-                    row.verdict = Some(verdict);
+                let n = done.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                let snapshot = {
+                    let mut rs = rows.lock().unwrap_or_else(|e| e.into_inner());
+                    if idx < rs.len() {
+                        rs[idx] = row.clone();
+                    }
+                    rs.clone()
+                };
+                if let Some(p) = &progress {
+                    p(snapshot, n);
                 }
-                Ok(Err(err)) => {
-                    row.state = BatchRowState::Error;
-                    row.error = Some(err);
-                }
-                Err(_) => {
-                    row.state = BatchRowState::Error;
-                    row.error = Some("scan panicked; batch continues".to_string());
-                }
-            }
-            let n = done.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-            let snapshot = {
-                let mut rs = rows.lock().unwrap_or_else(|e| e.into_inner());
-                if idx < rs.len() {
-                    rs[idx] = row.clone();
-                }
-                rs.clone()
-            };
-            if let Some(p) = &progress {
-                p(snapshot, n);
             }
         });
         threads.push(t);

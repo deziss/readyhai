@@ -112,7 +112,11 @@ pub fn add_custom_source(root: &std::path::Path, src: ToolSource) -> TbResult<To
 }
 
 fn same_repo_url(a: &str, b: &str) -> bool {
-    let norm = |u: &str| u.trim_end_matches('/').trim_end_matches(".git").to_ascii_lowercase();
+    let norm = |u: &str| {
+        u.trim_end_matches('/')
+            .trim_end_matches(".git")
+            .to_ascii_lowercase()
+    };
     norm(a) == norm(b)
 }
 

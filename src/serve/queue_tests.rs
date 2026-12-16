@@ -363,9 +363,13 @@ mod tests {
             active: Mutex::new(HashSet::new()),
             probes: Arc::new(Semaphore::new(4)),
             section_queue: qm,
-            toolbox: crate::toolbox::TaskQueue::new(std::env::temp_dir().join("rh-queue-tests-toolbox")),
+            toolbox: crate::toolbox::TaskQueue::new(
+                std::env::temp_dir().join("rh-queue-tests-toolbox"),
+            ),
             governor: crate::engine::governor::shared(),
-            jobs: crate::serve::hub::JobStore::new(std::env::temp_dir().join(format!("rh-hub-{:08x}", rand::random::<u32>()))),
+            jobs: crate::serve::hub::JobStore::new(
+                std::env::temp_dir().join(format!("rh-hub-{:08x}", rand::random::<u32>())),
+            ),
         });
 
         let rt = tokio::runtime::Builder::new_multi_thread()

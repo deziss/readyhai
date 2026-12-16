@@ -167,7 +167,8 @@ impl Installer {
     /// `already_installed: true` without touching it.
     pub fn install(&self, source: &ToolSource, progress: Progress) -> TbResult<InstallOutcome> {
         self.check_clone_url(&source.url)?;
-        if !source.ref_or_commit.is_empty() && !super::registry::valid_ref_name(&source.ref_or_commit)
+        if !source.ref_or_commit.is_empty()
+            && !super::registry::valid_ref_name(&source.ref_or_commit)
         {
             return Err(ToolboxError::BadInput(format!(
                 "invalid ref {:?} for source {}",
@@ -191,15 +192,21 @@ impl Installer {
         std::fs::create_dir_all(self.repos_root())?;
         // Clone into a sibling staging dir so a failed/oversized clone can never leave
         // half a checkout in place under the final name.
-        let staging = self.repos_root().join(format!(
-            ".{}.tmp-{:08x}",
-            source.id,
-            rand::random::<u32>()
+        let staging =
+            self.repos_root()
+                .join(format!(".{}.tmp-{:08x}", source.id, rand::random::<u32>()));
+        progress(format!(
+            "cloning {} @ {} (depth 1)",
+            source.url, source.ref_or_commit
         ));
-        progress(format!("cloning {} @ {} (depth 1)", source.url, source.ref_or_commit));
         let mut cmd = self.clone_command(&source.url, &staging, &source.ref_or_commit);
-        let out = crate::tools::run_capped(&mut cmd, crate::engine::git_timeout("toolbox"), 16 * 1024, None)
-            .map_err(|e| ToolboxError::Git(format!("running git clone: {e}")))?;
+        let out = crate::tools::run_capped(
+            &mut cmd,
+            crate::engine::git_timeout("toolbox"),
+            16 * 1024,
+            None,
+        )
+        .map_err(|e| ToolboxError::Git(format!("running git clone: {e}")))?;
         if out.timed_out {
             let _ = std::fs::remove_dir_all(&staging);
             return Err(ToolboxError::Git("git clone timed out".into()));
@@ -207,7 +214,15 @@ impl Installer {
         if !out.success() {
             let _ = std::fs::remove_dir_all(&staging);
             let err = crate::engine::redact_url_credentials(&out.stderr_lossy());
-            let tail: String = err.trim().chars().rev().take(400).collect::<Vec<_>>().into_iter().rev().collect();
+            let tail: String = err
+                .trim()
+                .chars()
+                .rev()
+                .take(400)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
             return Err(ToolboxError::Git(format!("git clone failed: {tail}")));
         }
 
@@ -338,7 +353,11 @@ impl Installer {
 
     /// Compare an install record against the remote. `Ok(Some(commit))` means an update
     /// is available; `Ok(None)` means the checkout matches the current remote tip.
-    pub fn check_update(&self, source: &ToolSource, record: &InstalledRecord) -> TbResult<Option<String>> {
+    pub fn check_update(
+        &self,
+        source: &ToolSource,
+        record: &InstalledRecord,
+    ) -> TbResult<Option<String>> {
         if source.ref_or_commit.is_empty() {
             return Ok(None);
         }

@@ -339,9 +339,7 @@ impl JobStore {
     }
 
     pub fn submit(&self, req: SubmitJob, submitted_by: &str) -> Result<Job, HubError> {
-        req.request
-            .validate()
-            .map_err(HubError::BadRequest)?;
+        req.request.validate().map_err(HubError::BadRequest)?;
         for r in &req.requires {
             if !valid_label_token(&r.key) {
                 return Err(HubError::BadRequest(format!(
@@ -480,12 +478,7 @@ impl JobStore {
     }
 
     /// Lease renewal. Only the holder of a live lease may renew it.
-    pub fn renew(
-        &self,
-        id: &str,
-        worker: &str,
-        lease_secs: Option<u64>,
-    ) -> Result<Job, HubError> {
+    pub fn renew(&self, id: &str, worker: &str, lease_secs: Option<u64>) -> Result<Job, HubError> {
         let mut g = self.lock();
         let j = self.find_claimed(&mut g, id, worker)?;
         let secs = lease_secs
@@ -602,10 +595,7 @@ impl JobStore {
             .find(|j| j.id == id)
             .ok_or_else(|| HubError::NotFound("no such job".into()))?;
         if j.status.is_terminal() {
-            return Err(HubError::Conflict(format!(
-                "job is already {}",
-                j.status
-            )));
+            return Err(HubError::Conflict(format!("job is already {}", j.status)));
         }
         j.status = JobStatus::Cancelled;
         j.finished_at = Some(engine::now());
@@ -670,7 +660,8 @@ impl JobStore {
 pub fn valid_worker_id(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= MAX_WORKER_ID_CHARS
-        && s.chars().all(|c| c.is_ascii_alphanumeric() || ".-:_".contains(c))
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || ".-:_".contains(c))
 }
 
 /// Every requirement must be answered by a worker label. No requirements matches any
@@ -779,10 +770,13 @@ pub fn job_json_detail(job: &Job) -> Value {
 }
 
 fn insert_opt(obj: &mut serde_json::Map<String, Value>, key: &str, val: Option<&str>) {
-    obj.insert(key.to_string(), match val {
-        Some(s) => json!(s),
-        None => Value::Null,
-    });
+    obj.insert(
+        key.to_string(),
+        match val {
+            Some(s) => json!(s),
+            None => Value::Null,
+        },
+    );
 }
 
 #[cfg(test)]

@@ -11,10 +11,7 @@ static SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn temp_path(tag: &str) -> std::path::PathBuf {
     let n = SEQ.fetch_add(1, Ordering::SeqCst);
-    let dir = std::env::temp_dir().join(format!(
-        "readyhai-batch-test-{}-{n}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("readyhai-batch-test-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir.join(tag)
@@ -91,17 +88,21 @@ fn parse_rejects_bad_batches() {
     // Blank target.
     let blank = spec_with(vec![entry("   ")]);
     let raw = toml::to_string(&blank).unwrap();
-    assert!(parse_batch_spec(&raw, "toml")
-        .unwrap_err()
-        .to_string()
-        .contains("empty"));
+    assert!(
+        parse_batch_spec(&raw, "toml")
+            .unwrap_err()
+            .to_string()
+            .contains("empty")
+    );
     // Duplicate target (after trimming).
     let dup = spec_with(vec![entry("https://a.test"), entry(" https://a.test")]);
     let raw = toml::to_string(&dup).unwrap();
-    assert!(parse_batch_spec(&raw, "toml")
-        .unwrap_err()
-        .to_string()
-        .contains("duplicate"));
+    assert!(
+        parse_batch_spec(&raw, "toml")
+            .unwrap_err()
+            .to_string()
+            .contains("duplicate")
+    );
     // Too many targets.
     let many = spec_with(
         (0..MAX_BATCH_TARGETS + 1)
@@ -109,15 +110,20 @@ fn parse_rejects_bad_batches() {
             .collect(),
     );
     let raw = toml::to_string(&many).unwrap();
-    assert!(parse_batch_spec(&raw, "toml")
-        .unwrap_err()
-        .to_string()
-        .contains("limit"));
+    assert!(
+        parse_batch_spec(&raw, "toml")
+            .unwrap_err()
+            .to_string()
+            .contains("limit")
+    );
     // Unparsable content, both formats.
     assert!(parse_batch_spec("not toml at all =", "toml").is_err());
     assert!(parse_batch_spec("garbage", "toml").is_err());
     assert!(parse_batch_spec("{", "json").is_err());
-    assert!(parse_batch_spec("[]", "json").is_err(), "empty array has no targets");
+    assert!(
+        parse_batch_spec("[]", "json").is_err(),
+        "empty array has no targets"
+    );
 }
 
 #[test]
@@ -161,7 +167,10 @@ fn entry_opts_precedence_is_entry_then_spec_then_base() {
     let plain = entry_opts(&entry("https://a.test"), &spec, &base);
     assert_eq!(plain.profile, Some(Profile::Standard), "spec beats base");
     assert_eq!(plain.settings, Some(std::path::PathBuf::from("spec.toml")));
-    assert_eq!(plain.scope, Some(std::path::PathBuf::from("spec-scope.toml")));
+    assert_eq!(
+        plain.scope,
+        Some(std::path::PathBuf::from("spec-scope.toml"))
+    );
     assert_eq!(plain.target, "https://a.test");
 
     let mut own = entry("https://b.test");
@@ -194,7 +203,10 @@ fn worst_verdict_is_fail_beats_warn_beats_pass() {
         Some(Verdict::Warn)
     );
     // Unfinished hides the answer; an error row is FAIL even while others run.
-    assert_eq!(worst_verdict(&[done(Verdict::Pass), row(Running, None)]), None);
+    assert_eq!(
+        worst_verdict(&[done(Verdict::Pass), row(Running, None)]),
+        None
+    );
     assert_eq!(
         worst_verdict(&[row(Running, None), row(Error, None)]),
         Some(Verdict::Fail)
@@ -275,7 +287,11 @@ fn run_batch_visits_every_target_and_reports_progress() {
     assert_eq!(progressed.len(), 3, "one progress call per finished row");
     let mut sorted = progressed.clone();
     sorted.sort_unstable();
-    assert_eq!(sorted, vec![1, 2, 3], "finished counts 1..3, in any interleave order");
+    assert_eq!(
+        sorted,
+        vec![1, 2, 3],
+        "finished counts 1..3, in any interleave order"
+    );
     // Rows keep their submission order regardless of thread finish order.
     let ids: Vec<&str> = summary.rows.iter().map(|r| r.run_id.as_str()).collect();
     assert_eq!(ids, vec!["batch9-1", "batch9-2", "batch9-3"]);
@@ -305,7 +321,13 @@ fn panic_in_one_scan_does_not_lose_the_batch() {
     assert_eq!(summary.pass, 1);
     assert_eq!(summary.error, 1);
     assert_eq!(summary.worst, Some(Verdict::Fail));
-    assert!(summary.rows[0].error.as_deref().unwrap().contains("panicked"));
+    assert!(
+        summary.rows[0]
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("panicked")
+    );
 }
 
 #[test]
@@ -355,5 +377,8 @@ fn counts_split_by_state_and_verdict() {
     assert_eq!(c["fail"], 1);
     assert_eq!(c["error"], 1);
     assert_eq!(c["finished"], 0);
-    assert_eq!(count_states(&[row(Done, Some(Verdict::Pass))])["finished"], 1);
+    assert_eq!(
+        count_states(&[row(Done, Some(Verdict::Pass))])["finished"],
+        1
+    );
 }

@@ -474,9 +474,7 @@ pub async fn list_runs() -> Response {
 // Partial failure by design: an entry that fails the scope check or hits a
 // full queue is reported in `rejected` and the rest still run.
 
-use crate::engine::batch::{
-    self, BatchRow, BatchRowState, MAX_BATCH_TARGETS, parse_batch_spec,
-};
+use crate::engine::batch::{self, BatchRow, BatchRowState, MAX_BATCH_TARGETS, parse_batch_spec};
 use crate::serve::worker::write_status;
 
 /// In-body cap; also mirrored by `parse_batch_spec` via [`MAX_BATCH_TARGETS`].
@@ -533,12 +531,15 @@ pub async fn api_scans_batch(
         match prepare_scan(&app, opts).await {
             Ok(opts) => match enqueue_run(&app, &row_run_id, opts) {
                 Ok(()) => {
-                    accepted.push(json!({"index": index, "target": entry.target, "run_id": row_run_id}));
+                    accepted.push(
+                        json!({"index": index, "target": entry.target, "run_id": row_run_id}),
+                    );
                 }
                 Err(msg) => {
                     row.state = BatchRowState::Error;
                     row.error = Some(msg);
-                    rejected.push(json!({"index": index, "target": entry.target, "error": row.error}));
+                    rejected
+                        .push(json!({"index": index, "target": entry.target, "error": row.error}));
                 }
             },
             Err(resp) => {
@@ -553,7 +554,10 @@ pub async fn api_scans_batch(
     if accepted.is_empty() {
         return err(
             StatusCode::BAD_REQUEST,
-            format!("no target accepted (of {} listed); see `rejected` in a retried call with valid scope", spec.targets.len()),
+            format!(
+                "no target accepted (of {} listed); see `rejected` in a retried call with valid scope",
+                spec.targets.len()
+            ),
         );
     }
     let doc = json!({"batch_id": batch_id, "created_at": engine::now(), "rows": rows});
@@ -561,7 +565,9 @@ pub async fn api_scans_batch(
     if let Err(e) = std::fs::create_dir_all(path.parent().unwrap()).and_then(|_| {
         engine::write_atomic(
             &path,
-            serde_json::to_vec_pretty(&doc).unwrap_or_default().as_slice(),
+            serde_json::to_vec_pretty(&doc)
+                .unwrap_or_default()
+                .as_slice(),
         )
     }) {
         eprintln!("batch registry write failed: {}", engine_safe_io(&e));
@@ -601,7 +607,11 @@ async fn response_error_text(resp: Response) -> String {
     let bytes = axum::body::to_bytes(resp.into_body(), 4096).await.ok();
     bytes
         .and_then(|b| serde_json::from_str::<serde_json::Value>(&String::from_utf8_lossy(&b)).ok())
-        .and_then(|v| v["error"].as_str().map(|s| s.chars().take(300).collect::<String>()))
+        .and_then(|v| {
+            v["error"]
+                .as_str()
+                .map(|s| s.chars().take(300).collect::<String>())
+        })
         .unwrap_or_else(|| "rejected by the scope guard".to_string())
 }
 

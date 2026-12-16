@@ -105,10 +105,11 @@ pub fn settings() -> crate::settings::Toolbox {
 /// that shadows a built-in id is skipped (add-time validation prevents new ones; this
 /// keeps a hand-edited state file from aliasing the catalog).
 pub fn all_sources(root: &Path) -> TbResult<Vec<(ToolSource, super::registry::SourceOrigin)>> {
-    let mut out: Vec<(ToolSource, super::registry::SourceOrigin)> = super::catalog::builtin_catalog()
-        .into_iter()
-        .map(|s| (s, super::registry::SourceOrigin::Builtin))
-        .collect();
+    let mut out: Vec<(ToolSource, super::registry::SourceOrigin)> =
+        super::catalog::builtin_catalog()
+            .into_iter()
+            .map(|s| (s, super::registry::SourceOrigin::Builtin))
+            .collect();
     let builtin_ids: Vec<String> = out.iter().map(|(s, _)| s.id.clone()).collect();
     for s in ToolboxState::load(root)?.sources {
         if !builtin_ids.iter().any(|b| b == &s.id) {
@@ -209,7 +210,13 @@ mod tests {
     #[test]
     fn audit_lines_are_single_and_redacted() {
         let root = temp_root("tbaudit");
-        audit(&root, "install", "x", "ok", "cloning https://tok@github.com/a/b\nsecond line");
+        audit(
+            &root,
+            "install",
+            "x",
+            "ok",
+            "cloning https://tok@github.com/a/b\nsecond line",
+        );
         let log = std::fs::read_to_string(root.join("audit.log")).unwrap();
         assert_eq!(log.lines().count(), 1);
         assert!(log.contains("op=install id=x result=ok"));

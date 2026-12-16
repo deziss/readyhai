@@ -54,7 +54,9 @@ pub fn discover() -> Vec<AgentExtension> {
     let mut out = Vec::new();
     let mut seen = Vec::new();
     for dir in extra_dirs() {
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
         let mut names: Vec<String> = rd
             .filter_map(|e| e.ok())
             .filter_map(|e| e.file_name().to_str().map(str::to_string))
@@ -174,7 +176,10 @@ mod tests {
 
     #[test]
     fn name_prefers_frontmatter_over_filename() {
-        assert_eq!(meta_name("---\nname: \"Quoted One\"\n---\n").as_deref(), Some("Quoted One"));
+        assert_eq!(
+            meta_name("---\nname: \"Quoted One\"\n---\n").as_deref(),
+            Some("Quoted One")
+        );
         assert_eq!(meta_name("no front matter\nname: later\n"), None);
     }
 
@@ -184,7 +189,11 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("alpha.agent.md"), "# A\n\nAlpha does recon.\n").unwrap();
         std::fs::write(dir.join("beta.md"), "not an extension\n").unwrap();
-        std::fs::write(dir.join("gamma.agent.md"), "---\nname: Gamma\n---\n\nGamma text\n").unwrap();
+        std::fs::write(
+            dir.join("gamma.agent.md"),
+            "---\nname: Gamma\n---\n\nGamma text\n",
+        )
+        .unwrap();
         let mut a = load(&dir.join("alpha.agent.md")).unwrap();
         let g = load(&dir.join("gamma.agent.md")).unwrap();
         assert_eq!(a.name, "alpha");

@@ -483,7 +483,10 @@ mod tests {
             "recording is on unless the operator says otherwise"
         );
         assert_eq!(st.vulndb.path, None);
-        assert!(st.toolbox.enabled, "the registry is inert data, on by default");
+        assert!(
+            st.toolbox.enabled,
+            "the registry is inert data, on by default"
+        );
         assert_eq!(st.toolbox.max_size_mb, 2048);
         assert!(st.toolbox.allow_custom_sources);
         assert_eq!(st.toolbox.data_dir, None);
@@ -496,12 +499,19 @@ mod tests {
         s("").validate().expect("absent toolbox section is fine");
         // size cap bounds: below 16 MiB or above the hard ceiling is refused
         assert!(s("[toolbox]\nmax_size_mb = 8\n").validate().is_err());
-        assert!(s(&format!("[toolbox]\nmax_size_mb = {}\n", MAX_TOOLBOX_SIZE_MB + 1))
+        assert!(
+            s(&format!(
+                "[toolbox]\nmax_size_mb = {}\n",
+                MAX_TOOLBOX_SIZE_MB + 1
+            ))
             .validate()
-            .is_err());
+            .is_err()
+        );
         // blank data_dir is refused, a real path is the operator's machine
         assert!(s("[toolbox]\ndata_dir = \"  \"\n").validate().is_err());
-        let st = s("[toolbox]\nenabled = false\nmax_size_mb = 512\nallow_custom_sources = false\ndata_dir = \"/srv/tools\"\n");
+        let st = s(
+            "[toolbox]\nenabled = false\nmax_size_mb = 512\nallow_custom_sources = false\ndata_dir = \"/srv/tools\"\n",
+        );
         st.validate().expect("valid toolbox section");
         assert!(!st.toolbox.enabled && !st.toolbox.allow_custom_sources);
         assert_eq!(st.toolbox.max_size_mb, 512);

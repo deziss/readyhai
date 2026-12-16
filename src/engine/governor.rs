@@ -408,9 +408,7 @@ impl Gate {
                 if waited {
                     self.bump(Bump::Delayed);
                 }
-                return Permit {
-                    gate: self.clone(),
-                };
+                return Permit { gate: self.clone() };
             }
             let pressured = pressure();
             if pressured {
@@ -431,7 +429,11 @@ impl Gate {
     /// Async twin of [`Gate::acquire_blocking`]: wakes on release, or re-checks every
     /// `poll`. Uses only `try_admit`, so it is safe on a current-thread runtime (it never
     /// calls `block_in_place`, which panics there).
-    pub async fn acquire_async(&self, poll: Duration, mut pressure: impl FnMut() -> bool) -> Permit {
+    pub async fn acquire_async(
+        &self,
+        poll: Duration,
+        mut pressure: impl FnMut() -> bool,
+    ) -> Permit {
         let mut waited = false;
         loop {
             if let Some(p) = self.try_admit() {
@@ -607,10 +609,7 @@ impl Governor {
                 .load_threshold
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()),
-            *self
-                .mem_threshold
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()),
+            *self.mem_threshold.lock().unwrap_or_else(|e| e.into_inner()),
         )
     }
 
@@ -622,15 +621,13 @@ impl Governor {
     /// settings file needs no restart (same "re-read every run" behaviour as the toggles).
     pub fn apply(&self, cfg: &Runtime) {
         self.scans.set_limits(cfg.enabled, cfg.max_concurrent_scans);
-        self.checks.set_limits(cfg.enabled, cfg.max_concurrent_checks);
+        self.checks
+            .set_limits(cfg.enabled, cfg.max_concurrent_checks);
         *self
             .load_threshold
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = cfg.pressure_threshold;
-        *self
-            .mem_threshold
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) =
+        *self.mem_threshold.lock().unwrap_or_else(|e| e.into_inner()) =
             cfg.min_available_mem_fraction;
         *self.poll.lock().unwrap_or_else(|e| e.into_inner()) =
             Duration::from_millis(cfg.pressure_poll_ms.max(1));
@@ -751,7 +748,9 @@ impl Governor {
     /// Async twin of [`Governor::acquire_scan`] for the `serve` workers.
     pub async fn acquire_scan_async(&self) -> Permit {
         let poll = self.poll_interval();
-        self.scans.acquire_async(poll, || self.pressure_active()).await
+        self.scans
+            .acquire_async(poll, || self.pressure_active())
+            .await
     }
 
     /// Blocks until a check slot is free. Never consults pressure: a scan that was already
@@ -810,7 +809,12 @@ static SHARED: std::sync::OnceLock<std::sync::Arc<Governor>> = std::sync::OnceLo
 pub fn governor_disabled_by_env() -> bool {
     std::env::var("READYHAI_GOVERNOR")
         .ok()
-        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "off" | "0" | "false"))
+        .map(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "off" | "0" | "false"
+            )
+        })
         .unwrap_or(false)
 }
 
@@ -826,9 +830,10 @@ pub fn runtime_from_settings(settings: &crate::settings::Settings) -> Runtime {
 pub fn shared() -> std::sync::Arc<Governor> {
     SHARED
         .get_or_init(|| {
-            let settings =
-                crate::settings::Settings::load(crate::settings::settings_path_from_env().as_deref())
-                    .unwrap_or_default();
+            let settings = crate::settings::Settings::load(
+                crate::settings::settings_path_from_env().as_deref(),
+            )
+            .unwrap_or_default();
             Governor::new(&runtime_from_settings(&settings))
         })
         .clone()
@@ -993,7 +998,11 @@ mod tests {
             "pressure holds new work back even with free slots"
         );
         assert!(permit.is_none());
-        assert_eq!(g.scans().in_flight(), 1, "already-admitted work is untouched");
+        assert_eq!(
+            g.scans().in_flight(),
+            1,
+            "already-admitted work is untouched"
+        );
 
         src.set(LoadSample::loaded(2.0)); // exactly at the threshold: not over it
         assert!(!g.pressure_active(), "the threshold is exclusive");
@@ -1079,7 +1088,10 @@ mod tests {
             )
         });
         std::thread::sleep(Duration::from_millis(150));
-        assert!(!waiter.is_finished(), "still waiting: cap and pressure both hold it");
+        assert!(
+            !waiter.is_finished(),
+            "still waiting: cap and pressure both hold it"
+        );
         assert!(g.scans().stats()["pressured_total"].as_u64().unwrap_or(0) >= 1);
         src.set(LoadSample::idle());
         drop(first);
@@ -1225,7 +1237,12 @@ mod tests {
         assert_eq!(s["checks"]["cap"], 3);
         assert_eq!(s["pressure"]["load_threshold"], 2.0);
         assert!(s["pressure"]["last_sample"]["load_ratio"].as_f64().unwrap() > 2.0);
-        assert!(!s["pressure"]["recent_samples"].as_array().unwrap().is_empty());
+        assert!(
+            !s["pressure"]["recent_samples"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
         assert!(s["cpus"].as_u64().unwrap() >= 1);
         assert_eq!(s["source"], "fixed");
     }
@@ -1241,7 +1258,11 @@ mod tests {
         // fabricated 0.0 would mean "idle" and disable gating silently.
         assert_eq!(parse_loadavg("", 4), None);
         assert_eq!(parse_loadavg("not-a-number 1 2", 4), None);
-        assert_eq!(parse_loadavg("8.0", 0), Some(8.0), "cpu count 0 is clamped to 1");
+        assert_eq!(
+            parse_loadavg("8.0", 0),
+            Some(8.0),
+            "cpu count 0 is clamped to 1"
+        );
     }
 
     #[test]
@@ -1283,7 +1304,10 @@ mod tests {
         assert!(rt.enabled, "governing is on; the caps stay conservative");
         assert_eq!(rt.max_concurrent_checks, 1);
         assert_eq!(rt.max_concurrent_scans, 1);
-        assert!(rt.pressure_threshold > 1.0, "a busy box must tolerate a full CPU");
+        assert!(
+            rt.pressure_threshold > 1.0,
+            "a busy box must tolerate a full CPU"
+        );
     }
 
     #[test]

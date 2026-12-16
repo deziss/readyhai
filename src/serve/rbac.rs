@@ -409,13 +409,22 @@ mod tests {
         }
         // Job submission is work-triggering; cancelling is governance.
         assert_eq!(action_for(&Method::POST, "/api/jobs"), Action::Operate);
-        assert_eq!(action_for(&Method::POST, "/api/jobs/batch"), Action::Operate);
+        assert_eq!(
+            action_for(&Method::POST, "/api/jobs/batch"),
+            Action::Operate
+        );
         assert_eq!(action_for(&Method::POST, "/api/jobs/cancel"), Action::Admin);
         assert_eq!(action_for(&Method::GET, "/api/jobs"), Action::Read);
         assert_eq!(action_for(&Method::GET, "/api/jobs/job-1"), Action::Read);
         // A scan batch is a scan trigger; watching one is a read.
-        assert_eq!(action_for(&Method::POST, "/api/scans/batch"), Action::Operate);
-        assert_eq!(action_for(&Method::GET, "/api/scans/batch/b1"), Action::Read);
+        assert_eq!(
+            action_for(&Method::POST, "/api/scans/batch"),
+            Action::Operate
+        );
+        assert_eq!(
+            action_for(&Method::GET, "/api/scans/batch/b1"),
+            Action::Read
+        );
     }
 
     #[test]
