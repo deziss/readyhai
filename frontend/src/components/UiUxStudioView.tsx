@@ -35,7 +35,11 @@ const BROWSER_OPTIONS = [
 ] as const;
 
 export function UiUxStudioView({ initialTarget, onSelectTarget }: UiUxStudioViewProps) {
+  // `initialTarget` is the app-wide target owned by page.tsx; `target` is this view's editable
+  // field. They start identical (the old effect's first run wrote back the same string), then the
+  // prop follows the field one way through `onSelectTarget`.
   const [target, setTarget] = useState(initialTarget || "http://localhost:3000");
+  const [syncedInitialTarget, setSyncedInitialTarget] = useState(initialTarget);
   const [profile, setProfile] = useState<"quick" | "standard" | "deep">("standard");
   const [browsers, setBrowsers] = useState<string[]>(["chromium", "firefox", "webkit"]);
   const [browserMode, setBrowserMode] = useState<"playwright" | "host_cdp">("playwright");
@@ -55,28 +59,36 @@ export function UiUxStudioView({ initialTarget, onSelectTarget }: UiUxStudioView
     crossBrowser: null,
   });
 
-  useEffect(() => {
+  // `initialTarget` changed while mounted (an operator opened a run, or picked a target in another
+  // view). The old `useEffect` re-rendered the tree a second time to do this; adjusting during
+  // render is React's own pattern for "reset state when a prop changes", so one render is enough.
+  // Same rule as the effect: only an absolute http(s) target takes over the field.
+  if (initialTarget !== syncedInitialTarget) {
+    setSyncedInitialTarget(initialTarget);
     if (initialTarget && initialTarget.startsWith("http")) {
       setTarget(initialTarget);
     }
-  }, [initialTarget]);
+  }
 
-  const loadRunDetail = useCallback(async (id: string) => {
-    const res = await apiRequest<RunStatusResponse>(`/api/scans/${encodeURIComponent(id)}`, {
+  // State writes land in the response's continuation (the toolbox.ts loader shape), so effects
+  // that kick this off stay free of a synchronous setState.
+  const loadRunDetail = useCallback((id: string): Promise<unknown> => {
+    return apiRequest<RunStatusResponse>(`/api/scans/${encodeURIComponent(id)}`, {
       label: "Load UI/UX run",
+    }).then((res) => {
+      if (!res.ok || !res.data) return null;
+      setActiveRunId(id);
+      const derivedState =
+        res.data.state ||
+        (res.data.finished || (res.data.verdict && res.data.verdict !== "RUNNING")
+          ? "done"
+          : "running");
+      setRunState(derivedState);
+      if (res.data.qa || res.data.finished) {
+        setAudit(runUiAudit(res.data as unknown as Record<string, unknown>));
+      }
+      return { ...res.data, derivedState };
     });
-    if (!res.ok || !res.data) return null;
-    setActiveRunId(id);
-    const derivedState =
-      res.data.state ||
-      (res.data.finished || (res.data.verdict && res.data.verdict !== "RUNNING")
-        ? "done"
-        : "running");
-    setRunState(derivedState);
-    if (res.data.qa || res.data.finished) {
-      setAudit(runUiAudit(res.data as unknown as Record<string, unknown>));
-    }
-    return { ...res.data, derivedState };
   }, []);
 
   const handleQueuedUiUxDone = useCallback(
@@ -98,27 +110,37 @@ export function UiUxStudioView({ initialTarget, onSelectTarget }: UiUxStudioView
 
   const uiUxQueue = useSectionQueue("ui_ux", handleQueuedUiUxDone);
 
+  // Tracks the task this view started against the polled queue snapshot. The snapshot comes from
+  // an external system (the section queue API) and a completion must also fetch the run detail, so
+  // this cannot be a render-time derivation; the writes are deferred to the next macrotask, the
+  // PwaControls/usePlatformModifier idiom, instead of cascading a render from the effect body.
+  // Everything the effect used to write still happens, in the same order and from one snapshot.
   useEffect(() => {
     if (!isRunning || !activeTaskId) return;
-    const runningTask = uiUxQueue.running.find((t) => t.id === activeTaskId);
-    if (runningTask) {
-      setRunState("running");
-      if (runningTask.linked_run_id && runningTask.linked_run_id !== activeRunId) {
-        setActiveRunId(runningTask.linked_run_id);
+    const run = () => {
+      const runningTask = uiUxQueue.running.find((t) => t.id === activeTaskId);
+      if (runningTask) {
+        setRunState("running");
+        if (runningTask.linked_run_id && runningTask.linked_run_id !== activeRunId) {
+          setActiveRunId(runningTask.linked_run_id);
+        }
+        return;
       }
-      return;
-    }
-    const doneTask = uiUxQueue.history.find((t) => t.id === activeTaskId);
-    if (doneTask) {
-      setIsRunning(false);
-      setRunState(doneTask.status);
-      if (doneTask.status === "failed" || doneTask.error) {
-        setRunError(doneTask.error || "UI & UX scan failed");
+      const doneTask = uiUxQueue.history.find((t) => t.id === activeTaskId);
+      if (doneTask) {
+        setIsRunning(false);
+        setRunState(doneTask.status);
+        if (doneTask.status === "failed" || doneTask.error) {
+          setRunError(doneTask.error || "UI & UX scan failed");
+        }
+        if (doneTask.linked_run_id) {
+          void loadRunDetail(doneTask.linked_run_id);
+        }
       }
-      if (doneTask.linked_run_id) {
-        void loadRunDetail(doneTask.linked_run_id);
-      }
-    }
+    };
+    // Deferred: a synchronous setState in an effect body cascades a render.
+    const t = window.setTimeout(run, 0);
+    return () => window.clearTimeout(t);
   }, [isRunning, activeTaskId, activeRunId, uiUxQueue.running, uiUxQueue.history, loadRunDetail]);
 
   function toggleBrowser(engine: string) {

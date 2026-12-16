@@ -67,33 +67,41 @@ export function useSectionQueue(
     [section]
   );
 
-  const refresh = useCallback(async () => {
-    const res = await apiRequest<SectionSnapshot>(
-      `/api/sections/${encodeURIComponent(section)}/tasks`,
-      {
+  // Every state write lands in a promise continuation, so the effect below stays free of a
+  // synchronous setState (the same shape toolbox.ts's `load` uses). Nothing is skipped or
+  // reordered: one request, the same writes, all of them once the response is back.
+  const refresh = useCallback(
+    (): Promise<void> =>
+      apiRequest<SectionSnapshot>(`/api/sections/${encodeURIComponent(section)}/tasks`, {
         headers: sectionHeaders(),
         label: `Load ${section} queue`,
-      }
-    );
-    if (res.ok && res.data && Array.isArray(res.data.queue) && Array.isArray(res.data.history)) {
-      setSnapshot(res.data);
-      setError(null);
-      const historyIds = new Set(res.data.history.map((t) => t.id));
-      if (seenDoneRef.current === null) {
-        seenDoneRef.current = historyIds;
-      } else {
-        for (const task of res.data.history) {
-          if (!seenDoneRef.current.has(task.id)) {
-            seenDoneRef.current.add(task.id);
-            onDoneRef.current?.(task);
+      }).then((res) => {
+        if (
+          res.ok &&
+          res.data &&
+          Array.isArray(res.data.queue) &&
+          Array.isArray(res.data.history)
+        ) {
+          setSnapshot(res.data);
+          setError(null);
+          const historyIds = new Set(res.data.history.map((t) => t.id));
+          if (seenDoneRef.current === null) {
+            seenDoneRef.current = historyIds;
+          } else {
+            for (const task of res.data.history) {
+              if (!seenDoneRef.current.has(task.id)) {
+                seenDoneRef.current.add(task.id);
+                onDoneRef.current?.(task);
+              }
+            }
           }
+        } else if (!res.ok) {
+          setError(res.error);
         }
-      }
-    } else if (!res.ok) {
-      setError(res.error);
-    }
-    setLoading(false);
-  }, [section, sectionHeaders]);
+        setLoading(false);
+      }),
+    [section, sectionHeaders]
+  );
 
   useEffect(() => {
     void refresh();
@@ -284,22 +292,27 @@ export function useAgentAllSections() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const refresh = useCallback(async () => {
-    const res = await apiRequest<{
-      sections?: SectionSnapshot[];
-      policy?: SectionPolicyStatus;
-    }>("/api/agent/sections/overview", {
-      label: "Load all sections (Agent)",
-    });
-    if (res.ok && res.data) {
-      setSections(Array.isArray(res.data.sections) ? res.data.sections : []);
-      setPolicy(res.data.policy ?? null);
-      setError(null);
-    } else if (!res.ok) {
-      setError(res.error);
-    }
-    setLoading(false);
-  }, []);
+  // Same contract as useSectionQueue's refresh: the state writes run in the response's
+  // continuation, never synchronously inside the effect that kicks the first fetch off.
+  const refresh = useCallback(
+    (): Promise<void> =>
+      apiRequest<{
+        sections?: SectionSnapshot[];
+        policy?: SectionPolicyStatus;
+      }>("/api/agent/sections/overview", {
+        label: "Load all sections (Agent)",
+      }).then((res) => {
+        if (res.ok && res.data) {
+          setSections(Array.isArray(res.data.sections) ? res.data.sections : []);
+          setPolicy(res.data.policy ?? null);
+          setError(null);
+        } else if (!res.ok) {
+          setError(res.error);
+        }
+        setLoading(false);
+      }),
+    []
+  );
 
   useEffect(() => {
     void refresh();

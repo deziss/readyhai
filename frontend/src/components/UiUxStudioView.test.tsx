@@ -103,6 +103,104 @@ describe("UiUxStudioView", () => {
     expect(screen.getByRole("heading", { name: "UI & UX Testing" })).toBeTruthy();
   });
 
+  it("follows initialTarget only for absolute http(s) targets", async () => {
+    const { rerender } = render(<UiUxStudioView initialTarget="http://localhost:3000" />);
+    const field = screen.getByLabelText("Target URL") as HTMLInputElement;
+    expect(field.value).toBe("http://localhost:3000");
+
+    // A new absolute target from the shell (e.g. opening a run elsewhere) takes over the field.
+    rerender(<UiUxStudioView initialTarget="https://app-staging.nuhire.in/" />);
+    expect(field.value).toBe("https://app-staging.nuhire.in/");
+
+    // Anything that is not an absolute http(s) URL must not clobber what the operator typed.
+    fireEvent.change(field, { target: { value: "http://127.0.0.1:8080" } });
+    rerender(<UiUxStudioView initialTarget="" />);
+    expect(field.value).toBe("http://127.0.0.1:8080");
+  });
+
+  it("tracks a started task from the queue snapshot: links the run, then goes idle on completion", async () => {
+    // The enqueue reply has no linked run; the run id and the finish both arrive through the
+    // polled snapshot, which is the path the deferred tracking effect drives.
+    let phase: "idle" | "running" | "done" = "idle";
+    const policy = {
+      user_concurrent_sections: 1,
+      agent_simultaneous_sections: true,
+      active_user_section: null,
+      active_user_task_id: null,
+      active_agent_sections: [],
+    };
+    const taskWire = (over: Record<string, unknown>) => ({
+      id: "task-uiux-9",
+      section: "ui_ux",
+      title: "UI & UX · http://localhost:3000",
+      target: "http://localhost:3000",
+      kind: "ui_ux_audit",
+      actor: "user",
+      sequence: 1,
+      created_at: "2026-12-10T05:00:00Z",
+      ...over,
+    });
+    mockApiRequest.mockImplementation(async (path: string, opts?: { method?: string }) => {
+      if (path === "/api/sections/ui_ux/tasks" && opts?.method === "POST") {
+        return {
+          ok: true,
+          data: { enqueued: [taskWire({ status: "queued" })] },
+        };
+      }
+      if (path === "/api/sections/ui_ux/tasks") {
+        const base = {
+          section: "ui_ux",
+          label: "UI & UX",
+          paused: false,
+          queue: [],
+          running: [],
+          history: [],
+          policy,
+        };
+        if (phase === "running") {
+          return {
+            ok: true,
+            data: { ...base, running: [taskWire({ status: "running", linked_run_id: "run-9" })] },
+          };
+        }
+        if (phase === "done") {
+          return {
+            ok: true,
+            data: { ...base, history: [taskWire({ status: "done", linked_run_id: "run-9" })] },
+          };
+        }
+        return { ok: true, data: base };
+      }
+      if (path === "/api/scans/run-9") {
+        return { ok: true, data: { id: "run-9", verdict: "PASS", finished: "2026-12-10T05:02:00Z" } };
+      }
+      return { ok: true, data: { queue: [], running: [], history: [] } };
+    });
+
+    render(<UiUxStudioView initialTarget="http://localhost:3000" />);
+    fireEvent.click(screen.getByRole("button", { name: /Run UI & UX test/i }));
+    await waitFor(() =>
+      expect(mockApiRequest).toHaveBeenCalledWith(
+        "/api/sections/ui_ux/tasks",
+        expect.objectContaining({ method: "POST" })
+      )
+    );
+
+    // Snapshot says the task is running and linked to run-9 → the view adopts that run id.
+    phase = "running";
+    fireEvent.click(screen.getByRole("button", { name: "Refresh UI & UX queue" }));
+    const auditHeading = await screen.findByRole("heading", { name: "UI & UX Audit Results" });
+    const resultsRow = auditHeading.parentElement?.parentElement as HTMLElement;
+    await waitFor(() => expect(within(resultsRow).getByText("run-9")).toBeTruthy());
+
+    // Snapshot says the task finished → the runner stops showing as busy.
+    phase = "done";
+    fireEvent.click(screen.getByRole("button", { name: "Refresh UI & UX queue" }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Run UI & UX test/i })).toBeTruthy()
+    );
+  });
+
   it("loads UI & UX audit results from GET /api/scans/{id} when opened from History & Reports", async () => {
     mockApiRequest.mockImplementation(async (path: string) => {
       if (path === "/api/sections/ui_ux/tasks") {
