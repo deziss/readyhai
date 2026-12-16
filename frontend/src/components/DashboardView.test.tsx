@@ -187,15 +187,19 @@ describe("DashboardView honest blanks", () => {
     await screen.findByText("Release gate");
   }
 
-  it("keeps an unevaluated pillar visible as unevaluated in the evidence rows", async () => {
+  it("keeps an unevaluated pillar visible as unevaluated in the ledger cards", async () => {
     await renderMixedLedger();
     const evidence = screen.getByRole("heading", { name: "Evidence integrity" }).closest("section");
-    // One key/value row per pillar, and the pillar with no score is an unknown cell, not a 0.
-    const rows = evidence?.querySelectorAll(".rh-kv") ?? [];
-    expect(rows.length).toBe(2);
-    expect(rows[0].querySelector(".rh-kv__k")?.textContent).toBe("Visual regression");
-    expect(rows[0].querySelector(".rh-kv__v")?.textContent).toBe("72");
-    expect(rows[1].querySelector(".rh-kv__v")).toBeNull();
+    // One ledger card per pillar: the scored card prints its number, the unscored one an em dash.
+    const cards = evidence?.querySelectorAll('[data-testid="pillar-card"]') ?? [];
+    expect(cards).toHaveLength(2);
+    expect(cards[0].textContent).toContain("Visual regression");
+    expect(cards[0].textContent).toContain("72");
+    expect(cards[0].querySelector(".rh-ne")).toBeNull();
+    // The unscored pillar is the sanctioned not-evaluated cell — never a 0, never blank.
+    expect(cards[1].querySelector(".rh-ne__value")?.textContent).toBe("—");
+    expect(cards[1].textContent).toContain("not evaluated");
+    expect(cards[1].textContent).not.toMatch(/\b0\b/);
     expect(evidence?.querySelectorAll(".rh-ne")).toHaveLength(1);
     expect(evidence?.textContent).toContain("not evaluated");
     // The summary of that ledger is a verdict chip per bucket, glyph square first.
@@ -213,5 +217,149 @@ describe("DashboardView honest blanks", () => {
     expect(findings?.textContent).not.toContain("Exploit demonstrated");
     expect(findings?.textContent).not.toContain("Rule match, unverified");
     expect(findings?.textContent).toContain("Scans failing");
+  });
+
+  /**
+   * The verdict decision block, at its worst. The comp prints the gate word, the word's meaning and
+   * the process exit code; the exit code is not in this payload, so that one cell is the em dash.
+   */
+  it("renders a failing verdict as word, meaning and an honest exit cell", async () => {
+    vi.mocked(apiRequest).mockImplementation(((url: string) => {
+      if (url === CACHE_KEYS.runs) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          data: {
+            runs: [
+              {
+                id: "run-fail",
+                run_id: "run-fail",
+                target: "http://api.local",
+                status: "completed",
+                started_at: iso(40),
+                finished_at: iso(30),
+                gate_verdict: "NO_GO",
+                defects_count: 4,
+                evidence_ledger: {
+                  gate_verdict: "NO_GO",
+                  overall_readiness: 31,
+                  confidence: 80,
+                  pillars: [],
+                  blockers: [
+                    {
+                      reason: "auth_wall",
+                      // `ledgerBlockers()` derives the label from `reason`; free text belongs in `detail`.
+                      detail: "6 High findings open on the target",
+                      next_step: "Triage them in Vulns",
+                    },
+                  ],
+                  verdict_basis: "Gate rule: any unremediated High on the target ⇒ NO_GO.",
+                },
+              },
+            ],
+          },
+        });
+      }
+      if (url === CACHE_KEYS.scans) return Promise.resolve({ ok: true, data: { scans: [] }, status: 200 });
+      return Promise.resolve({ ok: true, data: { count: 0, vulns: [] }, status: 200 });
+    }) as unknown as typeof apiRequest);
+    render(<DashboardView />);
+    await screen.findByText("Release gate");
+    const gate = screen.getByRole("heading", { name: "Release gate" }).closest("section");
+
+    const word = gate?.querySelector('[data-testid="verdict-word"]');
+    // Word, glyph square and the reading are all present — colour is never the only signal.
+    expect(word?.textContent).toContain("NO_GO");
+    expect(word?.querySelector("svg")).toBeTruthy();
+    expect(gate?.textContent).toContain("Latest verdict");
+    expect(gate?.textContent).toContain("blocking release");
+    // The rule that fired is quoted from the ledger, not paraphrased, and the blocker is listed.
+    expect(gate?.textContent).toContain("6 High findings open");
+    expect(gate?.textContent).toContain("Triage them in Vulns");
+    // The exit code has no field on a run record: em dash with its reason, never a derived 0 or 2.
+    const exitNe = word?.querySelector(".rh-ne");
+    expect(exitNe?.querySelector(".rh-ne__value")?.textContent).toBe("—");
+    expect(exitNe?.textContent).toContain("exit not reported");
+    expect(word?.querySelector("code")).toBeNull();
+  });
+
+  /** A ledger that could not score must print the em dash, never 0/100 — 0 reads as "measured, awful". */
+  it("draws a null readiness score as an em dash, never as zero", async () => {
+    await renderRunlessStrip(); // the run carries no ledger at all, so overall_readiness is absent
+    const gate = screen.getByRole("heading", { name: "Release gate" }).closest("section");
+    const readiness = [...(gate?.querySelectorAll(".rh-eyebrow") ?? [])].find((el) =>
+      el.textContent?.startsWith("Readiness")
+    );
+    const cell = readiness?.parentElement;
+    expect(cell?.querySelector(".rh-ne__value")?.textContent).toBe("—");
+    expect(cell?.textContent).toContain("not evaluated");
+    expect(cell?.textContent).not.toMatch(/\b0\s*\/\s*100/);
+    // And no meter is drawn for a value that was never measured.
+    expect(cell?.querySelector(".rh-bar")).toBeNull();
+  });
+
+  /**
+   * The queue chip reports what the payloads actually say: a pulsing marker only while a run executes,
+   * the dashed pill only while the backend holds a queued scan, and an idle state that names the last
+   * time anything answered.
+   */
+  /** Mock helper: one shape of the two feeds the queue chip reads. */
+  async function renderQueue(runs: unknown[], scans: unknown[]) {
+    clearCache();
+    vi.mocked(apiRequest).mockImplementation(((url: string) => {
+      if (url === CACHE_KEYS.runs) return Promise.resolve({ ok: true, data: { runs }, status: 200 });
+      if (url === CACHE_KEYS.scans) return Promise.resolve({ ok: true, data: { scans }, status: 200 });
+      return Promise.resolve({ ok: true, data: { count: 0, vulns: [] }, status: 200 });
+    }) as unknown as typeof apiRequest);
+    render(<DashboardView />);
+    await screen.findByText("Release gate");
+    return screen.getByRole("heading", { name: "Release gate" }).closest("section");
+  }
+
+  const QUEUED_SCAN = {
+    id: "s-1",
+    target: "http://api.local",
+    kind: "web",
+    profile: "fast",
+    verdict: "UNKNOWN",
+    state: "queued",
+    started: iso(2),
+    findings_count: 0,
+    hard_fail_count: 0,
+    categories: {},
+    reports: {},
+  };
+
+  /**
+   * The queue chip reports what the payloads actually say: a pulsing marker and an animated meter only
+   * while a run executes, the dashed pill only while the backend holds a queued scan.
+   */
+  it("marks running work with the pulse and queued scans with the dashed pill", async () => {
+    const head = await renderQueue(
+      [{ id: "run-live", target: "http://api.local", status: "running", started_at: iso(4) }],
+      [QUEUED_SCAN]
+    );
+    expect(head?.textContent).toContain("1 running");
+    expect(head?.querySelector(".rh-dot--running")).toBeTruthy();
+    expect(head?.querySelector(".rh-bar__fill--anim")).toBeTruthy();
+    expect(head?.querySelector(".rh-queued")?.textContent).toContain("1 queued");
+  });
+
+  it("shows only the queued pill when nothing is executing", async () => {
+    const head = await renderQueue(
+      [{ id: "r-plain", target: "http://api.local", status: "completed" }],
+      [QUEUED_SCAN]
+    );
+    // No run executes, so neither the pulse nor the animated meter may be drawn.
+    expect(head?.querySelector(".rh-dot--running")).toBeNull();
+    expect(head?.querySelector(".rh-bar__fill--anim")).toBeNull();
+    expect(head?.querySelector(".rh-queued")?.textContent).toContain("1 queued");
+  });
+
+  it("says idle, with the last answer time, when neither feed has work", async () => {
+    const head = await renderQueue([], []);
+    expect(head?.textContent).toContain("idle");
+    expect(head?.querySelector(".rh-dot--running")).toBeNull();
+    expect(head?.querySelector(".rh-queued")).toBeNull();
   });
 });

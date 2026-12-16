@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, type ReactNode } from "react";
 import {
   Activity,
   CheckCircle2,
@@ -31,7 +31,7 @@ import type { ScanSummary } from "@/types/scans";
 import type { VulnsResponse } from "./VulnsView";
 import { RunTimeline, type TimelineRun } from "./RunTimeline";
 import { KeyLegend } from "./KeyLegend";
-import { AgeStamp, EmptyState, Fact, FactList, Panel, Skeleton, formatAge, useNow, useReveal } from "./ui";
+import { AgeStamp, EmptyState, Panel, Skeleton, formatAge, useNow, useReveal } from "./ui";
 
 /**
  * The operator's front page: what the release gate says right now, which targets sit behind it, and
@@ -51,7 +51,90 @@ const BTN = `inline-flex items-center gap-1.5 rounded-[6px] border border-rh-lin
 /** The same control without a border, for destinations inside panel heads and rows. */
 const BTN_GHOST = `inline-flex items-center gap-1.5 rounded-[6px] border border-rh-line px-2.5 py-1 text-xs font-medium text-rh-muted transition-colors hover:bg-rh-raised hover:text-rh-text focus-visible:outline-2 focus-visible:outline-rh-primary disabled:cursor-not-allowed disabled:opacity-50 ${TAP}`;
 
+/**
+ * The one primary control a panel is allowed to carry (house rule from 02 Graphite, Refined):
+ * saffron means "action", so it never sits on a verdict chip and never appears twice per panel.
+ */
+const BTN_PRIMARY = `inline-flex items-center gap-1.5 rounded-[6px] bg-rh-primary px-2.5 py-1 text-xs font-semibold text-rh-on-primary transition-colors hover:bg-rh-primary-hover focus-visible:outline-2 focus-visible:outline-rh-primary disabled:cursor-not-allowed disabled:opacity-50 ${TAP}`;
+
+/** Count chip in a panel head (comp `.chip--kind` with the neutral shape token). */
+const COUNT_CHIP = "rh-chip-shape--neutral rounded-sm bg-rh-raised px-1.5 py-px text-micro font-medium tabular-nums text-rh-muted";
+
 type Focus = "gate" | "targets" | "evidence";
+
+/**
+ * Absolute stamps, house style (same guard ToolboxView and VulnsView use): the short form is what
+ * appears in the cell, the long form goes in `title`. A locale/timezone read, so both live in
+ * attributes or in a `<time>` element whose `dateTime` carries the machine value.
+ */
+function formatClock(ts: number): string {
+  if (!Number.isFinite(ts)) return "";
+  const d = new Date(ts);
+  return Number.isNaN(d.getTime()) ? "" : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+}
+
+function formatStamp(ts: number): string {
+  if (!Number.isFinite(ts)) return "";
+  const d = new Date(ts);
+  return Number.isNaN(d.getTime()) ? "" : d.toLocaleString();
+}
+
+/**
+ * Digits only (mono + tabular figures), for any cell the comp sets as `.num`: a count, a duration,
+ * a score, an id. Typography, never a meaning of its own.
+ */
+function Num({ children, className = "" }: { children: ReactNode; className?: string }) {
+  return <span className={`tnum font-mono ${className}`}>{children}</span>;
+}
+
+/**
+ * Seconds a run took, or null when the record does not bound it. A pass that is still executing has
+ * no finish time in the payload, and a stored record whose times do not parse is treated the same
+ * way: an unbounded duration is shown as the em dash, never as 0s and never as time-so-far.
+ */
+function runDurationSec(run: AgentRunRecord | null): number | null {
+  if (!run || typeof run.started_at !== "string") return null;
+  const raw = run as Record<string, unknown>;
+  const start = Date.parse(run.started_at);
+  const end = Date.parse(typeof raw.finished_at === "string" ? raw.finished_at : "");
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return null;
+  return (end - start) / 1000;
+}
+
+/** The comp's duration voice: whole minutes, two-digit seconds, hours past an hour. */
+function formatDuration(sec: number): string {
+  const s = Math.round(sec);
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m ${String(s % 60).padStart(2, "0")}s`;
+  const h = Math.floor(m / 60);
+  return `${h}h ${String(m % 60).padStart(2, "0")}m`;
+}
+
+/** The gate word for a table or list cell: the light as two lowercase words, never a bare colour. */
+function gateWord(light: GateLight): string {
+  return light === "unknown" ? "no verdict" : light.replace("_", " ");
+}
+
+/** Verdict as the house chip: glyph square + word, colour only ever as the third signal. */
+function VerdictChip({ light }: { light: GateLight }) {
+  const look =
+    light === "go"
+      ? { cls: "rh-vchip--pass", glyph: "✓" }
+      : light === "conditional"
+        ? { cls: "rh-vchip--warn", glyph: "!" }
+        : light === "no_go"
+          ? { cls: "rh-vchip--fail", glyph: "✕" }
+          : { cls: "rh-vchip--neutral", glyph: "?" };
+  return (
+    <span className={`rh-vchip ${look.cls}`}>
+      <span className="g" aria-hidden="true">
+        {look.glyph}
+      </span>
+      {gateWord(light)}
+    </span>
+  );
+}
 
 /**
  * The runs the timeline needs, built only from what the /api/agent/runs report actually carries.
@@ -91,6 +174,56 @@ function timelineRunsFrom(records: readonly AgentRunRecord[]): TimelineRun[] {
     .filter((r) => r.startedAt.trim() !== "");
 }
 
+/**
+ * The last few finished runs, bucketed by gate verdict — the comp prints this as three dots with
+ * counts next to the recommendation. Only runs with a reported finish time are counted, because a
+ * running pass has no verdict yet; a finished run whose ledger never reached one is counted in
+ * `none`, which keeps the four buckets honest about the total they share.
+ */
+const TALLY_WINDOW = 5;
+
+interface VerdictTally {
+  GO: number;
+  CONDITIONAL: number;
+  NO_GO: number;
+  none: number;
+  /** Runs that actually finished inside the window — the denominator every count is read against. */
+  total: number;
+  /** Finished runs the window left out, so the chip can say "last 5 of 12". */
+  older: number;
+}
+
+function verdictTallyFrom(records: readonly AgentRunRecord[]): VerdictTally {
+  const finished = records
+    .map((run) => {
+      const raw = run as Record<string, unknown>;
+      const finishedAt = typeof raw.finished_at === "string" ? Date.parse(raw.finished_at) : Number.NaN;
+      return {
+        ts: finishedAt,
+        verdict: ledgerVerdict(run.evidence_ledger) ?? normalizeVerdict(run.gate_verdict) ?? normalizeVerdict(run.verdict),
+      };
+    })
+    .filter((r) => Number.isFinite(r.ts))
+    .sort((a, b) => b.ts - a.ts);
+
+  const window = finished.slice(0, TALLY_WINDOW);
+  const tally: VerdictTally = {
+    GO: 0,
+    CONDITIONAL: 0,
+    NO_GO: 0,
+    none: 0,
+    total: window.length,
+    older: Math.max(0, finished.length - window.length),
+  };
+  for (const run of window) {
+    if (run.verdict === "GO") tally.GO += 1;
+    else if (run.verdict === "CONDITIONAL_GO" || run.verdict === "WARN") tally.CONDITIONAL += 1;
+    else if (run.verdict === "NO_GO" || run.verdict === "FAIL") tally.NO_GO += 1;
+    else tally.none += 1;
+  }
+  return tally;
+}
+
 interface Props {
   /** @deprecated Dashboard is read-only; section navigation uses onOpenView. */
   onRunTarget?: (target: string) => void;
@@ -128,6 +261,11 @@ export default function DashboardView({ onSelectRun, onSelectScan, onOpenView }:
     [runRecords, scans.data, vulns.data]
   );
   const summary = useMemo(() => gateSummary(rows), [rows]);
+  const tally = useMemo(() => verdictTallyFrom(runRecords), [runRecords]);
+  const queuedScans = useMemo(
+    () => asList<ScanSummary>(scans.data, "scans").filter((s) => s.state === "queued").length,
+    [scans.data]
+  );
   const reveal = useReveal(!runs.loading && !scans.loading);
 
   const refreshAll = useCallback(
@@ -149,6 +287,13 @@ export default function DashboardView({ onSelectRun, onSelectScan, onOpenView }:
       <Panel
         title="Release gate"
         note={summary.latest?.label}
+        className={focus === "gate" ? "ring-1 ring-rh-primary/30" : ""}
+        /*
+         * Flush so the three verdict cells can be separated by the panel's own hairlines instead of
+         * floating inside a padded box. Every other branch of this body therefore sets its own
+         * padding, exactly as the Targets panel does for the same reason.
+         */
+        flush
         actions={
           /*
            * `Panel` puts actions in a non-wrapping flex row, which at 390px would clip this group of
@@ -156,7 +301,13 @@ export default function DashboardView({ onSelectRun, onSelectScan, onOpenView }:
            * other view relies on) costs nothing on a wide screen, where they still sit on one line.
            */
           <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
-            <LiveCount activeRuns={summary.activeRuns} updating={runs.loading || scans.loading} />
+            <LiveCount
+              activeRuns={summary.activeRuns}
+              queuedScans={queuedScans}
+              updating={runs.loading || scans.loading}
+              lastTs={runs.ts ?? scans.ts}
+              now={now}
+            />
             {prefs.showFreshness ? (
               <AgeStamp
                 ts={runs.ts ?? scans.ts}
@@ -189,31 +340,39 @@ export default function DashboardView({ onSelectRun, onSelectScan, onOpenView }:
         }
       >
         {loading ? (
-          <Skeleton rows={5} />
+          <div className="p-[var(--rh-pad-panel)]">
+            <Skeleton rows={5} />
+          </div>
         ) : failed ? (
-          <EmptyState
-            title="No data from the API"
-            detail={runs.error ?? "The scanner did not answer the runs request."}
-            action={
-              <button type="button" className={BTN} onClick={refreshAll}>
-                Try again
-              </button>
-            }
-          />
-        ) : summary.nothingMeasured ? (
-          <EmptyState
-            title="Nothing has been measured yet"
-            detail="A run has to finish before a release decision exists. Scans on their own do not produce a gate verdict."
-            action={
-              onOpenView ? (
-                <button type="button" className={BTN} onClick={() => onOpenView("studio")}>
-                  Open Studio and start a run
+          <div className="px-[var(--rh-pad-panel)]">
+            <EmptyState
+              className="w-full"
+              title="No data from the API"
+              detail={runs.error ?? "The scanner did not answer the runs request."}
+              action={
+                <button type="button" className={BTN} onClick={refreshAll}>
+                  Try again
                 </button>
-              ) : undefined
-            }
-          />
+              }
+            />
+          </div>
+        ) : summary.nothingMeasured ? (
+          <div className="px-[var(--rh-pad-panel)]">
+            <EmptyState
+              className="w-full"
+              title="Nothing has been measured yet"
+              detail="A run has to finish before a release decision exists. Scans on their own do not produce a gate verdict."
+              action={
+                onOpenView ? (
+                  <button type="button" className={BTN} onClick={() => onOpenView("studio")}>
+                    Open Studio and start a run
+                  </button>
+                ) : undefined
+              }
+            />
+          </div>
         ) : (
-          <GateBlock row={summary.latest} onSelectRun={onSelectRun} focus={focus} now={now} />
+          <GateBlock row={summary.latest} onSelectRun={onSelectRun} focus={focus} now={now} tally={tally} />
         )}
       </Panel>
 
@@ -224,7 +383,11 @@ export default function DashboardView({ onSelectRun, onSelectScan, onOpenView }:
       {!loading && !failed ? (
         <Panel
           title="Run timeline"
-          note={<span className="tnum">last 8 hours</span>}
+          note={
+            <span className={COUNT_CHIP} title="Bars in the strip over the last 8 hours">
+              <Num>{timelineRuns.length}</Num> runs · last 8 hours
+            </span>
+          }
           hint="One bar per run: position is its start, width is how long it took, colour is its verdict with the word in the tooltip. Runs with no reported finish are drawn at minimum width and say so."
           /* Flush on purpose: the padded body scrolls, which would clip a bar's tooltip against the
              panel edge. The strip sets its own padding instead. */
@@ -253,7 +416,7 @@ export default function DashboardView({ onSelectRun, onSelectScan, onOpenView }:
             !runs.data && runs.error !== null ? (
               <span className="text-rh-faint">with a run — the runs endpoint did not answer</span>
             ) : (
-              <span className="tnum">{`${summary.targetsWithRuns} of ${summary.targetsTotal} with a run`}</span>
+              <span className={COUNT_CHIP}>{`${summary.targetsWithRuns} of ${summary.targetsTotal} with a run`}</span>
             )
           }
           flush
@@ -311,7 +474,13 @@ export default function DashboardView({ onSelectRun, onSelectScan, onOpenView }:
 
       <Panel
         title="Open findings"
-        note={vulns.data ? <span className="tnum">{`${vulns.data.count} open`}</span> : undefined}
+        note={
+          vulns.data ? (
+            <span className={COUNT_CHIP} title="Open findings rows the findings endpoint counts">
+              <Num>{vulns.data.count}</Num> open
+            </span>
+          ) : undefined
+        }
         hint="Verified means exploitation was demonstrated. Unverified means a rule matched and nobody has run an exploit template against it."
         actions={
           onOpenView ? (
@@ -367,17 +536,20 @@ export default function DashboardView({ onSelectRun, onSelectScan, onOpenView }:
             {summary.awaitingSignOff.map((row) => (
               <div key={row.key} className="rh-kv flex-wrap">
                 <div className="flex min-w-0 items-center gap-2">
-                  <GateDot light={gateLight(row)} />
                   <span className="min-w-0 break-words text-ui text-rh-text">{row.label}</span>
                   {prefs.showFreshness && row.runTs ? (
-                    <span className="rh-eyebrow tnum shrink-0">{formatAge(now - row.runTs)}</span>
+                    <time
+                      className="rh-eyebrow tnum shrink-0"
+                      dateTime={new Date(row.runTs).toISOString()}
+                      title={formatStamp(row.runTs)}
+                    >
+                      {formatAge(now - row.runTs)}
+                    </time>
                   ) : null}
                 </div>
                 <div className="flex w-full min-w-0 items-center justify-between gap-3 sm:w-auto sm:justify-end">
                   {/* A row whose verdict disappeared says so in words; it never renders as blank. */}
-                  <span className={row.verdict ? "rh-kv__v" : "text-xs text-rh-faint"}>
-                    {row.verdict ? row.verdict.toLowerCase().replace("_", " ") : "not evaluated"}
-                  </span>
+                  {row.verdict ? <VerdictChip light={gateLight(row)} /> : <span className="text-xs text-rh-faint">not evaluated</span>}
                   {onOpenView ? (
                     <button
                       type="button"
@@ -413,158 +585,421 @@ const FOCUS_OPTIONS: { id: Focus; label: string }[] = [
   { id: "evidence", label: "evidence" },
 ];
 
+/**
+ * The three looks of the decision block. One object per gate light so the word, its glyph square and
+ * the tint behind the main cell can never drift apart — and `unknown` is the neutral token, never a
+ * verdict colour and never saffron (saffron means "action" everywhere else in the product).
+ */
+const VERDICT_LOOK: Record<GateLight, { word: string; text: string; glyphBg: string; tint: string }> = {
+  go: {
+    word: "text-rh-go",
+    text: "text-rh-go",
+    glyphBg: "bg-rh-go text-rh-bg",
+    tint: "var(--tint-go)",
+  },
+  conditional: {
+    word: "text-rh-cond",
+    text: "text-rh-cond",
+    glyphBg: "bg-rh-cond text-rh-bg",
+    tint: "var(--tint-cond)",
+  },
+  no_go: {
+    word: "text-rh-nogo",
+    text: "text-rh-nogo",
+    glyphBg: "bg-rh-nogo text-rh-bg",
+    tint: "var(--tint-nogo)",
+  },
+  unknown: {
+    word: "text-rh-muted",
+    text: "text-rh-text",
+    glyphBg: "bg-rh-line-strong text-rh-text",
+    tint: "var(--rh-raised)",
+  },
+};
+
+/** What the gate light means for the release, in one phrase. The word itself stays on the chip. */
+const READING: Record<GateLight, string> = {
+  go: "clear to release",
+  conditional: "release with the open conditions",
+  no_go: "blocking release",
+  unknown: "nothing to release on yet",
+};
+
+/**
+ * The headline word: the backend's own verdict, uppercase, underscore-free, at the size everything
+ * else on the page is read against (`--text-display`, the largest type token in the system). The
+ * colour comes from the gate light, so a word the light does not know (a run-level `FAIL`, for
+ * instance) is still printed — in the neutral ink — instead of collapsing into "no verdict".
+ */
+function headlineWord(row: TargetRow, light: GateLight): string {
+  if (light === "go") return "GO";
+  if (light === "conditional") return "CONDITIONAL GO";
+  if (light === "no_go") return "NO_GO";
+  if (row.verdict) return row.verdict.replace(/_/g, " ");
+  return "NO VERDICT";
+}
+
+/**
+ * What the newest finished run says about the next release.
+ *
+ * Comp 02 lays this as three cells on hairlines — the word, the human reading of it, the score — and
+ * every one of them admits what it does not know: the exit code the backend does not report and a
+ * score nobody measured are both drawn as `.rh-ne` em dashes, never as a number.
+ */
 function GateBlock({
   row,
   onSelectRun,
   focus,
   now,
+  tally,
 }: {
   row: TargetRow | null;
   onSelectRun?: (id: string) => void;
   focus: Focus;
   now: number;
+  tally: VerdictTally;
 }) {
   if (!row) {
-    return <p className="text-ui text-rh-muted">A finished run shows up here.</p>;
+    return (
+      <div className="p-[var(--rh-pad-panel)]">
+        <p className="text-ui text-rh-muted">A finished run shows up here.</p>
+      </div>
+    );
   }
   const light = gateLight(row);
+  const look = VERDICT_LOOK[light];
   const gateRun = row.finishedRun ?? row.run;
   const id = gateRun ? runId(gateRun) : null;
   const ledger = ledgerSummary(gateRun);
   const blockers = ledger?.blockers ?? [];
+  const stamp = row.finishedRunTs;
 
   return (
-    <div className="flex min-w-0 flex-col gap-3">
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+    /* Flush body: the three cells are separated by the panel's own hairlines, so the block sets no
+       padding and no frame of its own. Cells stack at 390px and sit side by side from `xl`. */
+    <div
+      data-testid="verdict-block"
+      className="grid min-w-0 grid-cols-1 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,0.85fr)]"
+    >
+      {/* ---- cell 1 · the word, readable in under a second ---- */}
+      <div
+        className="min-w-0 border-b border-rh-line p-[var(--rh-pad-panel)] xl:border-b-0 xl:border-r"
+        style={{ backgroundImage: `linear-gradient(to right, ${look.tint}, transparent 62%)` }}
+      >
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+          <h3 className={`rh-eyebrow ${look.text}`}>
+            Latest verdict{stamp !== null ? ` · ${formatClock(stamp)}` : ""}
+          </h3>
+          {stamp !== null ? (
+            <time
+              dateTime={new Date(stamp).toISOString()}
+              title={formatStamp(stamp)}
+              className="rh-type tnum rh-lift"
+            >
+              {formatAge(now - stamp)}
+            </time>
+          ) : (
+            <span className="text-micro text-rh-faint">no finish time reported</span>
+          )}
+        </div>
+
         {/*
          * The decision block: colour plus glyph plus the word, never colour alone, and never saffron
          * (that hue means "action" everywhere else in the product).
          */}
-        <div
-          className={`flex min-w-0 items-center gap-2.5 rounded-md border px-3.5 py-2 ${
-            light === "go"
-              ? "border-rh-go/40 bg-rh-go/10"
-              : light === "conditional"
-                ? "border-rh-cond/40 bg-rh-cond/10"
-                : light === "no_go"
-                  ? "border-rh-nogo/40 bg-rh-nogo/10"
-                  : "border-rh-line bg-rh-raised"
-          }`}
-        >
-          {light === "go" ? (
-            <CheckCircle2 className="h-5 w-5 text-rh-go" aria-hidden="true" />
-          ) : light === "conditional" ? (
-            <ShieldAlert className="h-5 w-5 text-rh-cond" aria-hidden="true" />
-          ) : light === "no_go" ? (
-            <XCircle className="h-5 w-5 text-rh-nogo" aria-hidden="true" />
-          ) : (
-            <ShieldQuestion className="h-5 w-5 text-rh-muted" aria-hidden="true" />
-          )}
+        <div className="mt-3 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2" data-testid="verdict-word">
+          <span className={`grid h-9 w-9 shrink-0 place-items-center rounded-[9px] ${look.glyphBg}`} aria-hidden="true">
+            {light === "go" ? (
+              <CheckCircle2 className="h-5 w-5" />
+            ) : light === "conditional" ? (
+              <ShieldAlert className="h-5 w-5" />
+            ) : light === "no_go" ? (
+              <XCircle className="h-5 w-5" />
+            ) : (
+              <ShieldQuestion className="h-5 w-5" />
+            )}
+          </span>
           <span
-            className={`min-w-0 break-words text-lg font-semibold tracking-[-0.015em] ${
-              light === "go"
-                ? "text-rh-go"
-                : light === "conditional"
-                  ? "text-rh-cond"
-                  : light === "no_go"
-                    ? "text-rh-nogo"
-                    : "text-rh-muted"
-            }`}
+            className={`min-w-0 break-words text-display font-bold ${look.word}`}
+            title={`${gateText(row, light)} · ${READING[light]}`}
           >
-            {gateText(row, light)}
+            {headlineWord(row, light)}
+          </span>
+          {/*
+           * The comp sets the process exit code next to the word. The run record does not carry one
+           * (see the field request in the report), so this is the sanctioned not-evaluated cell:
+           * an em dash with the reason, never a 0 or 2 derived from the verdict.
+           */}
+          <span
+            className="rh-ne ms-auto max-w-full self-center"
+            title="The backend does not report the gate's exit code on a run record, so it is not shown."
+          >
+            <span className="rh-ne__value" aria-hidden="true">
+              —
+            </span>
+            <span className="rh-ne__caption break-words">exit not reported</span>
           </span>
         </div>
 
-        <div className="min-w-0">
-          <p className="rh-eyebrow">Latest finished run</p>
-          <p className="min-w-0 break-words text-ui font-semibold text-rh-text">{row.label}</p>
-          <p className="tnum min-w-0 break-words text-xs text-rh-muted">
-            {row.finishedRunTs
-              ? `Run finished its pass ${formatAge(now - row.finishedRunTs)}`
-              : "Run has no reported start time"}
-            {id ? ` · ${id}` : ""}
-          </p>
+        {/* Target and where the word came from: target, run id, and the product's own caveat. */}
+        <p className="mt-2 min-w-0 max-w-[46ch] break-words text-ui leading-relaxed text-rh-muted">
+          <Num className="font-medium text-rh-text">{row.label}</Num>
+          {id ? (
+            <>
+              {" · run "}
+              <Num className="text-rh-faint">{id}</Num>
+            </>
+          ) : (
+            " · no run id reported"
+          )}
+          {" · defects "}
+          {row.defects === null ? (
+            <span className="text-rh-faint">not reported</span>
+          ) : (
+            <Num className={row.defects > 0 ? "text-rh-nogo" : ""}>{row.defects}</Num>
+          )}
+          .{" "}
+          <span className="text-rh-faint">
+            The verdict comes from the run&rsquo;s own ledger, not from a model.
+          </span>
+        </p>
+
+        {/* Sign-off is the human act that turns a verdict into a release decision: word, never colour. */}
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <span
+            className={`rh-type ${
+              row.approval === "approved"
+                ? "rh-type--go"
+                : row.approval === "rejected"
+                  ? "rh-type--nogo"
+                  : "rh-type--neutral"
+            }`}
+            title={
+              row.approval === "approved"
+                ? "A reviewer signed this verdict off"
+                : row.approval === "rejected"
+                  ? "A reviewer rejected this verdict"
+                  : "Nobody has signed this verdict off yet"
+            }
+          >
+            {row.approval === "approved" ? "signed off" : row.approval === "rejected" ? "rejected" : "unsigned"}
+          </span>
+          <span
+            className={`min-w-0 break-words text-micro text-rh-faint ${
+              focus === "gate" ? "text-rh-text" : ""
+            }`}
+          >
+            {blockers.length > 0
+              ? `${blockers.length} blocking reason${blockers.length === 1 ? "" : "s"} recorded`
+              : "no blocking reason recorded"}
+          </span>
         </div>
 
-        <div className="ms-auto flex gap-1" role="group" aria-label="Which section to highlight">
-          {FOCUS_OPTIONS.map((option) => (
-            <button
-              key={option.id}
-              type="button"
-              onClick={() => setPref("dashboardFocus", option.id)}
-              aria-pressed={focus === option.id}
-              className={`rounded-[6px] border px-3 py-1 text-micro font-medium transition-colors focus-visible:outline-2 focus-visible:outline-rh-primary ${TAP} ${
-                focus === option.id
-                  ? "border-rh-primary/50 bg-rh-primary/12 text-rh-text"
-                  : "border-rh-line text-rh-muted hover:bg-rh-raised hover:text-rh-text"
-              }`}
-            >
-              {option.label}
+        {/* The two controls the block needs and nothing more: what to look at, and the run behind it. */}
+        <div className="mt-3 flex min-w-0 flex-wrap items-center gap-2">
+          <div className="flex gap-1" role="group" aria-label="Which section to highlight">
+            {FOCUS_OPTIONS.map((option) => (
+              <button
+                key={option.id}
+                type="button"
+                onClick={() => setPref("dashboardFocus", option.id)}
+                aria-pressed={focus === option.id}
+                className={`rounded-[6px] border px-3 py-1 text-micro font-medium transition-colors focus-visible:outline-2 focus-visible:outline-rh-primary ${TAP} ${
+                  focus === option.id
+                    ? "border-rh-primary/50 bg-rh-primary/12 text-rh-text"
+                    : "border-rh-line text-rh-muted hover:bg-rh-raised hover:text-rh-text"
+                }`}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+          {id && onSelectRun ? (
+            <button type="button" className={`${BTN_PRIMARY} ms-auto`} onClick={() => onSelectRun(id)}>
+              <Waypoints className="h-3.5 w-3.5" aria-hidden="true" />
+              Open the run
             </button>
+          ) : null}
+        </div>
+
+        {ledger && !ledger.evaluated && row.score === null ? (
+          <p className="mt-3 rounded-[6px] border border-rh-line-strong bg-rh-raised px-3 py-2 text-xs leading-relaxed text-rh-muted">
+            The ledger could not evaluate this run, so there is no readiness score to show. What follows is
+            what the run collected, not a verdict on the target.
+          </p>
+        ) : null}
+      </div>
+
+      {/* ---- cell 2 · what the word means, in one breath ---- */}
+      <div className="min-w-0 border-b border-rh-line p-[var(--rh-pad-panel)] xl:border-b-0 xl:border-r">
+        <p className="rh-eyebrow">Reading</p>
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <span
+            className={`rh-vchip ${
+              light === "go"
+                ? "rh-vchip--pass"
+                : light === "conditional"
+                  ? "rh-vchip--warn"
+                  : light === "no_go"
+                    ? "rh-vchip--fail"
+                    : "rh-vchip--neutral"
+            }`}
+          >
+            <span className="g" aria-hidden="true">
+              {light === "go" ? "✓" : light === "conditional" ? "!" : light === "no_go" ? "✕" : "?"}
+            </span>
+            {gateText(row, light)}
+          </span>
+          <span className="min-w-0 break-words text-micro text-rh-faint">{READING[light]}</span>
+        </div>
+
+        {/* Which rule fired — the ledger's own sentence or blocker, never a paraphrase of it. */}
+        <p className="mt-3 min-w-0 max-w-[42ch] break-words text-ui leading-relaxed text-rh-muted">
+          {ledger?.basis ? (
+            ledger.basis
+          ) : blockers.length > 0 ? (
+            <>
+              <span className="font-semibold text-rh-text">{blockers[0].label}</span>
+              {blockers[0].detail ? ` ${blockers[0].detail}` : ""}
+              {blockers[0].nextStep ? (
+                <span className="text-rh-faint"> Next step: {blockers[0].nextStep}</span>
+              ) : null}
+            </>
+          ) : (
+            "The run recorded no blocking reason and no gate basis."
+          )}
+        </p>
+
+        {/* Every blocker that fired. The ledger caps at four in body text; here all of them are listed. */}
+        {blockers.length > 0 ? (
+          <ul className="mt-3 flex flex-col gap-2 border-t border-rh-line pt-3">
+            {blockers.map((b, i) => (
+              <li key={`${b.reason}-${i}`} className="flex gap-2 text-xs">
+                <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-rh-cond" aria-hidden="true" />
+                <span className="min-w-0">
+                  <span className="font-semibold text-rh-text">{b.label}</span>
+                  {b.detail ? <span className="text-rh-muted"> {b.detail}</span> : null}
+                  {b.nextStep ? <span className="text-rh-faint"> Next step: {b.nextStep}</span> : null}
+                </span>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+
+        {/* Last few finished verdicts, as the comp's P/W/F dots: counts printed beside the dots. */}
+        <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-rh-line pt-3">
+          <span className="rh-eyebrow">
+            {tally.total === 0
+              ? "Recent finished runs"
+              : `Last ${tally.total} run${tally.total === 1 ? "" : "s"}${
+                  tally.older > 0 ? ` of ${tally.total + tally.older}` : ""
+                }`}
+          </span>
+          {(
+            [
+              { key: "GO", n: tally.GO, fill: "bg-rh-go", tone: "text-rh-go" },
+              { key: "CONDITIONAL_GO", n: tally.CONDITIONAL, fill: "bg-rh-cond", tone: "text-rh-cond" },
+              { key: "NO_GO", n: tally.NO_GO, fill: "bg-rh-nogo", tone: "text-rh-nogo" },
+              { key: "none", n: tally.none, fill: "bg-rh-line-strong", tone: "text-rh-muted" },
+            ] as const
+          ).map((item) => (
+            <span
+              key={item.key}
+              className="flex items-center gap-1.5 text-micro"
+              title={
+                tally.total === 0
+                  ? "No finished run has been reported yet"
+                  : item.key === "none"
+                    ? `${item.n} of these finished runs carried no gate verdict`
+                    : `${item.n} of these finished runs ended ${item.key.replace(/_/g, " ")}`
+              }
+            >
+              <span className={`h-2.5 w-2.5 rounded-[3px] ${item.fill}`} aria-hidden="true" />
+              <Num className={item.tone}>{item.n}</Num>
+            </span>
           ))}
+        </div>
+
+        {/* Evidence confidence, the one number that says how much of the verdict is grounded. */}
+        <div className="rh-kv mt-3 border-t border-rh-line pt-3">
+          <span className="rh-kv__k min-w-0 flex-1">Evidence confidence</span>
+          <span
+            className="rh-kv__v tnum"
+            title="Share of applicable cases that reached a conclusive result."
+          >
+            {ledger?.confidence == null ? "no conclusive cases" : <Num>{ledger.confidence}%</Num>}
+          </span>
         </div>
       </div>
 
-      {ledger && !ledger.evaluated ? (
-        <p className="rounded-[6px] border border-rh-line-strong bg-rh-raised px-3 py-2 text-xs text-rh-muted">
-          The ledger could not evaluate this run, so there is no readiness score to show. What follows is
-          what the run collected, not a verdict on the target.
-        </p>
-      ) : null}
+      {/* ---- cell 3 · the score, or the honest reason there is none ---- */}
+      <div className="min-w-0 p-[var(--rh-pad-panel)]">
+        <p className="rh-eyebrow">Readiness</p>
+        {row.score === null ? (
+          /*
+           * The one cell the comp draws as a big number and this product must not: a score of zero
+           * would read as "measured, and awful". `.rh-ne` is the sanctioned shape — em dash plus the
+           * reason the ledger could not score the target.
+           */
+          <div className="rh-ne mt-2 max-w-full">
+            <span className="rh-ne__value" aria-hidden="true">
+              —
+            </span>
+            <p className="rh-ne__caption break-words">
+              {ledger && !ledger.evaluated
+                ? "The ledger could not evaluate this run, so no pillar produced a score."
+                : "not evaluated — no pillar of this run reached a conclusive result."}
+            </p>
+            <p className="mt-1 text-micro text-rh-faint" title="The scale the score would use once measured.">
+              of 100 once measured
+            </p>
+          </div>
+        ) : (
+          <>
+            <p className="mt-1 text-display font-bold leading-none tabular-nums text-rh-text">
+              <Num>{row.score}</Num>
+              <span className="ms-1 align-top text-micro font-medium text-rh-faint">/100</span>
+            </p>
+            <div
+              className="rh-bar mt-2"
+              title={`Readiness ${row.score} of 100 (backend overall_readiness)`}
+            >
+              <span
+                className={`rh-bar__fill ${
+                  row.score >= 70 ? "rh-bar__fill--go" : row.score >= 40 ? "rh-bar__fill--cond" : "rh-bar__fill--nogo"
+                }`}
+                style={{ width: `${Math.max(0, Math.min(100, row.score))}%` }}
+              />
+            </div>
+            <p className="mt-2 text-micro text-rh-faint">Backend overall_readiness, 0&ndash;100.</p>
+          </>
+        )}
 
-      <FactList>
-        <Fact
-          label="Readiness score"
-          value={row.score === null ? null : row.score}
-          missing="not evaluated"
-          tone={row.score === null ? "muted" : row.score >= 70 ? "go" : row.score >= 40 ? "cond" : "nogo"}
-          hint="Backend overall_readiness. Absent when no pillar could be evaluated."
-        />
-        <Fact
-          label="Evidence confidence"
-          value={ledger?.confidence == null ? null : `${ledger.confidence}%`}
-          missing="no conclusive cases"
-          hint="Share of applicable cases that reached a conclusive result."
-        />
-        <Fact label="Defects" value={row.defects} missing="not reported" tone={row.defects ? "nogo" : "default"} />
-        <Fact
-          label="Sign-off"
-          value={row.approval === "approved" ? "Approved" : row.approval === "rejected" ? "Rejected" : "Unsigned"}
-          tone={row.approval === "approved" ? "go" : row.approval === "rejected" ? "nogo" : "muted"}
-        />
-        <Fact
-          label="Blocking reasons"
-          value={blockers.length || null}
-          missing="none recorded"
-          tone={blockers.length ? "cond" : "muted"}
-        />
-      </FactList>
-
-      {blockers.length > 0 ? (
-        <ul className="flex flex-col gap-2 border-t border-rh-line pt-3">
-          {blockers.slice(0, 4).map((b, i) => (
-            <li key={`${b.reason}-${i}`} className="flex gap-2 text-xs">
-              <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-rh-cond" aria-hidden="true" />
-              <span className="min-w-0">
-                <span className="font-semibold text-rh-text">{b.label}</span>
-                {b.detail ? <span className="text-rh-muted"> {b.detail}</span> : null}
-                {b.nextStep ? <span className="text-rh-faint"> Next step: {b.nextStep}</span> : null}
-              </span>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-
-      {ledger?.basis ? (
-        <p className="border-t border-rh-line pt-2 text-xs leading-relaxed text-rh-muted">{ledger.basis}</p>
-      ) : null}
-
-      {id && onSelectRun ? (
-        <button type="button" className={`${BTN} self-start`} onClick={() => onSelectRun(id)}>
-          <Waypoints className="h-3.5 w-3.5" aria-hidden="true" />
-          Open the run
-        </button>
-      ) : null}
+        <div className="mt-3 border-t border-rh-line pt-1">
+          <div className="rh-kv">
+            <span className="rh-kv__k min-w-0 flex-1">Defects</span>
+            <span className="rh-kv__v tnum">
+              {row.defects === null ? (
+                "not reported"
+              ) : (
+                <Num className={row.defects > 0 ? "text-rh-nogo" : ""}>{row.defects}</Num>
+              )}
+            </span>
+          </div>
+          <div className="rh-kv">
+            <span className="rh-kv__k min-w-0 flex-1">Sign-off</span>
+            <span className="rh-kv__v">
+              {row.approval === "approved" ? "Approved" : row.approval === "rejected" ? "Rejected" : "Unsigned"}
+            </span>
+          </div>
+          <div className="rh-kv">
+            <span className="rh-kv__k min-w-0 flex-1">Blocking reasons</span>
+            <span className={`rh-kv__v tnum ${blockers.length ? "text-rh-cond" : "text-rh-muted"}`}>
+              <Num>{blockers.length}</Num>
+            </span>
+          </div>
+        </div>
+      </div>
     </div>
   );
 }
@@ -610,10 +1045,9 @@ function TargetList({
           // target name when 390px cannot hold them side by side.
           <div key={row.key} className="rh-kv flex-wrap">
             <div className="flex min-w-0 items-center gap-2">
-              <GateDot light={light} />
               <button
                 type="button"
-                className={`min-w-0 break-words text-left text-ui text-rh-text focus-visible:outline-2 focus-visible:outline-rh-primary disabled:cursor-default disabled:text-rh-muted ${TAP}`}
+                className={`min-w-0 break-words text-left text-ui font-medium text-rh-text focus-visible:outline-2 focus-visible:outline-rh-primary disabled:cursor-default disabled:text-rh-muted ${TAP}`}
                 disabled={!id || !onSelectRun}
                 onClick={() => id && onSelectRun?.(id)}
                 title={row.target}
@@ -621,12 +1055,15 @@ function TargetList({
                 {row.label}
               </button>
             </div>
+            {/* Comp `.runsub`: id · target in mono, so two runs of one host stay tellable. */}
+            <span className="w-full min-w-0 truncate font-mono text-micro text-rh-faint" title={row.target}>
+              {id ? `${id} \u00b7 ` : ""}
+              {row.target}
+            </span>
 
             {/* The metric group takes the second line at 390px and joins the name's line from `sm`. */}
             <div className="flex w-full min-w-0 flex-wrap items-center gap-x-3 gap-y-1 sm:w-auto sm:justify-end">
-              <span className="rh-kv__v">
-                {light === "unknown" ? "no verdict" : light.replace("_", " ")}
-              </span>
+              <VerdictChip light={light} />
               {row.score === null ? (
                 <UnknownMetric caption="no score reported" />
               ) : (
@@ -648,10 +1085,14 @@ function TargetList({
               </span>
               {showFreshness && row.lastSeen ? (
                 <span className="rh-kv__v">
-                  <span className="inline-flex items-center gap-1 text-rh-faint">
+                  <time
+                    className="inline-flex items-center gap-1 text-rh-faint"
+                    dateTime={new Date(row.lastSeen).toISOString()}
+                    title={formatStamp(row.lastSeen)}
+                  >
                     <Clock className="h-3 w-3" aria-hidden="true" />
                     {formatAge(now - row.lastSeen)}
-                  </span>
+                  </time>
                 </span>
               ) : null}
             </div>
@@ -708,6 +1149,9 @@ function TargetTable({
             <th scope="col" className="px-2 py-1.5 text-right font-medium">
               Open
             </th>
+            <th scope="col" className="px-2 py-1.5 text-right font-medium">
+              Duration
+            </th>
             <th scope="col" className="py-1.5 pl-2 pr-[var(--rh-pad-panel)] text-right font-medium">
               Age
             </th>
@@ -717,6 +1161,7 @@ function TargetTable({
           {rows.slice(0, 12).map((row) => {
             const light = gateLight(row);
             const id = row.run ? runId(row.run) : null;
+            const duration = runDurationSec(row.run);
             return (
               <tr
                 key={row.key}
@@ -736,6 +1181,11 @@ function TargetTable({
                   >
                     {row.label}
                   </button>
+                  {/* Comp `.runsub`: id · target in mono, so two runs of one host stay tellable. */}
+                  <span className="block max-w-full truncate font-mono text-micro text-rh-faint">
+                    {id ? `${id} \u00b7 ` : ""}
+                    {row.target}
+                  </span>
                   {row.active ? (
                     <span className="rh-live text-micro text-rh-primary">running</span>
                   ) : row.scan && !row.run && onSelectScan ? (
@@ -749,40 +1199,62 @@ function TargetTable({
                   ) : null}
                 </th>
                 <td className="px-2 py-0">
-                  <span className="flex items-center gap-1.5">
-                    <GateDot light={light} />
-                    <span className="text-xs text-rh-muted">
-                      {light === "unknown" ? "no verdict" : light.replace("_", " ")}
-                    </span>
-                  </span>
+                  <VerdictChip light={light} />
                 </td>
                 <td className="px-2 py-1 text-right text-ui text-rh-text tabular-nums">
                   {/* An unmeasured score is an unknown, so it is drawn as one instead of "n/a". */}
-                  {row.score === null ? <UnknownMetric caption="no score" /> : row.score}
+                  {row.score === null ? <UnknownMetric caption="no score" /> : <Num>{row.score}</Num>}
                 </td>
                 <td className="px-2 py-1 text-right text-ui tabular-nums">
                   {row.defects === null ? (
                     <UnknownMetric caption="not reported" />
                   ) : (
-                    <span className={row.defects > 0 ? "text-rh-nogo" : "text-rh-muted"}>{row.defects}</span>
+                    <span className={row.defects > 0 ? "text-rh-nogo" : "text-rh-muted"}>
+                      <Num>{row.defects}</Num>
+                    </span>
                   )}
                 </td>
                 <td className="px-2 py-1 text-right text-ui tabular-nums">
                   {row.openVulns === 0 ? (
-                    <span className="text-rh-muted">0</span>
+                    <span className="text-rh-muted">
+                      <Num>0</Num>
+                    </span>
                   ) : (
                     <span className="text-rh-text">
-                      {row.openVulns}
+                      <Num>{row.openVulns}</Num>
                       {row.verifiedOpen > 0 ? <span className="text-rh-nogo"> ·{row.verifiedOpen}</span> : null}
                     </span>
                   )}
                 </td>
+                {/*
+                  * Duration is derived from the record's own two timestamps; the payload has no
+                  * duration field. A run that reports no finish time is unbounded, so it prints the
+                  * em dash instead of a length nobody measured.
+                  */}
+                <td className="px-2 py-1 text-right text-ui">
+                  {duration === null ? (
+                    <span
+                      className="font-mono text-rh-faint"
+                      title="The run reports no finish time, so its duration is unbounded."
+                    >
+                      \u2014
+                    </span>
+                  ) : (
+                    <time className="tnum font-mono text-rh-text" dateTime={row.run?.started_at}>
+                      {formatDuration(duration)}
+                    </time>
+                  )}
+                </td>
                 <td className="py-0 pl-2 pr-[var(--rh-pad-panel)] text-right">
                   {showFreshness && row.lastSeen ? (
-                    <span className="inline-flex items-center gap-1 text-micro text-rh-faint tabular-nums">
+                    <time
+                      className="inline-flex items-center gap-1 text-micro text-rh-faint tabular-nums"
+                      dateTime={new Date(row.lastSeen).toISOString()}
+                      title={formatStamp(row.lastSeen)}
+                    >
                       <Clock className="h-3 w-3" aria-hidden="true" />
                       {formatAge(now - row.lastSeen)}
-                    </span>
+                    </time>
                   ) : null}
                 </td>
               </tr>
@@ -794,35 +1266,60 @@ function TargetTable({
   );
 }
 
-/**
- * Gate light as an 8px dot. The conditional dot keeps its hatch so the state survives a greyscale
- * print or a colour-blind display; "unknown" stays the neutral token, never a verdict colour.
- */
-function GateDot({ light }: { light: GateLight }) {
-  const tone =
-    light === "go"
-      ? "rh-dot--go"
-      : light === "conditional"
-        ? "rh-dot--cond rh-hatch"
-        : light === "no_go"
-          ? "rh-dot--nogo"
-          : "";
-  return <span className={`rh-dot ${tone}`} aria-hidden="true" />;
-}
-
-/**
+ /**
  * What the machine is doing right now. Counts come from props (`activeRuns` is a rollup of the run
  * statuses); nothing here infers a queue the backend did not report.
  */
-function LiveCount({ activeRuns, updating }: { activeRuns: number; updating: boolean }) {
+function LiveCount({
+  activeRuns,
+  queuedScans,
+  updating,
+  lastTs,
+  now,
+}: {
+  activeRuns: number;
+  /** Scans the backend still holds in its queue (`state === "queued"`). */
+  queuedScans: number;
+  updating: boolean;
+  /** Newest answer this view has seen, for the honest idle state. */
+  lastTs: number | null;
+  now: number;
+}) {
+  if (activeRuns > 0) {
+    // Comp's running row: pulsing dot plus the animated meter, under the honest count.
+    return (
+      <span
+        className="flex items-center gap-1.5 text-micro text-rh-text"
+        title="Agent runs the backend is executing right now"
+      >
+        <span className="rh-dot rh-dot--running" aria-hidden="true" />
+        <span className="tnum font-mono">{activeRuns}</span> running
+        {queuedScans > 0 ? (
+          <span className="rh-queued" title="Scans waiting in the backend queue">
+            <Num>{queuedScans}</Num> queued
+          </span>
+        ) : null}
+        <span className="rh-bar w-10" role="presentation" aria-hidden="true">
+          <span className="rh-bar__fill rh-bar__fill--anim rh-bar__fill--go" style={{ width: "45%" }} />
+        </span>
+      </span>
+    );
+  }
+  if (queuedScans > 0) {
+    return (
+      <span className="rh-queued" title="Scans waiting in the backend queue">
+        <Num>{queuedScans}</Num> queued
+      </span>
+    );
+  }
   return (
     <span
-      className="rh-queued"
-      title={activeRuns ? "Agent runs the backend is executing right now" : "No agent run is executing"}
+      className="flex items-center gap-1.5 text-micro text-rh-muted"
+      title={lastTs === null ? "Nothing has answered yet" : `Nothing is running; last answer ${formatStamp(lastTs)}`}
     >
-      <span className={`rh-dot ${activeRuns ? "rh-dot--running" : "rh-dot--info"}`} aria-hidden="true" />
-      {activeRuns ? `${activeRuns} running` : updating ? "refreshing" : "idle"}
-    </span>
+      <span className="rh-dot bg-rh-line-strong" aria-hidden="true" />
+      {updating ? "refreshing" : lastTs === null ? "idle" : <>idle · {formatAge(now - lastTs)}</>}
+      </span>
   );
 }
 
@@ -878,46 +1375,16 @@ function EvidenceBlock({ row }: { row: TargetRow | null }) {
         </span>
       </div>
 
-      {/* Pillar per key/value row: micro label left, mono tabular score right, hairline between. */}
-      <div className="min-w-0">
-        {pillars.map((p) => {
-          const unevaluated = p.score === null || p.status === "not_evaluated";
-          const tone =
-            p.status === "pass"
-              ? "rh-bar__fill--go"
-              : p.status === "fail"
-                ? "rh-bar__fill--nogo"
-                : p.status === "partial"
-                  ? "rh-bar__fill--cond"
-                  : "";
-          return (
-            <div key={p.id} className="rh-kv">
-              <span className="rh-kv__k min-w-0 break-words" title={p.claim || p.name}>
-                {p.name}
-              </span>
-              <span
-                className="rh-bar mx-auto hidden min-w-[60px] flex-1 sm:mx-0 sm:block"
-                role="presentation"
-                title={unevaluated ? "No score, so nothing to draw" : `Score ${p.score} of 100`}
-              >
-                <span
-                  className={`rh-bar__fill ${tone}`}
-                  style={{ width: `${unevaluated ? 0 : Math.max(2, Math.min(100, p.score ?? 0))}%` }}
-                />
-              </span>
-              {unevaluated ? (
-                <span className="rh-ne max-w-full">
-                  <span className="rh-ne__value" aria-hidden="true">
-                    —
-                  </span>
-                  <span className="rh-ne__caption break-words">not evaluated</span>
-                </span>
-              ) : (
-                <span className="rh-kv__v">{p.score}</span>
-              )}
-            </div>
-          );
-        })}
+      {/*
+       * One ledger card per pillar, the comp's `.ledgers` grid: micro label, the score at display
+       * size, the status as a word (never colour alone), and a foot line with what the pillar is
+       * claiming. A pillar the run could not evaluate gets a dashed card and an em dash — the score
+       * is never printed as 0, because 0 reads as "measured, and awful".
+       */}
+      <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2">
+        {pillars.map((p) => (
+          <PillarCard key={p.id} pillar={p} />
+        ))}
       </div>
 
       <p className="pt-1 text-micro leading-relaxed text-rh-faint">
@@ -925,6 +1392,96 @@ function EvidenceBlock({ row }: { row: TargetRow | null }) {
         gathered nothing conclusive for that pillar, so there is nothing to draw.
       </p>
     </div>
+  );
+}
+
+/**
+ * One pillar as a ledger card. The four looks differ only in token: `pass` and `fail` take the solid
+ * verdict chip and its shape (pill / square), `partial` the notched warning chip, and
+ * `not_evaluated` a dashed frame with the em dash — the only state allowed to have no number.
+ */
+function PillarCard({ pillar }: { pillar: LedgerSummary["pillars"][number] }) {
+  const unevaluated = pillar.score === null || pillar.status === "not_evaluated";
+  const look = unevaluated
+    ? { chip: "rh-vchip--neutral", shape: "rh-chip-shape--neutral", glyph: "—", word: "not evaluated", fill: "" }
+    : pillar.status === "pass"
+      ? { chip: "rh-vchip--pass", shape: "rh-chip-shape--go", glyph: "✓", word: "pass", fill: "rh-bar__fill--go" }
+      : pillar.status === "fail"
+        ? { chip: "rh-vchip--fail", shape: "rh-chip-shape--nogo", glyph: "✕", word: "fail", fill: "rh-bar__fill--nogo" }
+        : {
+            chip: "rh-vchip--warn",
+            shape: "rh-chip-shape--cond",
+            glyph: "!",
+            word: pillar.status.replace(/_/g, " "),
+            fill: "rh-bar__fill--cond",
+          };
+
+  return (
+    <article
+      data-testid="pillar-card"
+      className={`flex min-w-0 flex-col gap-1 rounded-md border bg-rh-surface p-3 ${
+        unevaluated ? "border-dashed border-rh-line-strong" : "border-rh-line"
+      }`}
+    >
+      <span className="rh-eyebrow min-w-0 truncate" title={pillar.name}>
+        {pillar.name}
+      </span>
+
+      {unevaluated ? (
+        <span className="rh-ne max-w-full">
+          <span className="rh-ne__value" aria-hidden="true">
+            —
+          </span>
+          <span className="rh-ne__caption break-words">not evaluated</span>
+        </span>
+      ) : (
+        <>
+          <p
+            className="text-display font-medium leading-none tabular-nums text-rh-text"
+            title={`Score ${pillar.score} of 100`}
+          >
+            <Num>{pillar.score}</Num>
+            <span className="ms-1 align-top text-micro font-medium text-rh-faint">/100</span>
+          </p>
+          <span className="rh-bar mt-1" role="presentation" title={`Score ${pillar.score} of 100`}>
+            <span
+              className={`rh-bar__fill ${look.fill}`}
+              style={{ width: `${Math.max(2, Math.min(100, pillar.score ?? 0))}%` }}
+            />
+          </span>
+
+          {/* The status word carries the shape trio (pill / notch / square); the em-dash state above
+              needs neither a meter nor a second chip saying the same thing twice. */}
+          <div className="mt-1 min-w-0">
+            <span className={`rh-vchip ${look.chip} ${look.shape}`}>
+              <span className="g" aria-hidden="true">
+                {look.glyph}
+              </span>
+              {look.word}
+            </span>
+          </div>
+        </>
+      )}
+
+      {/* Foot: what the pillar claims, in the comp's `.ledger__foot` voice, plus the arrow affordance. */}
+      <p className="mt-auto flex min-w-0 items-center gap-2 border-t border-rh-line pt-2 text-micro leading-relaxed text-rh-muted">
+        <span className="min-w-0 flex-1 break-words" title={pillar.claim || undefined}>
+          {pillar.claim || "The backend reported no claim for this pillar."}
+        </span>
+        <svg
+          className="h-3 w-3 shrink-0 text-rh-faint"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth={1.8}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M5 12h13M13 6.5L18.5 12 13 17.5" />
+        </svg>
+      </p>
+    </article>
   );
 }
 
@@ -944,8 +1501,10 @@ function FindingCount({
   count: number;
   label: string;
 }) {
+  const shape =
+    tone === "fail" ? "rh-chip-shape--nogo" : tone === "warn" ? "rh-chip-shape--cond" : "rh-chip-shape--neutral";
   return (
-    <span className={`rh-vchip rh-vchip--${tone}`} title={label}>
+    <span className={`rh-vchip rh-vchip--${tone} ${shape}`} title={label}>
       <span className="g" aria-hidden="true">
         {glyph}
       </span>
