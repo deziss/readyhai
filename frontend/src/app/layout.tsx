@@ -33,6 +33,16 @@ export const metadata: Metadata = {
   title: "ReadyHai | QA and release readiness studio",
   description: "Run QA agents against your target, review the evidence, and sign off the release.",
   manifest: "/site.webmanifest",
+  // iOS reads these instead of the manifest: without them, "Add to Home Screen" opens a Safari
+  // tab with a browser bar, which is what makes a PWA feel broken on an iPhone.
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: "default",
+    title: "ReadyHai",
+  },
+  // Next emits the modern `mobile-web-app-capable`; Safari on iOS still reads the legacy
+  // apple-prefixed name, so both ship. Without either, Add to Home Screen opens a Safari tab.
+  other: { "apple-mobile-web-app-capable": "yes" },
   icons: {
     icon: [
       { url: "/favicon.ico", sizes: "any" },
@@ -46,6 +56,14 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
+  width: "device-width",
+  // Lets the app paint into the iPhone notch/home-bar area; every edge that needs it uses
+  // env(safe-area-inset-*) instead of a fixed padding, so nothing important hides behind them.
+  viewportFit: "cover",
+  // Pinch-zoom stays available: a dense console needs it to read long IDs, and blocking it is a
+  // WCAG failure regardless of how "app-like" we want the shell to feel.
+  initialScale: 1,
+  maximumScale: 5,
   themeColor: [
     { media: "(prefers-color-scheme: dark)", color: "#14161a" },
     { media: "(prefers-color-scheme: light)", color: "#f4f2ee" },

@@ -163,6 +163,34 @@ export function useNarrowViewport(): boolean {
   return narrow;
 }
 
+/* ------------------------------------------------------------------------ *
+ * Compact (phone) navigation
+ * ------------------------------------------------------------------------ */
+
+/**
+ * Below this width the rail cannot afford to take layout space at all: 56px of a 390px screen is
+ * an eighth of it. Under this breakpoint the rail becomes an off-canvas drawer opened from the
+ * topbar; between this and RAIL_EXPANDED_MIN_PX it stays a visible 56px icon rail.
+ */
+export const RAIL_DRAWER_MAX_PX = 768;
+
+/**
+ * True while the viewport is phone-width, i.e. the rail must be a drawer. Mirrors
+ * useNarrowViewport's shape: false on the server and first paint, updated by a matchMedia
+ * listener, so nothing flickers on hydration.
+ */
+export function useCompactNav(): boolean {
+  const [compact, setCompact] = useState(false);
+  useEffect(() => {
+    const mq = window.matchMedia(`(max-width: ${RAIL_DRAWER_MAX_PX - 1}px)`);
+    const sync = () => setCompact(mq.matches);
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, []);
+  return compact;
+}
+
 /** Whether a keydown comes from somewhere the operator is typing (shortcuts must stay silent). */
 export function isTypingTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;

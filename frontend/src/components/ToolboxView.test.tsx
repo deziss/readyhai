@@ -418,4 +418,114 @@ describe("ToolboxView", () => {
     await rowOf("nuclei");
     expect(screen.getByTestId("toolbox-btn-update-all").hasAttribute("disabled")).toBe(true);
   });
+
+  // -------------------------------------------------------------------------
+  // Revamp phase 5: shared subbar, in-panel table scroll, inline failures,
+  // queued pill and the kv detail row that carries the narrow-width columns.
+  // -------------------------------------------------------------------------
+
+  it("opens with the shared ViewSubbar and scrolls the tools table inside its own panel", async () => {
+    stubBackend();
+    const { container } = render(<ToolboxView />);
+    await rowOf("nuclei");
+
+    // One h2 with the rail label, and the tally chip for what is on screen.
+    expect(screen.getByRole("heading", { level: 2, name: "Toolbox" })).toBeTruthy();
+    expect(screen.getByTestId("toolbox-counts").textContent).toContain("3 in catalog");
+
+    // The wide table scrolls inside the panel (overflow-x-auto + a min-w on the table), so a
+    // 390px page never gets a horizontal scrollbar of its own.
+    const table = container.querySelector("table");
+    expect(table?.parentElement?.className).toContain("overflow-x-auto");
+    expect(table?.className).toContain("min-w-[38rem]");
+    expect(table?.className).toContain("lg:min-w-[64rem]");
+
+    // Rows still take their vertical rhythm from --rh-row-h: no py-* utility on any body cell.
+    const row = screen.getByTestId("toolbox-row-nuclei");
+    expect(row.className).toContain("rh-density-row");
+    for (const td of Array.from(row.querySelectorAll("td"))) {
+      expect(td.className).not.toMatch(/(^|\s)py-/);
+    }
+  });
+
+  it("shows the installed / not-installed / update / failed tally as verdict chips", async () => {
+    stubBackend();
+    const { container } = render(<ToolboxView />);
+    await rowOf("nuclei");
+
+    const stack = container.querySelector<HTMLElement>('[data-testid="toolbox-tallies"]');
+    // Catalog: 1 installed, 1 not installed, 1 update available, 1 failed last operation.
+    expect(stack?.querySelector(".rh-vchip--pass")?.textContent).toContain("1");
+    expect(stack?.querySelector(".rh-vchip--neutral")?.textContent).toContain("not installed");
+    expect(stack?.querySelector(".rh-vchip--warn")?.textContent).toContain("update available");
+    expect(stack?.querySelector(".rh-vchip--fail")?.textContent).toContain("install failed");
+    // Counts are counts, so they are tabular; the glyph square is decorative.
+    expect(stack?.querySelector(".rh-vchip .tnum")).toBeTruthy();
+    expect(stack?.querySelector(".rh-vchip .g")?.getAttribute("aria-hidden")).toBe("true");
+  });
+
+  it("reports an install failure inline in its own row with the reason in code", async () => {
+    stubBackend();
+    render(<ToolboxView />);
+    const custom = await rowOf("my-fork");
+
+    // my-fork carries status:"error" from the catalog, so the row itself says so.
+    const msg = within(custom).getByTestId("toolbox-rowmsg-my-fork");
+    expect(msg.className).toContain("rh-rowmsg");
+    expect(msg.textContent).toMatch(/failed/i);
+    // The machine-readable part is in <code>, not only in a global banner.
+    expect(msg.querySelector("code")).toBeTruthy();
+  });
+
+  it("shows an accepted-but-not-started task as a dashed queued pill with a live log button", async () => {
+    const { calls } = stubBackend({
+      taskPolls: [{ op: "install", source_id: "nuclei", status: "running", log_tail: ["cloning"] }],
+    });
+    render(<ToolboxView />);
+    const nuclei = await rowOf("nuclei");
+
+    fireEvent.click(within(nuclei).getByLabelText("Install nuclei"));
+    await waitFor(() =>
+      expect(calls.some((c) => c.url === "/api/toolbox/install" && c.body === '{"id":"nuclei"}')).toBe(true)
+    );
+
+    const pill = within(nuclei).getByText("queued").closest(".rh-queued");
+    expect(pill).toBeTruthy();
+    // The pill is the row's log control: same handlers as before, so the log stays reachable.
+    expect(pill?.tagName).toBe("BUTTON");
+    fireEvent.click(screen.getByLabelText("Show log for nuclei"));
+    expect(await screen.findByRole("dialog", { name: /task log/i })).toBeTruthy();
+  });
+
+  it("expands a row into kv detail where unreported fields are not-evaluated cells", async () => {
+    stubBackend();
+    const { container } = render(<ToolboxView />);
+    const custom = await rowOf("my-fork");
+
+    const toggle = within(custom).getByTestId("toolbox-detail-toggle-my-fork");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    // Icon-only control, so the hit area is a 44px square.
+    expect(toggle.className).toContain("min-h-11");
+    expect(toggle.className).toContain("min-w-11");
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    const detail = screen.getByTestId("toolbox-detail-my-fork");
+    // Key/value rows with the fields the collapsed columns hid: kind, binary, version, source,
+    // last check.
+    expect(detail.querySelectorAll(".rh-kv").length).toBeGreaterThanOrEqual(10);
+    expect(container.contains(detail)).toBe(true);
+    const kindValue = within(detail).getByText("Kind").nextElementSibling;
+    expect(kindValue?.textContent).toBe("payloads");
+    expect(detail.textContent).toMatch(/gitlab\.com\/ana\/my-fork/);
+    // Empty strings are never printed as "0" or as a bare dash: each carries a reason caption.
+    expect(detail.querySelectorAll(".rh-ne").length).toBeGreaterThanOrEqual(3);
+    expect(within(detail).getByText("never checked")).toBeTruthy();
+    expect(within(detail).getByText("no tags")).toBeTruthy();
+    expect(within(detail).getByText("floating: remote default branch")).toBeTruthy();
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByTestId("toolbox-detail-my-fork")).toBeNull();
+  });
 });

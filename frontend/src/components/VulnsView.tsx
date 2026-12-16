@@ -1,20 +1,29 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { Ban, FlaskConical, ListPlus, Loader2, RefreshCw, ShieldCheck } from "lucide-react";
+import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
+import { Ban, ChevronDown, ChevronRight, FlaskConical, ListPlus, Loader2, RefreshCw, ShieldCheck } from "lucide-react";
 import { apiRequest, notify, useApiTokenVersion } from "@/lib/api";
 import { useSectionQueue } from "@/lib/sectionQueue";
 import { SectionTaskQueuePanel } from "./SectionTaskQueuePanel";
 import { toneChipClasses } from "@/lib/tone";
+import { ViewSubbar } from "./ViewSubbar";
+import { EmptyState, Panel, Skeleton } from "./ui";
 
 // Shared control styles, mirroring SettingsView / AgentHistoryView.
 const FOCUS = "focus-visible:outline-2 focus-visible:outline-rh-primary";
 const INPUT =
-  "px-3 py-1.5 rounded-[6px] bg-rh-bg border border-rh-line text-xs text-rh-text placeholder:text-rh-muted focus:outline-none focus-visible:border-rh-primary focus-visible:ring-1 focus-visible:ring-rh-primary";
-const BTN_SECONDARY = `inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[6px] bg-rh-raised hover:bg-rh-line text-rh-text text-xs font-medium transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS}`;
-const BTN_GHOST = `inline-flex items-center gap-1.5 px-2 py-1 rounded-[6px] border border-rh-line text-rh-muted hover:text-rh-text hover:bg-rh-raised text-xs font-medium transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS}`;
+  "min-h-11 px-3 py-1.5 rounded-[6px] bg-rh-bg border border-rh-line text-xs text-rh-text placeholder:text-rh-muted focus:outline-none focus-visible:border-rh-primary focus-visible:ring-1 focus-visible:ring-rh-primary sm:min-h-9";
+const BTN_SECONDARY = `inline-flex min-h-9 items-center gap-1.5 px-2.5 py-1.5 rounded-[6px] bg-rh-raised hover:bg-rh-line text-rh-text text-xs font-medium transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS}`;
+const BTN_GHOST = `inline-flex min-h-9 items-center gap-1.5 px-2 py-1 rounded-[6px] border border-rh-line text-rh-muted hover:text-rh-text hover:bg-rh-raised text-xs font-medium transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS}`;
+/** Icon-only controls in the table: 44x44 hit area even when the glyph is 12px. */
+const BTN_ICON = `inline-flex min-h-11 min-w-11 items-center justify-center rounded-[6px] border border-rh-line text-rh-muted hover:text-rh-text hover:bg-rh-raised text-xs font-medium transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS}`;
 const CHIP = "px-2 py-0.5 text-xs font-semibold whitespace-nowrap";
 const MUTED_NOTE = "text-xs text-rh-muted";
+/** Toolbar/body rhythm: the panel padding token (density-aware) at phone width, 24px from lg up,
+ *  where there is room to line the content up with the subbar's own px-6. */
+const PAD_X = "px-[var(--rh-pad-panel)] lg:px-6";
+/** Table cells: horizontal rhythm from the panel token; row height from --rh-row-h. */
+const TH = "px-3 py-2 text-left align-middle font-medium";
 
 /** Debounce for the free-text target filter before it is sent as a query param. */
 const TARGET_DEBOUNCE_MS = 300;
@@ -251,6 +260,8 @@ export function VulnsView() {
   const [verifyNotes, setVerifyNotes] = useState<Record<string, { reason: string; evidence: string; template: string }>>({});
   const [selectedFingerprints, setSelectedFingerprints] = useState<string[]>([]);
   const [isQueueingVerify, setIsQueueingVerify] = useState(false);
+  /** Fingerprint whose detail row (comp 02 kv detail) is open. One at a time. */
+  const [openDetail, setOpenDetail] = useState<string | null>(null);
 
   useEffect(() => {
     const t = window.setTimeout(() => setTargetParam(targetText.trim()), TARGET_DEBOUNCE_MS);
@@ -456,13 +467,16 @@ export function VulnsView() {
 
   return (
     <div className="flex-1 flex flex-col min-h-0 bg-rh-bg overflow-hidden">
-      {/* Top subbar: title + counts + refresh */}
-      <div className="min-h-11 px-6 py-2 border-b border-rh-line bg-rh-surface flex flex-wrap items-center justify-between gap-2 text-xs text-rh-muted shrink-0">
-        <div className="flex flex-wrap items-center gap-2">
-          <ShieldCheck className="w-4 h-4 text-rh-muted" aria-hidden="true" />
-          <h2 className="text-rh-text font-semibold text-sm">Vulns</h2>
-          <span className="text-rh-muted">Findings recorded by scans, triaged here</span>
-          {!loading && !loadError && (
+      {/* Shared view subbar: the title line now belongs to ViewSubbar; every control kept its
+          id, handler and className, only the position changed (Queue Verification -> actions). */}
+      <ViewSubbar
+        icon={ShieldCheck}
+        title="Vulns"
+        description="Findings recorded by scans, triaged here"
+        count={loading && vulns.length === 0 ? undefined : rows.length}
+        countNoun="finding"
+        aside={
+          !loading && !loadError ? (
             <span
               className="ml-2 px-2 py-0.5 rounded-[6px] bg-rh-raised text-rh-text text-xs font-medium tabular-nums"
               data-testid="vuln-counts"
@@ -473,61 +487,63 @@ export function VulnsView() {
               {" · "}
               {counts.forgotten} forgotten
             </span>
-          )}
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            id="btn-queue-vuln-verification"
-            type="button"
-            onClick={() => void handleQueueVerification()}
-            disabled={busy || isQueueingVerify}
-            className={BTN_SECONDARY}
-            title="Queue visible or selected open vulnerabilities for sequential exploit verification"
-          >
-            {isQueueingVerify ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-            ) : (
-              <ListPlus className="w-3.5 h-3.5 text-rh-primary" aria-hidden="true" />
-            )}
-            Queue Verification
-          </button>
-          <button
-            type="button"
-            onClick={refresh}
-            disabled={busy}
-            className={BTN_SECONDARY}
-            title="Reload findings from GET /api/vulns"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} aria-hidden="true" />
-            Refresh
-          </button>
-        </div>
-      </div>
+          ) : null
+        }
+        actions={
+          <>
+            <button
+              id="btn-queue-vuln-verification"
+              type="button"
+              onClick={() => void handleQueueVerification()}
+              disabled={busy || isQueueingVerify}
+              className={BTN_SECONDARY}
+              title="Queue visible or selected open vulnerabilities for sequential exploit verification"
+            >
+              {isQueueingVerify ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <ListPlus className="w-3.5 h-3.5 text-rh-primary" aria-hidden="true" />
+              )}
+              Queue Verification
+            </button>
+            <button
+              type="button"
+              onClick={refresh}
+              disabled={busy}
+              className={BTN_SECONDARY}
+              title="Reload findings from GET /api/vulns"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} aria-hidden="true" />
+              Refresh
+            </button>
+          </>
+        }
+      />
 
       {/* Result strip */}
       {(loadError || actionError || actionMessage) && (
-        <div className="shrink-0 px-6 pt-3 space-y-2">
+        <div className={`shrink-0 pt-3 ${PAD_X} space-y-2`}>
           {loadError && (
-            <p role="alert" className="rounded-[6px] border border-rh-nogo/40 bg-rh-nogo/10 px-3 py-2 text-xs text-rh-nogo">
+            <p role="alert" className="rh-rowmsg w-full max-w-full rounded-[6px] border border-rh-nogo/40 bg-rh-nogo/10 px-3 py-2 overflow-wrap-anywhere">
               {loadError}
             </p>
           )}
           {actionError && (
-            <p role="alert" className="rounded-[6px] border border-rh-nogo/40 bg-rh-nogo/10 px-3 py-2 text-xs text-rh-nogo">
+            <p role="alert" className="rh-rowmsg w-full max-w-full rounded-[6px] border border-rh-nogo/40 bg-rh-nogo/10 px-3 py-2 overflow-wrap-anywhere">
               {actionError}
             </p>
           )}
           {actionMessage && !actionError && (
-            <p className="rounded-[6px] border border-rh-go/40 bg-rh-go/10 px-3 py-2 text-xs text-rh-go">
+            <p className="min-w-0 overflow-wrap-anywhere rounded-[6px] border border-rh-go/40 bg-rh-go/10 px-3 py-2 text-xs text-rh-go">
               {actionMessage}
             </p>
           )}
         </div>
       )}
 
-      {/* Filters */}
-      <div className="shrink-0 px-6 pt-3 flex flex-wrap items-end gap-3">
-        <div className="flex flex-col gap-1">
+      {/* Filters: one column at 390px, a row from sm up. Same ids and handlers as before. */}
+      <div className={`shrink-0 pt-3 ${PAD_X} flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-end`}>
+        <div className="flex min-w-0 flex-col gap-1">
           <label htmlFor="vulns-filter-status" className="text-xs font-medium text-rh-text">
             Status
           </label>
@@ -536,7 +552,7 @@ export function VulnsView() {
             aria-label="Filter by status"
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
-            className={`${INPUT} cursor-pointer`}
+            className={`${INPUT} cursor-pointer sm:w-36`}
           >
             {STATUS_OPTIONS.map((v) => (
               <option key={v} value={v}>
@@ -545,7 +561,7 @@ export function VulnsView() {
             ))}
           </select>
         </div>
-        <div className="flex flex-col gap-1">
+        <div className="flex min-w-0 flex-col gap-1">
           <label htmlFor="vulns-filter-severity" className="text-xs font-medium text-rh-text">
             Severity
           </label>
@@ -554,7 +570,7 @@ export function VulnsView() {
             aria-label="Filter by severity"
             value={severityFilter}
             onChange={(e) => setSeverityFilter(e.target.value as SeverityFilter)}
-            className={`${INPUT} cursor-pointer`}
+            className={`${INPUT} cursor-pointer sm:w-36`}
           >
             {SEVERITY_OPTIONS.map((v) => (
               <option key={v} value={v}>
@@ -563,7 +579,7 @@ export function VulnsView() {
             ))}
           </select>
         </div>
-        <div className="flex flex-col gap-1">
+        <div className="flex min-w-0 flex-col gap-1">
           <label htmlFor="vulns-filter-target" className="text-xs font-medium text-rh-text">
             Target
           </label>
@@ -575,18 +591,18 @@ export function VulnsView() {
             onChange={(e) => setTargetText(e.target.value)}
             placeholder="contains, e.g. api.example.com"
             spellCheck={false}
-            className={`${INPUT} w-64 font-mono`}
+            className={`${INPUT} w-full font-mono sm:w-64`}
           />
         </div>
         {filtersActive && (
-          <button type="button" onClick={clearFilters} className={BTN_SECONDARY}>
+          <button type="button" onClick={clearFilters} className={`${BTN_SECONDARY} self-start sm:self-auto`}>
             Clear filters
           </button>
         )}
       </div>
 
       {/* Body */}
-      <div className="flex-1 min-h-0 overflow-y-auto p-6 space-y-4">
+      <div className={`flex-1 min-h-0 overflow-y-auto py-4 space-y-4 ${PAD_X}`}>
         <SectionTaskQueuePanel
           section="vulns"
           sectionLabel="Vulns"
@@ -613,184 +629,319 @@ export function VulnsView() {
         />
 
         {loading && vulns.length === 0 ? (
-          <p className="text-sm text-rh-muted">Loading findings...</p>
+          <Panel title="Findings" note="Loading findings">
+            <Skeleton rows={5} />
+          </Panel>
         ) : loadError && vulns.length === 0 ? (
-          <p className="text-sm text-rh-nogo">{loadError}</p>
+          <Panel title="Findings">
+            {/* Failure is inline in the panel that failed. No role="alert" here: the result
+                strip above already announces it, and duplicating the alert would double-announce. */}
+            <p className="rh-rowmsg w-full max-w-full overflow-wrap-anywhere">
+              {loadError}
+            </p>
+          </Panel>
         ) : vulns.length === 0 ? (
-          <div className="rounded-md border border-rh-line bg-rh-surface px-4 py-8 text-center">
-            <p className="text-sm text-rh-text">
-              No vulnerabilities recorded yet — findings from WARN/FAIL checks land here
-              automatically after your first deep scan.
-            </p>
-            <p className={`${MUTED_NOTE} mt-2`}>
-              Inspect or triage them from the CLI too:{" "}
-              <span className="font-mono text-rh-text">readyhai vulns list</span> ·{" "}
-              <span className="font-mono text-rh-text">readyhai vulns accept &lt;fingerprint&gt;</span>
-            </p>
-          </div>
+          <Panel title="Findings">
+            <EmptyState
+              title="No vulnerabilities recorded yet"
+              detail={
+                <>
+                  Findings from WARN/FAIL checks land here automatically after your first deep scan.
+                  Inspect or triage them from the CLI too:{" "}
+                  <span className="font-mono text-rh-text">readyhai vulns list</span> ·{" "}
+                  <span className="font-mono text-rh-text">
+                    readyhai vulns accept &lt;fingerprint&gt;
+                  </span>
+                </>
+              }
+            />
+          </Panel>
         ) : rows.length === 0 ? (
-          <div className="rounded-md border border-rh-line bg-rh-surface px-4 py-8 text-center">
-            <p className="text-sm text-rh-text">No findings match the current filters.</p>
-            <p className={`${MUTED_NOTE} mt-2`}>
-              {counts.open} open · {counts.accepted} accepted · {counts.forgotten} forgotten in total.
-            </p>
-            <button type="button" onClick={clearFilters} className={`${BTN_SECONDARY} mt-3`}>
-              Clear filters
-            </button>
-          </div>
+          <Panel title="Findings">
+            <EmptyState
+              title="No findings match the current filters."
+              detail={
+                <>
+                  {counts.open} open · {counts.accepted} accepted · {counts.forgotten} forgotten in
+                  total.
+                </>
+              }
+              action={
+                <button type="button" onClick={clearFilters} className={BTN_SECONDARY}>
+                  Clear filters
+                </button>
+              }
+            />
+          </Panel>
         ) : (
-          <div className="overflow-x-auto rounded-md border border-rh-line bg-rh-surface">
-            <table className="w-full text-left text-xs">
-              <thead>
-                <tr className="border-b border-rh-line text-rh-muted">
-                  <th className="px-3 py-2 font-medium w-8">
-                    <span className="sr-only">Select</span>
-                  </th>
-                  <th className="px-3 py-2 font-medium">Severity</th>
-                  <th className="px-3 py-2 font-medium">Title</th>
-                  <th className="px-3 py-2 font-medium">Target</th>
-                  <th className="px-3 py-2 font-medium">Rule</th>
-                  <th className="px-3 py-2 font-medium">First seen</th>
-                  <th className="px-3 py-2 font-medium">Last seen</th>
-                  <th className="px-3 py-2 font-medium">Occurrences</th>
-                  <th className="px-3 py-2 font-medium">Status</th>
-                  <th className="px-3 py-2 font-medium">Verification</th>
-                  <th className="px-3 py-2 font-medium">Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((v) => {
-                  const rowBusy = busy;
-                  const vTone = verificationTone(String(v.verification));
-                  const template = applicableTemplates[v.fingerprint];
-                  const note = verifyNotes[v.fingerprint];
-                  const chipTip = [
-                    verificationTip(v),
-                    note?.reason ? `reason: ${note.reason}` : "",
-                    note?.evidence ? `evidence: ${note.evidence}` : "",
-                  ]
-                    .filter(Boolean)
-                    .join(" · ");
-                  const verifyTitle = [
-                    template
-                      ? `Verify with ${template.id}: ${template.description}`
-                      : "Verify this finding",
-                    note?.reason ? `Last run: ${note.reason}` : "",
-                  ]
-                    .filter(Boolean)
-                    .join(" — ");
-                  const pending = verifyingFingerprint === v.fingerprint;
-                  return (
-                    <tr
-                      key={v.fingerprint}
-                      className="border-b border-rh-line/50 last:border-0 align-top"
-                    >
-                      <td className="px-3 py-2">
-                        <input
-                          type="checkbox"
-                          aria-label={`Select finding ${v.fingerprint}`}
-                          checked={selectedFingerprints.includes(v.fingerprint)}
-                          onChange={() => toggleSelected(v.fingerprint)}
-                          className="h-3.5 w-3.5 accent-rh-primary cursor-pointer"
-                        />
-                      </td>
-                      <td className="px-3 py-2">
-                        <span className={`${CHIP} ${severityTone(String(v.severity))}`}>
-                          {sentence(String(v.severity).toLowerCase()) || "Unknown"}
-                        </span>
-                      </td>
-                      <td className="px-3 py-2 max-w-[320px]">
-                        <span className="block font-medium text-rh-text">
-                          {v.title || v.rule || "Untitled finding"}
-                        </span>
-                        {v.message && (
-                          <span className="block text-rh-muted break-words">{v.message}</span>
-                        )}
-                        {v.kind && <span className="block text-rh-muted">{v.kind}</span>}
-                      </td>
-                      <td className="px-3 py-2 max-w-[220px]">
-                        <span className="block font-mono text-rh-text break-all">{v.target || "—"}</span>
-                        {v.resource && (
-                          <span className="block font-mono text-rh-muted break-all">{v.resource}</span>
-                        )}
-                      </td>
-                      <td className="px-3 py-2 font-mono text-rh-muted">{v.rule || "—"}</td>
-                      <td className="px-3 py-2 text-rh-muted whitespace-nowrap">{formatTs(v.first_seen)}</td>
-                      <td className="px-3 py-2 text-rh-muted whitespace-nowrap">{formatTs(v.last_seen)}</td>
-                      <td className="px-3 py-2 text-rh-text tabular-nums">{v.occurrences}</td>
-                      <td className="px-3 py-2">
-                        <span className={`${CHIP} ${statusTone(String(v.status))}`}>
-                          {sentence(String(v.status).toLowerCase()) || "Unknown"}
-                        </span>
-                      </td>
-                      <td className="px-3 py-2">
-                        {vTone && (
-                          <span
-                            className={`${CHIP} ${vTone}`}
-                            title={chipTip}
-                            data-testid={`verification-${v.fingerprint}`}
-                          >
-                            {verificationLabel(String(v.verification))}
-                          </span>
-                        )}
-                        {(v.verified_by || v.verified_at) && (
-                          <span className="tnum block max-w-[200px] text-rh-muted">
-                            {v.verified_by ? `template ${v.verified_by}` : "verified"}
-                            {v.verified_at ? ` · ${formatTs(v.verified_at)}` : ""}
-                          </span>
-                        )}
-                        {note?.reason && (
-                          <span className="block max-w-[200px] text-rh-muted">{note.reason}</span>
-                        )}
-                      </td>
-                      <td className="px-3 py-2">
-                        <div className="flex items-center gap-1.5">
-                          {template && (
+          // Wide table: it scrolls inside its own panel (overflow-x-auto + a min-w on the table),
+          // so a 390px page never gains a horizontal scrollbar of its own.
+          <Panel
+            title="Findings"
+            note="Open a row for the fields hidden at narrow widths"
+            flush
+          >
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[46rem] text-left text-xs lg:min-w-[64rem]">
+                <thead>
+                  <tr className="border-b border-rh-line text-rh-muted">
+                    <th scope="col" className={`${TH} w-8 pl-[var(--rh-pad-panel)]`}>
+                      <span className="sr-only">Select</span>
+                    </th>
+                    <th scope="col" className={TH}>
+                      Severity
+                    </th>
+                    <th scope="col" className={TH}>
+                      Title
+                    </th>
+                    <th scope="col" className={TH}>
+                      Target
+                    </th>
+                    <th scope="col" className={`${TH} hidden lg:table-cell`}>
+                      Rule
+                    </th>
+                    <th scope="col" className={`${TH} hidden lg:table-cell`}>
+                      First seen
+                    </th>
+                    <th scope="col" className={`${TH} hidden lg:table-cell`}>
+                      Last seen
+                    </th>
+                    <th scope="col" className={`${TH} hidden lg:table-cell`}>
+                      Occurrences
+                    </th>
+                    <th scope="col" className={TH}>
+                      Status
+                    </th>
+                    <th scope="col" className={TH}>
+                      Verification
+                    </th>
+                    <th scope="col" className={TH}>
+                      Actions
+                    </th>
+                    <th scope="col" className={`${TH} w-12 pr-[var(--rh-pad-panel)]`}>
+                      <span className="sr-only">Detail</span>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((v) => {
+                    const rowBusy = busy;
+                    const vTone = verificationTone(String(v.verification));
+                    const template = applicableTemplates[v.fingerprint];
+                    const note = verifyNotes[v.fingerprint];
+                    const chipTip = [
+                      verificationTip(v),
+                      note?.reason ? `reason: ${note.reason}` : "",
+                      note?.evidence ? `evidence: ${note.evidence}` : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" · ");
+                    const verifyTitle = [
+                      template
+                        ? `Verify with ${template.id}: ${template.description}`
+                        : "Verify this finding",
+                      note?.reason ? `Last run: ${note.reason}` : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" — ");
+                    const pending = verifyingFingerprint === v.fingerprint;
+                    const detailOpen = openDetail === v.fingerprint;
+                    return (
+                      <Fragment key={v.fingerprint}>
+                        <tr className="rh-density-row border-b border-rh-line/50 align-top last:border-0">
+                          <td className="pl-[var(--rh-pad-panel)] pr-3 text-left align-top">
+                            {/* The label wrapper makes the whole 44px square a tap target; the
+                                accessible name stays on the input so existing queries are unchanged. */}
+                            <label className="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center py-1">
+                              <input
+                                type="checkbox"
+                                aria-label={`Select finding ${v.fingerprint}`}
+                                checked={selectedFingerprints.includes(v.fingerprint)}
+                                onChange={() => toggleSelected(v.fingerprint)}
+                                className="h-4 w-4 accent-rh-primary cursor-pointer"
+                              />
+                            </label>
+                          </td>
+                          <td className="px-3 py-0 align-top">
+                            <span className={`${CHIP} ${severityTone(String(v.severity))}`}>
+                              {sentence(String(v.severity).toLowerCase()) || "Unknown"}
+                            </span>
+                          </td>
+                          <td className="px-3 py-0 align-top">
+                            {/* min-w-0 + truncate: a long title may never blow out its column. */}
+                            <span
+                              className="block max-w-[22rem] min-w-0 truncate font-medium text-rh-text"
+                              title={v.title || v.rule || "Untitled finding"}
+                            >
+                              {v.title || v.rule || "Untitled finding"}
+                            </span>
+                            {v.message && (
+                              <span
+                                className="block max-w-[22rem] min-w-0 truncate text-rh-muted"
+                                title={v.message}
+                              >
+                                {v.message}
+                              </span>
+                            )}
+                            {v.kind && (
+                              <span className="rh-eyebrow block min-w-0 truncate">
+                                {v.kind}
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-3 py-0 align-top">
+                            <span
+                              className="block max-w-[14rem] min-w-0 truncate font-mono text-rh-text"
+                              title={v.target || "—"}
+                            >
+                              {v.target || "—"}
+                            </span>
+                            {v.resource && (
+                              <span
+                                className="block max-w-[14rem] min-w-0 truncate font-mono text-rh-muted"
+                                title={v.resource}
+                              >
+                                {v.resource}
+                              </span>
+                            )}
+                          </td>
+                          <td className="hidden px-3 py-0 align-top font-mono text-rh-muted lg:table-cell">
+                            <span className="block max-w-[14rem] min-w-0 truncate" title={v.rule}>
+                              {v.rule || "—"}
+                            </span>
+                          </td>
+                          <td className="hidden px-3 py-0 align-top whitespace-nowrap text-rh-muted tabular-nums lg:table-cell">
+                            {formatTs(v.first_seen)}
+                          </td>
+                          <td className="hidden px-3 py-0 align-top whitespace-nowrap text-rh-muted tabular-nums lg:table-cell">
+                            {formatTs(v.last_seen)}
+                          </td>
+                          <td className="hidden px-3 py-0 align-top text-rh-text tabular-nums lg:table-cell">
+                            {v.occurrences}
+                          </td>
+                          <td className="px-3 py-0 align-top">
+                            <span className={`${CHIP} ${statusTone(String(v.status))}`}>
+                              {sentence(String(v.status).toLowerCase()) || "Unknown"}
+                            </span>
+                          </td>
+                          <td className="px-3 py-0 align-top">
+                            {vTone ? (
+                              <span
+                                className={`${CHIP} ${vTone}`}
+                                title={chipTip}
+                                data-testid={`verification-${v.fingerprint}`}
+                              >
+                                {verificationLabel(String(v.verification))}
+                              </span>
+                            ) : (
+                              /* An unstamped row shows a dashed, colourless "never verified" pill
+                                 rather than an empty cell: the absence is the measurement here, and
+                                 it still carries a word. It takes no tone on purpose (phase 3 rule:
+                                 only meaningful verification verdicts get a colour). */
+                              <span className="rh-queued" title={chipTip}>
+                                never verified
+                              </span>
+                            )}
+                            {(v.verified_by || v.verified_at) && (
+                              <span
+                                className="tnum block max-w-[14rem] min-w-0 truncate text-rh-muted"
+                                title={
+                                  v.verified_by
+                                    ? `template ${v.verified_by}`
+                                    : "verified" + (v.verified_at ? ` · ${formatTs(v.verified_at)}` : "")
+                                }
+                              >
+                                {v.verified_by ? `template ${v.verified_by}` : "verified"}
+                                {v.verified_at ? ` · ${formatTs(v.verified_at)}` : ""}
+                              </span>
+                            )}
+                            {note?.reason && (
+                              <span
+                                className="block max-w-[14rem] min-w-0 truncate text-rh-muted"
+                                title={note.reason}
+                              >
+                                {note.reason}
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-3 py-0 align-top">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {template && (
+                                <button
+                                  type="button"
+                                  onClick={() => verifyFingerprint(v.fingerprint)}
+                                  disabled={rowBusy}
+                                  title={verifyTitle}
+                                  aria-label={`Verify finding ${v.fingerprint}`}
+                                  className={BTN_GHOST}
+                                >
+                                  {pending ? (
+                                    <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                                  ) : (
+                                    <FlaskConical className="h-3 w-3" aria-hidden="true" />
+                                  )}
+                                  {pending ? "Verifying..." : "Verify"}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setStatusFor(v.fingerprint, "accepted")}
+                                disabled={rowBusy}
+                                title="Mark this finding accepted (needs admin)"
+                                aria-label={`Accept finding ${v.fingerprint}`}
+                                className={BTN_GHOST}
+                              >
+                                Accept
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setStatusFor(v.fingerprint, "forgotten")}
+                                disabled={rowBusy}
+                                title="Forget this finding (needs admin)"
+                                aria-label={`Forget finding ${v.fingerprint}`}
+                                className={BTN_GHOST}
+                              >
+                                <Ban className="h-3.5 w-3.5" aria-hidden="true" />
+                                Forget
+                              </button>
+                            </div>
+                          </td>
+                          <td className="py-0 pl-1 pr-[var(--rh-pad-panel)] text-right align-top">
                             <button
                               type="button"
-                              onClick={() => verifyFingerprint(v.fingerprint)}
-                              disabled={rowBusy}
-                              title={verifyTitle}
-                              aria-label={`Verify finding ${v.fingerprint}`}
-                              className={BTN_GHOST}
+                              onClick={() => setOpenDetail(detailOpen ? null : v.fingerprint)}
+                              aria-expanded={detailOpen}
+                              aria-label={`${detailOpen ? "Hide" : "Show"} detail for finding ${v.fingerprint}`}
+                              title={detailOpen ? "Hide detail" : "Show detail"}
+                              className={`${BTN_ICON} ml-auto`}
                             >
-                              {pending ? (
-                                <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                              {detailOpen ? (
+                                <ChevronDown className="h-4 w-4" aria-hidden="true" />
                               ) : (
-                                <FlaskConical className="w-3 h-3" aria-hidden="true" />
+                                <ChevronRight className="h-4 w-4" aria-hidden="true" />
                               )}
-                              {pending ? "Verifying..." : "Verify"}
                             </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => setStatusFor(v.fingerprint, "accepted")}
-                            disabled={rowBusy}
-                            title="Mark this finding accepted (needs admin)"
-                            aria-label={`Accept finding ${v.fingerprint}`}
-                            className={BTN_GHOST}
-                          >
-                            Accept
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setStatusFor(v.fingerprint, "forgotten")}
-                            disabled={rowBusy}
-                            title="Forget this finding (needs admin)"
-                            aria-label={`Forget finding ${v.fingerprint}`}
-                            className={BTN_GHOST}
-                          >
-                            <Ban className="w-3 h-3" aria-hidden="true" />
-                            Forget
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                          </td>
+                        </tr>
+                        {detailOpen && (
+                          <tr className="border-b border-rh-line/50 bg-rh-bg/60 last:border-0">
+                            <td colSpan={12} className="px-[var(--rh-pad-panel)] py-3">
+                              <FindingDetail
+                                vuln={v}
+                                note={note}
+                                chipTip={chipTip}
+                                template={template}
+                              />
+                            </td>
+                          </tr>
+                        )}
+                      </Fragment>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </Panel>
         )}
 
         <p className={`${MUTED_NOTE} mt-3`}>
@@ -801,5 +952,90 @@ export function VulnsView() {
         </p>
       </div>
     </div>
+  );
+}
+
+/**
+ * Detail row for one finding: the fields the narrow layout hides, as comp 02 `.rh-kv` rows
+ * (micro caps label left, mono tabular value right). Values come from the row itself; nothing
+ * here is computed, and an absent value is a `.rh-ne` em dash — never 0 and never blank.
+ */
+function FindingDetail({
+  vuln,
+  note,
+  chipTip,
+  template,
+}: {
+  vuln: VulnEntry;
+  note: { reason: string; evidence: string; template: string } | undefined;
+  chipTip: string;
+  template: ExploitTemplate | undefined;
+}) {
+  // `.rh-kv__v` is already mono and tabular, so every value here shares one style.
+  const rows: { k: string; v: string; missing?: string }[] = [
+    { k: "Kind", v: vuln.kind, missing: "not reported" },
+    { k: "Rule", v: vuln.rule, missing: "no rule id" },
+    { k: "Resource", v: vuln.resource, missing: "no resource" },
+    { k: "Target key", v: vuln.target_key, missing: "not reported" },
+    { k: "First seen", v: vuln.first_seen ? formatTs(vuln.first_seen) : "" },
+    { k: "Last seen", v: vuln.last_seen ? formatTs(vuln.last_seen) : "" },
+    { k: "Occurrences", v: String(vuln.occurrences) },
+    { k: "Fingerprint", v: vuln.fingerprint },
+    {
+      k: "Verification",
+      v: verificationLabel(String(vuln.verification)),
+      missing: "not verified",
+    },
+    { k: "Verified by", v: vuln.verified_by, missing: "no template recorded" },
+    { k: "Verified at", v: vuln.verified_at ? formatTs(vuln.verified_at) : "" },
+  ];
+  return (
+    <div className="grid gap-x-6 lg:grid-cols-2">
+      <div className="min-w-0">
+        <p className="rh-eyebrow mb-1">Message</p>
+        <p className="min-w-0 overflow-wrap-anywhere text-xs text-rh-text">
+          {vuln.message || (
+            <span className="text-rh-muted">The scan recorded no message for this finding.</span>
+          )}
+        </p>
+        {note?.reason && (
+          <p className="rh-rowmsg mt-2 max-w-full overflow-wrap-anywhere" title={chipTip}>
+            last verify run: {note.reason}
+            {note.evidence ? <code>{note.evidence}</code> : null}
+          </p>
+        )}
+        {template && (
+          <p className={`${MUTED_NOTE} mt-2 min-w-0 overflow-wrap-anywhere`}>
+            Verify template <span className="font-mono text-rh-text">{template.id}</span> —{" "}
+            {template.description}
+          </p>
+        )}
+      </div>
+      <div className="min-w-0">
+        <p className="rh-eyebrow mb-1">Fields</p>
+        {rows.map((row) => (
+          <div key={row.k} className="rh-kv flex-wrap">
+            <span className="rh-kv__k min-w-0 break-words">{row.k}</span>
+            {row.v ? <span className="rh-kv__v">{row.v}</span> : <NotEvaluated caption={row.missing ?? "not recorded"} />}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * A value this row does not have. `.rh-ne` is the only sanctioned not-evaluated cell: the em dash
+ * is the value, the caption is the caller's own reason. `max-w-full` + `break-words` are
+ * load-bearing because `.rh-ne` is unlayered CSS and cannot be width-constrained by utilities.
+ */
+function NotEvaluated({ caption }: { caption: string }) {
+  return (
+    <span className="rh-ne max-w-full">
+      <span className="rh-ne__value" aria-hidden="true">
+        —
+      </span>
+      <span className="rh-ne__caption break-words">{caption}</span>
+    </span>
   );
 }

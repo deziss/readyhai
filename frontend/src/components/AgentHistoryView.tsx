@@ -66,6 +66,7 @@ import { ConcurrencyBurstMeter } from "./ConcurrencyBurstMeter";
 import { AutoRemediationCard } from "./AutoRemediationCard";
 import { ProvenanceLine } from "./ProvenanceLine";
 import { TimeRangeFilter, useNowTick, withinTimeRange, type TimeRangeId } from "./TimeRangeFilter";
+import { ViewSubbar } from "./ViewSubbar";
 
 /** How often the run list is refreshed while at least one run is still running. */
 const RUNNING_POLL_MS = 4000;
@@ -95,6 +96,25 @@ function severityTone(severity: string | undefined): string {
   if (s === "HIGH" || s === "MEDIUM") return "bg-rh-cond/15 text-rh-cond";
   if (s === "LOW") return "bg-rh-info/15 text-rh-info";
   return "bg-rh-raised text-rh-muted";
+}
+
+/**
+ * Raw backend status on the row meta line (comp 02 `.rh-dot` / `.rh-queued`): a dot plus the word
+ * the backend actually reported, so colour is never the only signal. `running`, `failed` and
+ * `cancelled` render nothing here because `RunStatusBadge` already words them in the status column;
+ * a finished run gets a green dot, a status the backend never sent says so instead of going blank.
+ */
+function RunStatusMarker({ status }: { status: string | null | undefined }) {
+  const s = (status ?? "").trim().toLowerCase();
+  if (s === "running" || s === "failed" || s === "error" || s === "cancelled" || s === "canceled") return null;
+  if (s === "queued") return <span className="rh-queued">queued</span>;
+  const finished = s === "completed" || s === "done";
+  return (
+    <span className="flex items-center gap-1.5">
+      <span className={`rh-dot ${finished ? "rh-dot--go" : "rh-dot--info"}`} aria-hidden="true" />
+      {finished ? "completed" : "no status reported"}
+    </span>
+  );
 }
 
 interface AgentHistoryViewProps {
@@ -379,44 +399,43 @@ export function AgentHistoryView({ onLoadRunInStudio, onRetestCase, onBackToStud
 
   return (
     <div className="flex-1 flex flex-col min-h-0 bg-rh-bg overflow-hidden">
-      {/* Top subbar */}
-      <div className="min-h-11 px-6 py-2 border-b border-rh-line bg-rh-surface flex flex-wrap items-center justify-between gap-2 text-xs text-rh-muted shrink-0">
-        <div className="flex items-center gap-2">
-          <Bot className="w-4 h-4 text-rh-muted" aria-hidden="true" />
-          <h2 className="text-rh-text font-semibold text-sm">Run history</h2>
-          <span className="text-rh-muted">4-agent adversarial runs</span>
-          <span className="ml-2 px-2 py-0.5 rounded-[6px] bg-rh-raised text-rh-text text-xs font-medium tabular-nums">
-            {runs.length} {runs.length === 1 ? "run" : "runs"}
-          </span>
-        </div>
-        <div className="flex items-center gap-2">
-          {onBackToStudio && (
+      {/* Shared view subbar: same buttons, classNames and handlers, just moved into `actions`. */}
+      <ViewSubbar
+        icon={Bot}
+        title="Agent History"
+        description="4-agent adversarial runs"
+        count={runs.length}
+        countNoun="run"
+        actions={
+          <>
+            {onBackToStudio && (
+              <button
+                type="button"
+                onClick={onBackToStudio}
+                className={`${BTN_SECONDARY}`}
+                title="Return to Agent Studio"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Back to Studio</span>
+              </button>
+            )}
             <button
               type="button"
-              onClick={onBackToStudio}
+              onClick={fetchRuns}
               className={`${BTN_SECONDARY}`}
-              title="Return to Agent Studio"
+              title="Refresh agent runs"
             >
-              <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Back to Studio</span>
+              <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? "animate-spin" : ""}`} aria-hidden="true" />
+              Refresh
             </button>
-          )}
-          <button
-            type="button"
-            onClick={fetchRuns}
-            className={`${BTN_SECONDARY}`}
-            title="Refresh agent runs"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? "animate-spin" : ""}`} aria-hidden="true" />
-            Refresh
-          </button>
-        </div>
-      </div>
+          </>
+        }
+      />
 
-      {/* Master-detail split */}
-      <div className="flex-1 flex min-h-0 overflow-hidden">
+      {/* Master-detail split: stacked at phone width so a 390px screen never scrolls sideways. */}
+      <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
         {/* Left pane: run list */}
-        <div className="w-80 lg:w-96 border-r border-rh-line bg-rh-surface flex flex-col shrink-0 min-h-0">
+        <div className="h-[45%] max-h-[45%] lg:h-auto lg:max-h-none lg:w-96 border-b lg:border-b-0 lg:border-r border-rh-line bg-rh-surface flex flex-col shrink-0 min-h-0 min-w-0">
           <div className="p-3 border-b border-rh-line space-y-2.5 shrink-0">
             <div className="relative">
               <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-rh-muted" aria-hidden="true" />
@@ -520,7 +539,10 @@ export function AgentHistoryView({ onLoadRunInStudio, onRetestCase, onBackToStud
                           {active ? (
                             <>
                               <RunStatusBadge status={run.status} />
-                              <span className="text-xs text-rh-muted mt-0.5">in progress</span>
+                              <span className="flex items-center gap-1.5 text-xs text-rh-muted mt-0.5">
+                                <span className="rh-dot rh-dot--running" aria-hidden="true" />
+                                in progress
+                              </span>
                             </>
                           ) : (
                             <>
@@ -538,8 +560,14 @@ export function AgentHistoryView({ onLoadRunInStudio, onRetestCase, onBackToStud
                       </span>
                     </button>
 
+                    {(run.error ?? "").trim() ? (
+                      <p className="rh-rowmsg mx-3.5 mt-2">
+                        failed: <code>{run.error?.trim()}</code>
+                      </p>
+                    ) : null}
                     <div className="mx-3.5 mb-3 pt-2 border-t border-rh-line flex flex-col gap-2 text-xs text-rh-muted">
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
+                        <RunStatusMarker status={run.status} />
                         <span className="flex items-center gap-1 tabular-nums">
                           <Clock className="w-3.5 h-3.5" aria-hidden="true" />
                           {dateStr}
@@ -584,7 +612,7 @@ export function AgentHistoryView({ onLoadRunInStudio, onRetestCase, onBackToStud
                           type="button"
                           onClick={(e) => handleDelete(run.id ?? "", e)}
                           disabled={active}
-                          className={`text-rh-muted hover:text-rh-nogo transition-colors p-1.5 rounded-[6px] cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed ${FOCUS}`}
+                          className={`min-h-11 min-w-11 inline-flex items-center justify-center text-rh-muted hover:text-rh-nogo transition-colors p-1.5 rounded-[6px] cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed ${FOCUS}`}
                           title={active ? "Cancel the run before deleting it" : "Delete run"}
                           aria-label={`Delete run ${(run.id ?? "").slice(-8)}`}
                         >
@@ -600,7 +628,7 @@ export function AgentHistoryView({ onLoadRunInStudio, onRetestCase, onBackToStud
         </div>
 
         {/* Right pane: run inspector */}
-        <div className="flex-1 flex flex-col bg-rh-bg min-h-0 overflow-y-auto">
+        <div className="flex-1 flex flex-col bg-rh-bg min-h-0 min-w-0 overflow-y-auto">
           {!selectedRunId ? (
             <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-rh-muted">
               <Bot className="w-12 h-12 text-rh-muted mb-3 stroke-[1.5]" aria-hidden="true" />
@@ -701,7 +729,16 @@ export function AgentHistoryView({ onLoadRunInStudio, onRetestCase, onBackToStud
               )}
               {selectedLifecycle === "failed" && (
                 <div className="p-3 rounded-[10px] bg-rh-nogo/15 border-l-2 border-rh-nogo text-xs text-rh-text break-words" role="alert">
-                  This run failed{selectedRun.error ? `: ${selectedRun.error}` : " and the backend gave no reason."} Any results below are partial.
+                  <p className="rh-rowmsg">
+                    {selectedRun.error ? (
+                      <>
+                        failed: <code>{selectedRun.error}</code>
+                      </>
+                    ) : (
+                      <>failed: <code>the backend gave no reason</code></>
+                    )}
+                  </p>
+                  <p className="mt-1">Any results below are partial.</p>
                 </div>
               )}
 

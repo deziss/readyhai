@@ -68,3 +68,82 @@ describe("NavRail (phase 1B)", () => {
     expect(screen.getByLabelText("Agent is running")).toBeTruthy();
   });
 });
+
+describe("NavRail as a phone drawer (phase 5)", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    mockMatchMedia(true);
+  });
+
+  const drawer = (over: Record<string, unknown> = {}) =>
+    render(
+      <NavRail
+        activeView="vulns"
+        onViewChange={() => {}}
+        collapsed
+        onToggleCollapsed={() => {}}
+        asDrawer
+        drawerOpen
+        onCloseDrawer={() => {}}
+        {...over}
+      />
+    );
+
+  it("labels every row even though the icon-rail preference is on", () => {
+    drawer();
+    // A drawer steals no layout width, so the collapse-to-icons preference must not hide words.
+    const studio = screen.getByText("Agent Studio");
+    expect(studio.className).not.toContain("sr-only");
+  });
+
+  it("takes the drawer classes and its own close control", () => {
+    drawer();
+    const aside = document.querySelector("aside")!;
+    expect(aside.className).toContain("rh-drawer");
+    expect(aside.className).toContain("rh-drawer--open");
+    expect(screen.getByLabelText("Close menu")).toBeTruthy();
+  });
+
+  it("is inert and hidden from the accessibility tree while closed", () => {
+    render(
+      <NavRail
+        activeView="vulns"
+        onViewChange={() => {}}
+        collapsed
+        onToggleCollapsed={() => {}}
+        asDrawer
+        drawerOpen={false}
+        onCloseDrawer={() => {}}
+      />
+    );
+    const aside = document.querySelector("aside")!;
+    expect(aside.getAttribute("aria-hidden")).toBe("true");
+    expect(aside.hasAttribute("inert") || (aside as HTMLElement).inert === true).toBe(true);
+    expect(aside.className).not.toContain("rh-drawer--open");
+  });
+
+  it("closes on Escape", () => {
+    const close = vi.fn();
+    drawer({ onCloseDrawer: close });
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(close).toHaveBeenCalled();
+  });
+
+  it("does not react to Escape in rail mode", () => {
+    const close = vi.fn();
+    mockMatchMedia(false);
+    render(
+      <NavRail
+        activeView="vulns"
+        onViewChange={() => {}}
+        collapsed={false}
+        onToggleCollapsed={() => {}}
+        asDrawer={false}
+        drawerOpen
+        onCloseDrawer={close}
+      />
+    );
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(close).not.toHaveBeenCalled();
+  });
+});

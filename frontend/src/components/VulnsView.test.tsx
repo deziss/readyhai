@@ -486,4 +486,67 @@ describe("VulnsView", () => {
     await screen.findByText("[FAIL] .env exposed");
     expect(screen.queryByLabelText("Verify finding en03en03en03en03")).toBeNull();
   });
+
+  // -------------------------------------------------------------------------
+  // Revamp phase 5: shared subbar, in-panel table scroll, not-evaluated detail
+  // -------------------------------------------------------------------------
+
+  it("puts the title in the shared ViewSubbar and scrolls the table inside its panel", async () => {
+    stubBackend();
+    const { container } = render(<VulnsView />);
+    await screen.findByText("[WARN] Missing Content-Security-Policy header");
+
+    // The view header is the shared subbar (one h2 matching the rail label).
+    expect(screen.getByRole("heading", { level: 2, name: "Vulns" })).toBeTruthy();
+    // The wide table scrolls inside its own panel and declares a min-width, so a
+    // 390px page never gains a horizontal scroll of its own.
+    const table = container.querySelector("table");
+    expect(table?.parentElement?.className).toContain("overflow-x-auto");
+    expect(table?.className).toContain("min-w-[46rem]");
+    expect(table?.className).toContain("lg:min-w-[64rem]");
+  });
+
+  it("shows an unstamped row as a dashed never-verified pill, not a blank cell", async () => {
+    stubBackend();
+    render(<VulnsView />);
+    const row = await waitFor(() => rowFor("aa11aa11bb22bb22"));
+    expect(within(row).getByText("never verified")).toBeTruthy();
+    // Still no tone chip on unverified rows (the phase-3 rule).
+    expect(screen.queryByTestId("verification-aa11aa11bb22bb22")).toBeNull();
+  });
+
+  it("expands a row into kv detail where absent fields render as not-evaluated cells", async () => {
+    const list = serializeLikeServer({
+      count: 1,
+      vulns: [
+        vuln({
+          fingerprint: "nf11nf11nf11nf11",
+          rule: "",
+          resource: "",
+          title: "[WARN] Missing header",
+          message: "",
+        }),
+      ],
+    });
+    stubBackend({ list });
+    const { container } = render(<VulnsView />);
+    await screen.findByText("[WARN] Missing header");
+
+    fireEvent.click(screen.getByLabelText("Show detail for finding nf11nf11nf11nf11"));
+
+    // kv rows carry the fields; values the backend never sent are .rh-ne em-dash cells
+    // with a caption — never 0, never blank.
+    const kvRows = container.querySelectorAll(".rh-kv");
+    expect(kvRows.length).toBeGreaterThanOrEqual(8);
+    const ne = container.querySelectorAll(".rh-ne");
+    const captions = Array.from(ne).map((el) => el.querySelector(".rh-ne__caption")?.textContent);
+    expect(captions).toContain("no rule id");
+    expect(captions).toContain("no resource");
+    expect(ne[0].querySelector(".rh-ne__value")?.textContent).toBe("—");
+    // A field that exists renders as a plain mono kv value.
+    expect(container.querySelector(".rh-kv__v")?.textContent).toBe("http");
+    // The detail row spans the whole 12-column table, so it is as readable as the table is wide.
+    const mainRow = screen.getByLabelText("Hide detail for finding nf11nf11nf11nf11").closest("tr");
+    expect(mainRow?.nextElementSibling?.querySelector("td")?.getAttribute("colspan")).toBe("12");
+  });
 });

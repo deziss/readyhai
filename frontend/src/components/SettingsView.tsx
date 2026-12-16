@@ -1,28 +1,33 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import {
-  ArrowLeft,
-  Plus,
-  RefreshCw,
-  RotateCcw,
-  Save,
-  Settings,
-  SlidersHorizontal,
-} from "lucide-react";
+import { ArrowLeft, Plus, RefreshCw, RotateCcw, Save, Settings, SlidersHorizontal } from "lucide-react";
 import { apiRequest, notify, useApiTokenVersion } from "@/lib/api";
 import { AppearanceSettings } from "./AppearanceSettings";
+import { ViewSubbar } from "./ViewSubbar";
+import { EmptyState, Panel, Skeleton } from "./ui";
 
 // Shared control styles, mirroring AgentHistoryView.
 const FOCUS = "focus-visible:outline-2 focus-visible:outline-rh-primary";
+/**
+ * Form controls. `min-h-11` on phones reaches the 44px tap target and `sm:min-h-0` hands the height
+ * back to the text rhythm from `sm` up. The phone font size is 16px because iOS Safari zooms the
+ * whole page when a smaller field takes focus; from `sm` the control returns to `text-xs`, so the
+ * type scale is unchanged on tablet/desktop. (This is the only place the 16px goes: the surrounding
+ * labels/hints keep their scaled sizes.)
+ */
 const INPUT =
-  "px-3 py-1.5 rounded-[6px] bg-rh-bg border border-rh-line text-xs text-rh-text placeholder:text-rh-muted focus:outline-none focus-visible:border-rh-primary focus-visible:ring-1 focus-visible:ring-rh-primary";
-const BTN_SECONDARY = `inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[6px] bg-rh-raised hover:bg-rh-line text-rh-text text-xs font-medium transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS}`;
-const BTN_PRIMARY = `inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[6px] bg-rh-primary hover:bg-rh-primary-hover text-rh-bg text-xs font-semibold transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS}`;
-const BTN_DANGER = `inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[6px] border border-rh-nogo/60 text-rh-nogo hover:bg-rh-nogo/10 text-xs font-medium transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS}`;
-const CARD = "rounded-md border border-rh-line bg-rh-surface";
+  "px-3 py-1.5 min-h-11 sm:min-h-0 rounded-[6px] bg-rh-bg border border-rh-line text-[16px] sm:text-xs text-rh-text placeholder:text-rh-muted focus:outline-none focus-visible:border-rh-primary focus-visible:ring-1 focus-visible:ring-rh-primary";
+const BTN_SECONDARY = `inline-flex min-h-11 sm:min-h-0 items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-[6px] bg-rh-raised hover:bg-rh-line text-rh-text text-xs font-medium transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS}`;
+const BTN_PRIMARY = `inline-flex min-h-11 sm:min-h-0 items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-[6px] bg-rh-primary hover:bg-rh-primary-hover text-rh-bg text-xs font-semibold transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS}`;
+const BTN_DANGER = `inline-flex min-h-11 sm:min-h-0 items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-[6px] border border-rh-nogo/60 text-rh-nogo hover:bg-rh-nogo/10 text-xs font-medium transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS}`;
 const CHIP = "px-2 py-0.5 rounded-[6px] text-xs font-semibold whitespace-nowrap";
 const MUTED_NOTE = "text-xs text-rh-muted";
+/** One read-only fact row (comp 02 `.kv`): micro label left, mono tabular value right. */
+const KV_V = "rh-kv__v tnum";
+/** Table cells inside a panel: horizontal rhythm from the panel padding token. */
+const CELL = "px-3 py-2 text-left align-top first:pl-0 last:pr-0";
+const TH = "px-3 py-2 text-left align-middle font-medium first:pl-0 last:pr-0";
 
 // ---------------------------------------------------------------------------
 // API shapes (GET/PUT/DELETE /api/settings, GET /api/settings/checks, GET /api/rbac)
@@ -235,7 +240,7 @@ function TriStateSegment({
             onClick={() => onSelect(v)}
             disabled={disabled}
             aria-pressed={active}
-            className={`min-w-12 px-2.5 py-1 text-xs rounded-[6px] transition-colors text-center cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS} ${
+            className={`min-h-11 min-w-12 sm:min-h-0 px-2.5 py-1 text-xs rounded-[6px] transition-colors text-center cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS} ${
               active ? "bg-rh-raised text-rh-text font-semibold" : "text-rh-muted hover:text-rh-text"
             }`}
           >
@@ -244,26 +249,6 @@ function TriStateSegment({
         );
       })}
     </div>
-  );
-}
-
-function SectionCard({
-  title,
-  subtitle,
-  children,
-}: {
-  title: string;
-  subtitle?: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <section className={CARD}>
-      <div className="border-b border-rh-line px-4 py-3">
-        <h3 className="text-sm font-semibold text-rh-text">{title}</h3>
-        {subtitle && <p className="mt-0.5 text-xs text-rh-muted">{subtitle}</p>}
-      </div>
-      <div className="p-4">{children}</div>
-    </section>
   );
 }
 
@@ -591,81 +576,82 @@ export function SettingsView({ onBackToStudio }: SettingsViewProps) {
   /** Wire section for the Exploitation card; null on backends without it. */
   const docExploits =
     doc && typeof exploitsOf(doc)?.enabled === "boolean" ? exploitsOf(doc) : null;
+  /** Denominator for the per-role key meters; 0 keys is shown as an empty track, not a fake bar. */
+  const totalKeys = rbac ? rbac.counts.viewer + rbac.counts.operator + rbac.counts.admin : 0;
 
   return (
     <div className="flex-1 flex flex-col min-h-0 bg-rh-bg overflow-hidden">
-      {/* Top subbar */}
-      <div className="min-h-11 px-6 py-2 border-b border-rh-line bg-rh-surface flex flex-wrap items-center justify-between gap-2 text-xs text-rh-muted shrink-0">
-        <div className="flex items-center gap-2">
-          <Settings className="w-4 h-4 text-rh-muted" aria-hidden="true" />
-          <h2 className="text-rh-text font-semibold text-sm">Settings</h2>
-          <span className="text-rh-muted">Server tool integrations and access control</span>
-          {doc && (
-            <span className="ml-2 px-2 py-0.5 rounded-[6px] bg-rh-raised text-rh-text text-xs font-medium tabular-nums">
-              v{doc.version}
-              {!doc.exists && " · defaults"}
-            </span>
-          )}
-          {dirty && (
-            <span className="px-2 py-0.5 rounded-[6px] bg-rh-cond/15 text-rh-cond text-xs font-medium">
+      {/* Top subbar: the shared 44px idiom. Buttons moved here verbatim (same handlers/classNames);
+          they wrap onto their own line at 390px because ViewSubbar is flex-wrap. */}
+      <ViewSubbar
+        icon={Settings}
+        title="Settings"
+        description="Server tool integrations and access control"
+        count={doc?.version}
+        countLabel={doc ? `v${doc.version}${doc.exists ? "" : " · defaults"}` : undefined}
+        aside={
+          dirty ? (
+            <span className="rounded-[6px] bg-rh-cond/15 px-2 py-0.5 text-xs font-medium text-rh-cond">
               unsaved changes
             </span>
-          )}
-        </div>
-        <div className="flex items-center gap-2">
-          {onBackToStudio && (
-            <button
-              type="button"
-              onClick={onBackToStudio}
-              className={BTN_SECONDARY}
-              title="Return to Agent Studio"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Back to Studio</span>
-            </button>
-          )}
-          <button type="button" onClick={refresh} className={BTN_SECONDARY} title="Reload settings, checks and RBAC">
-            <RefreshCw
-              className={`w-3.5 h-3.5 ${loading || checksLoading || rbacLoading ? "animate-spin" : ""}`}
-              aria-hidden="true"
-            />
-            Refresh
-          </button>
-          {dirty && (
-            <>
-              <button type="button" onClick={discard} disabled={busy} className={BTN_SECONDARY} title="Discard the draft and show the saved document again">
-                Discard
-              </button>
+          ) : null
+        }
+        actions={
+          <>
+            {onBackToStudio && (
               <button
                 type="button"
-                onClick={save}
-                disabled={busy || !doc}
-                className={BTN_PRIMARY}
-                title="Save the whole settings document"
+                onClick={onBackToStudio}
+                className={BTN_SECONDARY}
+                title="Return to Agent Studio"
               >
-                <Save className="w-3.5 h-3.5" aria-hidden="true" />
-                {saving ? "Saving..." : "Save"}
+                <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Back to Studio</span>
               </button>
-            </>
-          )}
-        </div>
-      </div>
+            )}
+            <button type="button" onClick={refresh} className={BTN_SECONDARY} title="Reload settings, checks and RBAC">
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${loading || checksLoading || rbacLoading ? "animate-spin" : ""}`}
+                aria-hidden="true"
+              />
+              Refresh
+            </button>
+            {dirty && (
+              <>
+                <button type="button" onClick={discard} disabled={busy} className={BTN_SECONDARY} title="Discard the draft and show the saved document again">
+                  Discard
+                </button>
+                <button
+                  type="button"
+                  onClick={save}
+                  disabled={busy || !doc}
+                  className={BTN_PRIMARY}
+                  title="Save the whole settings document"
+                >
+                  <Save className="w-3.5 h-3.5" aria-hidden="true" />
+                  {saving ? "Saving..." : "Save"}
+                </button>
+              </>
+            )}
+          </>
+        }
+      />
 
-      {/* Load/save result strip */}
+      {/* Load/save result strip: long server messages must wrap, never widen the page. */}
       {(loadError || saveError || saveMessage) && (
-        <div className="shrink-0 px-6 pt-3 space-y-2">
+        <div className="shrink-0 px-4 pt-3 sm:px-6 space-y-2">
           {loadError && (
-            <p role="alert" className="rounded-[6px] border border-rh-nogo/40 bg-rh-nogo/10 px-3 py-2 text-xs text-rh-nogo">
+            <p role="alert" className="rh-rowmsg w-full max-w-full min-w-0 overflow-wrap-anywhere rounded-[6px] border border-rh-nogo/40 bg-rh-nogo/10 px-3 py-2 text-xs">
               {loadError}
             </p>
           )}
           {saveError && (
-            <p role="alert" className="rounded-[6px] border border-rh-nogo/40 bg-rh-nogo/10 px-3 py-2 text-xs text-rh-nogo">
+            <p role="alert" className="rh-rowmsg w-full max-w-full min-w-0 overflow-wrap-anywhere rounded-[6px] border border-rh-nogo/40 bg-rh-nogo/10 px-3 py-2 text-xs">
               {saveError}
             </p>
           )}
           {saveMessage && !saveError && (
-            <p className="rounded-[6px] border border-rh-go/40 bg-rh-go/10 px-3 py-2 text-xs text-rh-go">
+            <p className="w-full max-w-full min-w-0 overflow-wrap-anywhere rounded-[6px] border border-rh-go/40 bg-rh-go/10 px-3 py-2 text-xs text-rh-go">
               {saveMessage}
             </p>
           )}
@@ -683,38 +669,76 @@ export function SettingsView({ onBackToStudio }: SettingsViewProps) {
         </div>
 
         {loading && !doc ? (
-          <p className="text-sm text-rh-muted">Loading settings...</p>
+          <Panel
+            title="Server settings"
+            hint="Loading the settings document, the checks list and the RBAC status."
+            className="mx-auto w-full max-w-4xl"
+          >
+            <Skeleton rows={5} />
+          </Panel>
         ) : loadError && !doc ? (
-          <p className="text-sm text-rh-nogo">{loadError}</p>
+          <Panel title="Server settings" className="mx-auto w-full max-w-4xl">
+            <p role="alert" className="rh-rowmsg max-w-full min-w-0 overflow-wrap-anywhere">
+              {loadError}
+            </p>
+          </Panel>
         ) : doc ? (
           <div className="mx-auto flex w-full max-w-4xl flex-col gap-4">
-            {/* File status line */}
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-rh-muted">
-              <span>
-                Settings file:{" "}
-                <span className="font-mono text-rh-text">{doc.path ?? "not configured"}</span>
-                {doc.exists ? "" : " (does not exist yet)"}
-              </span>
-              <span>
-                Status:{" "}
-                {doc.editable ? (
-                  <span className="text-rh-go">writable by the server</span>
-                ) : (
-                  <span className="text-rh-cond">read-only (the server cannot write this file)</span>
-                )}
-              </span>
-              <span className="tabular-nums">Overrides: {doc.override_count}</span>
-              {doc.shadowing_env && (
-                <span className="text-rh-cond">
-                  A READYHAI_SETTINGS env file is present but the data-dir file shadows it.
-                </span>
-              )}
-            </div>
+            {/* File status: read-only facts, so they are kv rows rather than a prose line. */}
+            <Panel
+              title="Settings file"
+              hint={
+                doc.shadowing_env
+                  ? "A READYHAI_SETTINGS env file is present but the data-dir file shadows it."
+                  : undefined
+              }
+            >
+              <div className="flex flex-col">
+                <div className="rh-kv flex-wrap">
+                  <span className="rh-kv__k">Path</span>
+                  {doc.path ? (
+                    <span className={KV_V}>
+                      {doc.path}
+                      {doc.exists ? "" : " (does not exist yet)"}
+                    </span>
+                  ) : (
+                    // The deployment never set a settings file: em dash plus the server's own
+                    // wording, never an empty cell and never a made-up path.
+                    <span className="rh-ne max-w-full">
+                      <span className="rh-ne__value" aria-hidden="true">
+                        —
+                      </span>
+                      <span className="rh-ne__caption break-words">not configured</span>
+                    </span>
+                  )}
+                </div>
+                <div className="rh-kv flex-wrap">
+                  <span className="rh-kv__k">Status</span>
+                  <span className="inline-flex min-w-0 items-center justify-end gap-2 text-right text-xs">
+                    <span
+                      className={`rh-dot ${doc.editable ? "rh-dot--go" : "rh-dot--cond"}`}
+                      aria-hidden="true"
+                    />
+                    {doc.editable ? (
+                      <span className="min-w-0 break-words text-rh-go">writable by the server</span>
+                    ) : (
+                      <span className="min-w-0 break-words text-rh-cond">
+                        read-only (the server cannot write this file)
+                      </span>
+                    )}
+                  </span>
+                </div>
+                <div className="rh-kv flex-wrap">
+                  <span className="rh-kv__k">Overrides</span>
+                  <span className={KV_V}>{doc.override_count}</span>
+                </div>
+              </div>
+            </Panel>
 
             {/* Section 1: Integrations */}
-            <SectionCard
+            <Panel
               title="Integrations"
-              subtitle="Tri-state defaults for scanner categories. auto lets ReadyHai decide what a scan uses."
+              hint="Tri-state defaults for scanner categories. auto lets ReadyHai decide what a scan uses."
             >
               <div className="flex flex-col gap-3">
                 {INTEGRATION_ROWS.map(({ key, label, help }) => (
@@ -741,8 +765,8 @@ export function SettingsView({ onBackToStudio }: SettingsViewProps) {
                   </div>
                 ))}
               </div>
-              <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-rh-line pt-3">
-                <p className={`${MUTED_NOTE} max-w-prose`}>
+              <div className="mt-4 flex flex-col gap-2 border-t border-rh-line pt-3 sm:flex-row sm:items-center sm:justify-between sm:gap-2">
+                <p className={`${MUTED_NOTE} min-w-0 max-w-prose`}>
                   Saving replaces the whole settings document. Viewers and operators see an error
                   here: saving requires the admin role.
                 </p>
@@ -757,54 +781,79 @@ export function SettingsView({ onBackToStudio }: SettingsViewProps) {
                   Reset to defaults
                 </button>
               </div>
-            </SectionCard>
+            </Panel>
 
             {/* Section 1b: Vulnerability database (display-only) */}
-            <SectionCard
+            <Panel
               title="Vulnerability database"
-              subtitle="Where recorded findings live and how many are open. Read-only: triage findings on the Vulns page or with the readyhai vulns CLI."
+              hint="Where recorded findings live and how many are open. Read-only: triage findings on the Vulns page or with the readyhai vulns CLI."
             >
               {doc.vulndb && typeof doc.vulndb.enabled === "boolean" ? (
-                <div className="flex flex-col gap-3">
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs">
-                    <span
-                      className={
-                        CHIP +
-                        (doc.vulndb.enabled ? " bg-rh-go/15 text-rh-go" : " bg-rh-raised text-rh-muted")
-                      }
-                    >
-                      {doc.vulndb.enabled ? "vuln database enabled" : "vuln database disabled"}
-                    </span>
-                    <span className="text-rh-muted">
-                      Path:{" "}
-                      <span className="font-mono text-rh-text">
-                        {doc.vulndb.path ?? "default data dir"}
+                <div className="flex flex-col">
+                  <div className="rh-kv flex-wrap">
+                    <span className="rh-kv__k">Status</span>
+                    <span className="inline-flex min-w-0 items-center justify-end gap-2">
+                      <span
+                        className={`rh-dot ${doc.vulndb.enabled ? "rh-dot--go" : ""}`}
+                        aria-hidden="true"
+                      />
+                      <span
+                        className={
+                          CHIP +
+                          (doc.vulndb.enabled ? " bg-rh-go/15 text-rh-go" : " bg-rh-raised text-rh-muted")
+                        }
+                      >
+                        {doc.vulndb.enabled ? "vuln database enabled" : "vuln database disabled"}
                       </span>
                     </span>
                   </div>
-                  <p className={MUTED_NOTE}>
-                    Open findings:{" "}
-                    <span className="tabular-nums text-rh-text">
-                      {openVulnCount === null ? "—" : openVulnCount}
-                    </span>
-                    {openVulnCount === null && " (not reported by this backend version)"}
-                  </p>
+                  <div className="rh-kv flex-wrap">
+                    <span className="rh-kv__k">Path</span>
+                    <span className={KV_V}>{doc.vulndb.path ?? "default data dir"}</span>
+                  </div>
+                  <div className="rh-kv flex-wrap">
+                    <span className="rh-kv__k">Open findings</span>
+                    {openVulnCount === null ? (
+                      // Not evaluated: the findings feed did not answer (old backend or an error),
+                      // which must never be read as "zero open findings".
+                      <span className="rh-ne max-w-full">
+                        <span className="rh-ne__value" aria-hidden="true">
+                          —
+                        </span>
+                        <span className="rh-ne__caption break-words">
+                          not reported by this backend version
+                        </span>
+                      </span>
+                    ) : (
+                      // A real zero: the count came back and it is zero. No tone utility here:
+                      // `.rh-kv__v` is unlayered, so a colour class on the same node never wins.
+                      <span className={KV_V}>{openVulnCount}</span>
+                    )}
+                  </div>
                 </div>
               ) : (
-                <p className={MUTED_NOTE}>
-                  Vulnerability database status is not reported by this backend version. Update the
-                  server to see its path and open-finding count here.
-                </p>
+                <div className="flex flex-col items-start gap-2">
+                  <span className="rh-ne max-w-full">
+                    <span className="rh-ne__value" aria-hidden="true">
+                      —
+                    </span>
+                    <span className="rh-ne__caption break-words">not reported by this backend</span>
+                  </span>
+                  <p className={`${MUTED_NOTE} min-w-0 max-w-prose`}>
+                    Vulnerability database status is not reported by this backend version. Update the
+                    server to see its path and open-finding count here.
+                  </p>
+                </div>
               )}
-            </SectionCard>
+            </Panel>
 
             {/* Section 1c: Exploitation verification (editable, rides along in every PUT) */}
             {docExploits && (
-              <SectionCard
+              <Panel
                 title="Exploitation"
-                subtitle="Safe verification of recorded findings. While disabled the server refuses verification runs; the Vulns page shows a Verify button for findings an exploit template covers."
+                hint="Safe verification of recorded findings. While disabled the server refuses verification runs; the Vulns page shows a Verify button for findings an exploit template covers."
               >
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
+                <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-4">
                   <button
                     type="button"
                     role="switch"
@@ -813,26 +862,34 @@ export function SettingsView({ onBackToStudio }: SettingsViewProps) {
                     disabled={!doc.editable || !draftExploits}
                     onClick={() => setExploitsEnabled(!(draftExploits?.enabled ?? false))}
                     className={
-                      CHIP +
-                      " cursor-pointer transition-colors disabled:cursor-not-allowed disabled:opacity-50 " +
-                      (draftExploits?.enabled
-                        ? "bg-rh-go/15 text-rh-go"
-                        : "bg-rh-raised text-rh-muted") +
-                      " " +
+                      "inline-flex min-h-11 sm:min-h-0 w-fit items-center gap-2 cursor-pointer transition-colors disabled:cursor-not-allowed disabled:opacity-50 " +
                       FOCUS
                     }
                     title="Let ReadyHai replay an exploit template against a finding to confirm it"
                   >
-                    {draftExploits?.enabled ? "exploitation enabled" : "exploitation disabled"}
+                    <span
+                      className={`rh-dot ${draftExploits?.enabled ? "rh-dot--go" : ""}`}
+                      aria-hidden="true"
+                    />
+                    <span
+                      className={
+                        CHIP +
+                        (draftExploits?.enabled
+                          ? " bg-rh-go/15 text-rh-go"
+                          : " bg-rh-raised text-rh-muted")
+                      }
+                    >
+                      {draftExploits?.enabled ? "exploitation enabled" : "exploitation disabled"}
+                    </span>
                   </button>
-                  <span className="flex items-center gap-2 text-rh-muted">
+                  <label className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-rh-muted">
                     Max probes per run
                     <input
                       type="number"
                       min={MAX_PROBES_MIN}
                       max={MAX_PROBES_MAX}
                       step={1}
-                      className={INPUT + " w-20 tabular-nums"}
+                      className={INPUT + " w-24 tabular-nums"}
                       aria-label={`Max probes (${MAX_PROBES_MIN} to ${MAX_PROBES_MAX})`}
                       disabled={!doc.editable || !draftExploits}
                       value={draftExploits?.max_probes ?? EXPLOITS_DEFAULT.max_probes}
@@ -841,48 +898,73 @@ export function SettingsView({ onBackToStudio }: SettingsViewProps) {
                         if (Number.isFinite(next)) setExploitsMaxProbes(next);
                       }}
                     />
-                  </span>
+                    {/* The bound is 1..=100 and the server clamps to it, so the figure is a
+                        count-vs-cap: the meter shows where the draft sits in that range. */}
+                    <span
+                      className="rh-bar w-24 sm:w-32"
+                      role="presentation"
+                      title={`${draftExploits?.max_probes ?? EXPLOITS_DEFAULT.max_probes} of ${MAX_PROBES_MAX} probes`}
+                    >
+                      <span
+                        className="rh-bar__fill"
+                        style={{
+                          width: `${Math.min(
+                            100,
+                            (((draftExploits?.max_probes ?? EXPLOITS_DEFAULT.max_probes) - MAX_PROBES_MIN) /
+                              (MAX_PROBES_MAX - MAX_PROBES_MIN)) *
+                              100
+                          )}%`,
+                        }}
+                      />
+                    </span>
+                  </label>
                 </div>
-                <p className={MUTED_NOTE}>
+                <p className={`${MUTED_NOTE} mt-2 min-w-0 max-w-prose`}>
                   Each Verify click replays one safe template against one finding and records the
                   verdict (verified / not reproducible / inconclusive) on the finding. Bounds:{" "}
                   {MAX_PROBES_MIN}&ndash;{MAX_PROBES_MAX} probes per run.
                 </p>
-              </SectionCard>
+              </Panel>
             )}
 
             {/* Section 2: Checks & plugins */}
-            <SectionCard
+            <Panel
               title="Checks & plugins"
-              subtitle="Every known check and how it is decided today. Flip ids (or globs like plugin.*) into the draft; nothing is sent until Save."
+              hint="Every known check and how it is decided today. Flip ids (or globs like plugin.*) into the draft; nothing is sent until Save."
             >
               {checksLoading && !checks ? (
-                <p className="text-sm text-rh-muted">Loading checks...</p>
+                <Skeleton rows={4} />
               ) : checksError ? (
-                <p className="text-sm text-rh-nogo">{checksError}</p>
+                <p role="alert" className="rh-rowmsg max-w-full min-w-0 overflow-wrap-anywhere">
+                  {checksError}
+                </p>
               ) : !checks || checks.length === 0 ? (
-                <p className="text-sm text-rh-muted">No checks reported by this server.</p>
+                <EmptyState
+                  title="No checks reported by this server."
+                  detail="This deployment returned an empty checks list, so there is nothing to toggle here."
+                />
               ) : (
+                /* Wide table: it scrolls inside this panel, never at page level (390px safe). */
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
+                  <table className="w-full min-w-[640px] text-left text-xs">
                     <thead>
                       <tr className="border-b border-rh-line text-rh-muted">
-                        <th className="py-2 pr-3 font-medium">Check</th>
-                        <th className="py-2 pr-3 font-medium">Source</th>
-                        <th className="py-2 pr-3 font-medium">Kinds</th>
-                        <th className="py-2 pr-3 font-medium">Intrusive</th>
-                        <th className="py-2 pr-3 font-medium">Effective</th>
-                        <th className="py-2 font-medium">Toggle</th>
+                        <th className={TH}>Check</th>
+                        <th className={TH}>Source</th>
+                        <th className={TH}>Kinds</th>
+                        <th className={TH}>Intrusive</th>
+                        <th className={TH}>Effective</th>
+                        <th className={TH}>Toggle</th>
                       </tr>
                     </thead>
                     <tbody>
                       {checks.map((c) => (
                         <tr key={c.id} className="border-b border-rh-line/50 last:border-0 align-top">
-                          <td className="py-2 pr-3">
-                            <span className="block font-medium text-rh-text">{c.title}</span>
-                            <span className="block font-mono text-rh-muted">{c.id}</span>
+                          <td className={`${CELL} min-w-0`}>
+                            <span className="block min-w-0 break-words font-medium text-rh-text">{c.title}</span>
+                            <span className="block min-w-0 break-words font-mono text-rh-muted">{c.id}</span>
                           </td>
-                          <td className="py-2 pr-3">
+                          <td className={CELL}>
                             <span
                               className={`${CHIP} ${
                                 c.source === "plugin"
@@ -893,24 +975,30 @@ export function SettingsView({ onBackToStudio }: SettingsViewProps) {
                               {c.source}
                             </span>
                           </td>
-                          <td className="py-2 pr-3 text-rh-muted">{c.kinds.join(", ") || "—"}</td>
-                          <td className="py-2 pr-3">
+                          <td className={`${CELL} min-w-0 break-words text-rh-muted`}>{c.kinds.join(", ") || "—"}</td>
+                          <td className={CELL}>
                             {c.intrusive ? (
                               <span className={`${CHIP} bg-rh-cond/15 text-rh-cond`}>intrusive</span>
                             ) : (
                               <span className="text-rh-muted">no</span>
                             )}
                           </td>
-                          <td className="py-2 pr-3">
-                            <span className={c.enabled ? "text-rh-go" : "text-rh-nogo"}>
-                              {c.enabled ? "on" : "off"}
+                          <td className={`${CELL} min-w-0`}>
+                            <span className="inline-flex items-center gap-2">
+                              <span
+                                className={`rh-dot ${c.enabled ? "rh-dot--go" : "rh-dot--nogo"}`}
+                                aria-hidden="true"
+                              />
+                              <span className={c.enabled ? "text-rh-go" : "text-rh-nogo"}>
+                                {c.enabled ? "on" : "off"}
+                              </span>
                             </span>
-                            <span className="block text-rh-muted">by {c.decided_by}</span>
+                            <span className="block min-w-0 break-words text-rh-muted">by {c.decided_by}</span>
                             {!c.enabled && c.reason && (
-                              <span className="block max-w-[240px] text-rh-cond">{c.reason}</span>
+                              <span className="rh-rowmsg mt-0.5 max-w-full min-w-0 overflow-wrap-anywhere">{c.reason}</span>
                             )}
                           </td>
-                          <td className="py-2">
+                          <td className={CELL}>
                             <select
                               aria-label={`Toggle for ${c.id}`}
                               value={draftToggles[c.id] ?? "auto"}
@@ -929,18 +1017,18 @@ export function SettingsView({ onBackToStudio }: SettingsViewProps) {
                       ))}
                       {customToggleIds.map((id) => (
                         <tr key={id} className="border-b border-rh-line/50 last:border-0 align-top">
-                          <td className="py-2 pr-3">
-                            <span className="block font-medium text-rh-text">
+                          <td className={`${CELL} min-w-0`}>
+                            <span className="block min-w-0 break-words font-medium text-rh-text">
                               Custom entry
                               <span className={`${CHIP} ml-1 bg-rh-primary/15 text-rh-primary`}>added</span>
                             </span>
-                            <span className="block font-mono text-rh-muted">{id}</span>
+                            <span className="block min-w-0 break-words font-mono text-rh-muted">{id}</span>
                           </td>
-                          <td className="py-2 pr-3 text-rh-muted">—</td>
-                          <td className="py-2 pr-3 text-rh-muted">—</td>
-                          <td className="py-2 pr-3 text-rh-muted">—</td>
-                          <td className="py-2 pr-3 text-rh-muted">not matched yet</td>
-                          <td className="py-2">
+                          <td className={`${CELL} min-w-0 text-rh-muted`}>—</td>
+                          <td className={`${CELL} min-w-0 text-rh-muted`}>—</td>
+                          <td className={`${CELL} min-w-0 text-rh-muted`}>—</td>
+                          <td className={`${CELL} min-w-0 break-words text-rh-muted`}>not matched yet</td>
+                          <td className={CELL}>
                             <div className="flex items-center gap-1.5">
                               <select
                                 aria-label={`Toggle for ${id}`}
@@ -961,7 +1049,7 @@ export function SettingsView({ onBackToStudio }: SettingsViewProps) {
                                 disabled={busy}
                                 aria-label={`Remove toggle for ${id}`}
                                 title="Remove this draft entry"
-                                className="cursor-pointer rounded-sm p-1 text-rh-muted hover:bg-rh-raised hover:text-rh-nogo"
+                                className="inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-sm p-1 text-rh-muted hover:bg-rh-raised hover:text-rh-nogo"
                               >
                                 ×
                               </button>
@@ -975,10 +1063,11 @@ export function SettingsView({ onBackToStudio }: SettingsViewProps) {
               )}
 
               <div className="mt-3 flex flex-col gap-1.5 border-t border-rh-line pt-3">
+                <span className="rh-eyebrow">Add to draft</span>
                 <label htmlFor="settings-custom-toggle-id" className="text-xs font-medium text-rh-text">
                   Add custom toggle
                 </label>
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
                   <input
                     id="settings-custom-toggle-id"
                     type="text"
@@ -995,7 +1084,7 @@ export function SettingsView({ onBackToStudio }: SettingsViewProps) {
                     }}
                     placeholder="tool.nuclei or plugin.*"
                     spellCheck={false}
-                    className={`${INPUT} w-64 font-mono`}
+                    className={`${INPUT} min-w-0 w-full font-mono sm:w-64`}
                   />
                   <button type="button" onClick={addCustomToggle} disabled={busy} className={BTN_SECONDARY}>
                     <Plus className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1003,74 +1092,129 @@ export function SettingsView({ onBackToStudio }: SettingsViewProps) {
                   </button>
                 </div>
                 {customError ? (
-                  <p className="text-xs text-rh-nogo">{customError}</p>
+                  <p role="alert" className="rh-rowmsg max-w-full min-w-0 overflow-wrap-anywhere">
+                    {customError}
+                  </p>
                 ) : (
-                  <p className={MUTED_NOTE}>
+                  <p className={`${MUTED_NOTE} min-w-0 max-w-prose`}>
                     Globs like plugin.* are accepted here; the server validates the pattern on Save and
                     rejects invalid ones.
                   </p>
                 )}
               </div>
-            </SectionCard>
+            </Panel>
 
             {/* Section 3: Access control (RBAC) */}
-            <SectionCard
+            <Panel
               title="Access control (RBAC)"
-              subtitle="Read-only view of the server RBAC status. Editing rbac.toml requires access to the server."
+              hint="Read-only view of the server RBAC status. Editing rbac.toml requires access to the server."
             >
               {rbacLoading && !rbac && !rbacDenied && !rbacError ? (
-                <p className="text-sm text-rh-muted">Loading access control...</p>
+                <Skeleton rows={4} />
               ) : rbacDenied ? (
-                <p className={MUTED_NOTE}>RBAC details require admin. Your role can see settings but not keys.</p>
+                <p className={`${MUTED_NOTE} min-w-0 max-w-prose`}>
+                  RBAC details require admin. Your role can see settings but not keys.
+                </p>
               ) : rbacError ? (
-                <p className="text-sm text-rh-nogo">{rbacError}</p>
+                <p role="alert" className="rh-rowmsg max-w-full min-w-0 overflow-wrap-anywhere">
+                  {rbacError}
+                </p>
               ) : rbac ? (
                 <div className="flex flex-col gap-3">
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs">
-                    <span className={CHIP + (rbac.enabled ? " bg-rh-go/15 text-rh-go" : " bg-rh-raised text-rh-muted")}>
-                      {rbac.enabled ? "RBAC enabled" : "RBAC disabled"}
-                    </span>
-                    <span className="text-rh-muted">
-                      Mode: <span className="text-rh-text">{rbac.mode}</span>
-                    </span>
-                    <span className="text-rh-muted">
-                      File: <span className="font-mono text-rh-text">{rbac.file ?? "not configured"}</span>
-                    </span>
-                    {rbac.boot_admin && (
-                      <span
-                        className={CHIP + " bg-rh-cond/15 text-rh-cond"}
-                        title="A bootstrap admin route is active on this server"
-                      >
-                        boot admin enabled
+                  {/* Read-only permission summary: same kv idiom as the file card above. */}
+                  <div className="flex flex-col">
+                    <div className="rh-kv flex-wrap">
+                      <span className="rh-kv__k">Status</span>
+                      <span className="inline-flex min-w-0 items-center justify-end gap-2">
+                        <span
+                          className={`rh-dot ${rbac.enabled ? "rh-dot--go" : ""}`}
+                          aria-hidden="true"
+                        />
+                        <span
+                          className={CHIP + (rbac.enabled ? " bg-rh-go/15 text-rh-go" : " bg-rh-raised text-rh-muted")}
+                        >
+                          {rbac.enabled ? "RBAC enabled" : "RBAC disabled"}
+                        </span>
                       </span>
-                    )}
-                    <span className="text-rh-muted">
-                      Keys by role: viewer <span className="tabular-nums text-rh-text">{rbac.counts.viewer}</span>
-                      {" · "}operator <span className="tabular-nums text-rh-text">{rbac.counts.operator}</span>
-                      {" · "}admin <span className="tabular-nums text-rh-text">{rbac.counts.admin}</span>
-                    </span>
+                    </div>
+                    <div className="rh-kv flex-wrap">
+                      <span className="rh-kv__k">Mode</span>
+                      <span className={KV_V}>{rbac.mode}</span>
+                    </div>
+                    <div className="rh-kv flex-wrap">
+                      <span className="rh-kv__k">File</span>
+                      {rbac.file ? (
+                        <span className={KV_V}>{rbac.file}</span>
+                      ) : (
+                        // Never set: an em dash with the reason, not "not configured" in prose.
+                        <span className="rh-ne max-w-full">
+                          <span className="rh-ne__value" aria-hidden="true">
+                            —
+                          </span>
+                          <span className="rh-ne__caption break-words">not configured</span>
+                        </span>
+                      )}
+                    </div>
+                    {rbac.boot_admin ? (
+                      <div className="rh-kv flex-wrap">
+                        <span className="rh-kv__k">Boot admin</span>
+                        <span className="inline-flex min-w-0 items-center justify-end gap-2">
+                          <span className="rh-dot rh-dot--cond" aria-hidden="true" />
+                          <span
+                            className={CHIP + " bg-rh-cond/15 text-rh-cond"}
+                            title="A bootstrap admin route is active on this server"
+                          >
+                            boot admin enabled
+                          </span>
+                        </span>
+                      </div>
+                    ) : null}
+                    {(["viewer", "operator", "admin"] as const).map((role) => (
+                      <div key={role} className="rh-kv flex-wrap">
+                        <span className="rh-kv__k">{role} keys</span>
+                        <span className="flex w-24 min-w-0 items-center justify-end gap-2 sm:w-32">
+                          {/* Share of the registered keys; a bar per role so the roster reads as a
+                              distribution instead of three loose numbers. */}
+                          <span className="rh-bar flex-1" role="presentation" aria-hidden="true">
+                            <span
+                              className="rh-bar__fill"
+                              style={{
+                                width: `${
+                                  totalKeys ? (rbac.counts[role] / totalKeys) * 100 : 0
+                                }%`,
+                              }}
+                            />
+                          </span>
+                          <span className={KV_V}>{rbac.counts[role]}</span>
+                        </span>
+                      </div>
+                    ))}
                   </div>
 
                   {rbac.keys.length === 0 ? (
-                    <p className="text-sm text-rh-muted">No API keys are registered.</p>
+                    <EmptyState
+                      title="No API keys are registered."
+                      detail="The RBAC file this server loaded contains no keys, so only the boot admin route can write."
+                    />
                   ) : (
+                    /* Scrolling inside the panel keeps a long fingerprint from widening the page. */
                     <div className="overflow-x-auto">
-                      <table className="w-full text-left text-xs">
+                      <table className="w-full min-w-[420px] text-left text-xs">
                         <thead>
                           <tr className="border-b border-rh-line text-rh-muted">
-                            <th className="py-2 pr-3 font-medium">Name</th>
-                            <th className="py-2 pr-3 font-medium">Role</th>
-                            <th className="py-2 font-medium">Fingerprint</th>
+                            <th className={TH}>Name</th>
+                            <th className={TH}>Role</th>
+                            <th className={TH}>Fingerprint</th>
                           </tr>
                         </thead>
                         <tbody>
                           {rbac.keys.map((k) => (
                             <tr key={`${k.name}-${k.fingerprint}`} className="border-b border-rh-line/50 last:border-0">
-                              <td className="py-2 pr-3 text-rh-text">{k.name}</td>
-                              <td className="py-2 pr-3">
+                              <td className={`${CELL} min-w-0 break-words text-rh-text`}>{k.name}</td>
+                              <td className={CELL}>
                                 <span className={`${CHIP} bg-rh-raised text-rh-muted`}>{k.role}</span>
                               </td>
-                              <td className="py-2 font-mono text-rh-muted">{k.fingerprint}</td>
+                              <td className={`${CELL} min-w-0 break-words font-mono text-rh-muted`}>{k.fingerprint}</td>
                             </tr>
                           ))}
                         </tbody>
@@ -1078,18 +1222,23 @@ export function SettingsView({ onBackToStudio }: SettingsViewProps) {
                     </div>
                   )}
 
-                  <p className={MUTED_NOTE}>
+                  <p className={`${MUTED_NOTE} min-w-0 max-w-prose`}>
                     Read-only here: edit rbac.toml on the server and restart it to change keys.
                   </p>
                 </div>
               ) : (
-                <p className="text-sm text-rh-muted">RBAC status unavailable.</p>
+                <span className="rh-ne max-w-full">
+                  <span className="rh-ne__value" aria-hidden="true">
+                    —
+                  </span>
+                  <span className="rh-ne__caption break-words">RBAC status unavailable.</span>
+                </span>
               )}
-            </SectionCard>
+            </Panel>
 
-            <div className="flex items-center gap-2 text-xs text-rh-muted">
-              <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span>Changes stay local until Save writes the whole document with PUT /api/settings.</span>
+            <div className="flex items-start gap-2 text-xs text-rh-muted">
+              <SlidersHorizontal className="mt-0.5 w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span className="min-w-0 break-words">Changes stay local until Save writes the whole document with PUT /api/settings.</span>
             </div>
           </div>
         ) : null}

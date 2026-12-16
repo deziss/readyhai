@@ -20,11 +20,18 @@ import {
   CHIP,
   FOCUS,
   INPUT_CLS,
-  KV_ROW,
   PANEL,
   PILLAR_TITLE,
   sentence,
 } from "./types";
+import {
+  Eyebrow,
+  KvRow,
+  KvValue,
+  Meter,
+  NotMeasured,
+  RowMessage,
+} from "./LabBits";
 
 interface DeepAuditViewProps {
   target: string;
@@ -52,9 +59,9 @@ export function DeepAuditView({
   return (
     <div className="space-y-6">
       {/* Target and action bar */}
-      <div className="flex flex-wrap items-center gap-3 p-2.5 rounded-[10px] bg-rh-surface border border-rh-line">
-        <div className="relative flex-1 min-w-[16rem]">
-          <Globe className="w-4 h-4 text-rh-muted absolute left-3 top-2.5" aria-hidden="true" />
+      <div className="flex flex-col gap-2.5 rounded-[10px] border border-rh-line bg-rh-surface p-2.5 sm:flex-row sm:items-center sm:gap-3">
+        <div className="relative min-w-0 flex-1">
+          <Globe className="absolute left-3 top-2.5 h-4 w-4 text-rh-muted" aria-hidden="true" />
           <input
             id="input-deep-audit-target"
             type="text"
@@ -89,21 +96,24 @@ export function DeepAuditView({
 
       {/* Health banner, live progress, or launch prompt */}
       {isDeepAuditRunning ? (
-        <div role="status" className="p-7 rounded-[10px] bg-rh-surface border border-rh-line text-center space-y-4">
-          <RotateCw className="w-7 h-7 text-rh-info animate-spin mx-auto" aria-hidden="true" />
+        <div role="status" className="space-y-4 rounded-[10px] border border-rh-line bg-rh-surface p-5 text-center lg:p-7">
+          <RotateCw className="mx-auto h-7 w-7 animate-spin text-rh-info" aria-hidden="true" />
           <div className="space-y-1">
-            <h3 className="text-base font-semibold text-rh-text flex items-center justify-center gap-2 flex-wrap">
+            <h3 className="flex flex-wrap items-center justify-center gap-2 text-base font-semibold text-rh-text">
               <span>Probing all 6 network and protocol pillars</span>
-              <span className="text-xs font-normal font-mono text-rh-text bg-rh-raised px-2 py-0.5 rounded-[6px] break-all">
+              <span className="min-w-0 max-w-full rounded-[6px] bg-rh-raised px-2 py-0.5 font-mono text-xs font-normal text-rh-text overflow-wrap-anywhere">
                 {target}
               </span>
             </h3>
-            <p className="text-xs text-rh-muted max-w-lg mx-auto">
+            <p className="mx-auto max-w-lg text-xs leading-relaxed text-rh-muted">
               Running parallel protocol sweeps: IPv4/IPv6 Happy Eyeballs, sub-resource cascade, HTTP/2 ALPN, TLS 1.3 chain, CORS preflight and path MTU black holes. This usually takes 4 to 8 seconds.
             </p>
           </div>
 
-          <div className="grid grid-cols-2 md:grid-cols-3 gap-2 max-w-xl mx-auto pt-2 text-left text-xs">
+          {/* In-flight sweep: progress percentage is not reported, so the bar animates without a number. */}
+          <Meter anim label="6-pillar audit sweep progress" />
+
+          <div className="mx-auto grid max-w-xl grid-cols-1 gap-2 pt-2 text-left text-xs sm:grid-cols-2 lg:grid-cols-3">
             {[
               "IPv4 / IPv6 Happy Eyeballs",
               "Sub-resource cascade",
@@ -112,21 +122,21 @@ export function DeepAuditView({
               "CORS preflight check",
               "MTU size sweep",
             ].map((label, i) => (
-              <div key={label} className="p-2 rounded-[6px] bg-rh-bg border border-rh-line flex items-center gap-2 text-rh-text">
-                <span className="w-1.5 h-1.5 rounded-full bg-rh-info shrink-0" aria-hidden="true" />
-                <span>{i + 1}. {label}</span>
+              <div key={label} className="flex min-w-0 items-center gap-2 rounded-[6px] border border-rh-line bg-rh-bg p-2 text-rh-text">
+                <span className="rh-dot rh-dot--running shrink-0" aria-hidden="true" />
+                <span className="min-w-0 truncate">{i + 1}. {label}</span>
               </div>
             ))}
           </div>
         </div>
       ) : deepAuditError ? (
-        <div role="alert" className="p-6 rounded-[10px] bg-rh-surface border border-rh-line border-l-4 border-l-rh-nogo space-y-3">
-          <div className="flex items-center gap-2">
-            <ShieldAlert className="w-5 h-5 text-rh-nogo shrink-0" aria-hidden="true" />
+        <div className="space-y-3 rounded-[10px] border border-l-4 border-rh-line border-l-rh-nogo bg-rh-surface p-5 lg:p-6">
+          <div className="flex min-w-0 items-center gap-2">
+            <ShieldAlert className="h-5 w-5 shrink-0 text-rh-nogo" aria-hidden="true" />
             <h3 className="text-sm font-semibold text-rh-text">The deep audit did not complete</h3>
           </div>
-          <p className="text-xs text-rh-text break-words">{deepAuditError}</p>
-          <p className="text-xs text-rh-muted">
+          <RowMessage>{deepAuditError}</RowMessage>
+          <p className="text-xs leading-relaxed text-rh-muted">
             Check that the target URL is reachable from the ReadyHai backend, then retry.
           </p>
           <button
@@ -159,8 +169,8 @@ export function DeepAuditView({
                 }`}>
                   Verdict: {sentence(deepAuditReport.overall_verdict) || "not evaluated"}
                 </span>
-                <span className="text-xs text-rh-muted truncate max-w-sm">
-                  Evaluated <span className="font-mono">{deepAuditReport.target}</span>
+                <span className="min-w-0 max-w-full text-xs text-rh-muted">
+                  Evaluated <span className="font-mono overflow-wrap-anywhere">{deepAuditReport.target}</span>
                   {deepAuditEntry && ` · audited ${new Date(deepAuditEntry.ts).toLocaleString()}`}
                 </span>
               </div>
@@ -169,33 +179,55 @@ export function DeepAuditView({
               </p>
             </div>
 
-            <div className="flex flex-col items-center justify-center p-3 px-5 rounded-[10px] bg-rh-bg border border-rh-line shrink-0">
-              <span className="text-xs text-rh-muted">Health score</span>
-              <span className={`text-3xl font-semibold tabular-nums ${
-                deepAuditReport.health_score >= 90 ? "text-rh-go" :
-                deepAuditReport.health_score >= 70 ? "text-rh-cond" : "text-rh-nogo"
-              }`}>
-                {deepAuditReport.health_score}
-                <span className="text-sm text-rh-muted font-normal">/100</span>
+            <div className="flex w-full shrink-0 flex-col justify-center rounded-[10px] border border-rh-line bg-rh-bg p-3 sm:w-auto sm:items-center lg:min-w-[9rem]">
+              <Eyebrow>Health score</Eyebrow>
+              <span className="mt-1 flex items-baseline gap-1">
+                <KvValue
+                  className="text-3xl"
+                  tone={
+                    deepAuditReport.health_score >= 90
+                      ? "text-rh-go"
+                      : deepAuditReport.health_score >= 70
+                        ? "text-rh-cond"
+                        : "text-rh-nogo"
+                  }
+                >
+                  {deepAuditReport.health_score}
+                </KvValue>
+                <span className="text-sm text-rh-muted">/100</span>
               </span>
+              <Meter
+                className="mt-2"
+                share={deepAuditReport.health_score / 100}
+                tone={
+                  deepAuditReport.health_score >= 90
+                    ? "go"
+                    : deepAuditReport.health_score >= 70
+                      ? "cond"
+                      : "nogo"
+                }
+                label={`Health score ${deepAuditReport.health_score} of 100`}
+              />
             </div>
           </div>
 
           {/* Identified risks */}
           {deepAuditReport.identified_risks.length > 0 && (
             <div className="pt-3 border-t border-rh-line space-y-2">
-              <div className="flex items-center gap-2 text-rh-text text-xs font-semibold">
-                <ShieldAlert className="w-3.5 h-3.5 text-rh-nogo" aria-hidden="true" />
-                <span>Identified flakiness and network risks ({deepAuditReport.identified_risks.length})</span>
-              </div>
-              <div className="flex flex-wrap gap-2">
+              <Eyebrow icon={<ShieldAlert className="h-3.5 w-3.5" />}>
+                Identified flakiness and network risks ({deepAuditReport.identified_risks.length})
+              </Eyebrow>
+              <ul className="flex flex-wrap gap-2">
                 {deepAuditReport.identified_risks.map((risk, idx) => (
-                  <div key={idx} className="flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] bg-rh-nogo/15 text-xs text-rh-nogo">
-                    <span className="w-1.5 h-1.5 rounded-full bg-rh-nogo shrink-0" aria-hidden="true" />
-                    <span>{risk}</span>
-                  </div>
+                  <li
+                    key={idx}
+                    className="flex min-w-0 max-w-full items-start gap-1.5 rounded-[6px] bg-rh-nogo/15 px-3 py-1.5 text-xs text-rh-nogo"
+                  >
+                    <span className="rh-dot rh-dot--nogo mt-1 shrink-0" aria-hidden="true" />
+                    <span className="min-w-0 overflow-wrap-anywhere">{risk}</span>
+                  </li>
                 ))}
-              </div>
+              </ul>
             </div>
           )}
 
@@ -206,7 +238,7 @@ export function DeepAuditView({
                 type="button"
                 onClick={() => setShowRemediation(!showRemediation)}
                 aria-expanded={showRemediation}
-                className={`flex items-center gap-2 text-xs font-medium text-rh-text hover:text-rh-primary transition-colors cursor-pointer rounded-[6px] ${FOCUS}`}
+                className={`inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-[6px] pr-2 text-xs font-medium text-rh-text transition-colors hover:text-rh-primary sm:min-h-0 ${FOCUS}`}
               >
                 {showRemediation ? <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" /> : <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />}
                 <span>{showRemediation ? "Hide" : "Show"} remediation steps ({deepAuditReport.remediation_checklist.length} actions)</span>
@@ -245,7 +277,7 @@ export function DeepAuditView({
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {/* Pillar 1: dual-stack IPv4 vs IPv6 */}
           <div className={`${PANEL} space-y-3`}>
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className={PILLAR_TITLE}>
                 <Globe className="w-4 h-4 text-rh-muted" aria-hidden="true" />
                 <span>1. Dual-stack and Happy Eyeballs</span>
@@ -258,21 +290,37 @@ export function DeepAuditView({
               </span>
             </div>
 
-            <div className="space-y-2 text-xs text-rh-text">
-              <div className={KV_ROW}>
-                <span className="text-rh-muted">IPv4 address</span>
-                <span className="text-rh-text font-mono tabular-nums">{deepAuditReport.dual_stack.ipv4_addresses[0] || "None"}</span>
-              </div>
-              <div className={KV_ROW}>
-                <span className="text-rh-muted">IPv4 latency</span>
-                <span className="text-rh-text tabular-nums">{deepAuditReport.dual_stack.ipv4_latency_ms ?? "--"}ms</span>
-              </div>
-              <div className={KV_ROW}>
-                <span className="text-rh-muted">IPv6 AAAA record</span>
-                <span className={`font-mono break-all text-right ${deepAuditReport.dual_stack.has_ipv6 ? "text-rh-text" : "text-rh-muted font-sans"}`}>
-                  {deepAuditReport.dual_stack.has_ipv6 ? deepAuditReport.dual_stack.ipv6_addresses[0] : "None published"}
-                </span>
-              </div>
+            <div className="text-xs text-rh-text">
+              <KvRow k="IPv4 address">
+                {deepAuditReport.dual_stack.ipv4_addresses[0] ? (
+                  <KvValue title={deepAuditReport.dual_stack.ipv4_addresses.join(", ")}>
+                    <span className="font-sans">{deepAuditReport.dual_stack.ipv4_addresses[0]}</span>
+                  </KvValue>
+                ) : (
+                  <NotMeasured caption="No A record returned" />
+                )}
+              </KvRow>
+              <KvRow k="IPv4 latency">
+                {deepAuditReport.dual_stack.ipv4_latency_ms != null ? (
+                  <KvValue>{deepAuditReport.dual_stack.ipv4_latency_ms}ms</KvValue>
+                ) : (
+                  <NotMeasured caption="IPv4 latency not measured" />
+                )}
+              </KvRow>
+              <KvRow k="IPv6 AAAA record">
+                {deepAuditReport.dual_stack.has_ipv6 ? (
+                  <KvValue title={deepAuditReport.dual_stack.ipv6_addresses.join(", ")}>
+                    <span className="font-sans">{deepAuditReport.dual_stack.ipv6_addresses[0]}</span>
+                  </KvValue>
+                ) : (
+                  <NotMeasured caption="No AAAA record published" />
+                )}
+              </KvRow>
+              {deepAuditReport.dual_stack.ipv6_latency_ms != null ? (
+                <KvRow k="IPv6 latency">
+                  <KvValue>{deepAuditReport.dual_stack.ipv6_latency_ms}ms</KvValue>
+                </KvRow>
+              ) : null}
             </div>
             <p className="text-xs text-rh-muted leading-relaxed pt-2 border-t border-rh-line">
               {deepAuditReport.dual_stack.diagnosis}
@@ -281,7 +329,7 @@ export function DeepAuditView({
 
           {/* Pillar 2: sub-resource cascade and SPA mismatch */}
           <div className={`${PANEL} space-y-3`}>
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className={PILLAR_TITLE}>
                 <FileCode className="w-4 h-4 text-rh-muted" aria-hidden="true" />
                 <span>2. Sub-resource cascade (SPA and assets)</span>
@@ -295,22 +343,52 @@ export function DeepAuditView({
               </span>
             </div>
 
-            <div className="space-y-2 text-xs text-rh-text">
-              <div className={KV_ROW}>
-                <span className="text-rh-muted">Total assets probed</span>
-                <span className="text-rh-text tabular-nums">{deepAuditReport.subresources.total_discovered} files ({deepAuditReport.subresources.total_size_kb.toFixed(1)} KB)</span>
-              </div>
-              <div className={KV_ROW}>
-                <span className="text-rh-muted">Broken assets (4xx/5xx)</span>
-                <span className={`tabular-nums ${deepAuditReport.subresources.broken_count > 0 ? "text-rh-nogo font-semibold" : "text-rh-text"}`}>
+            <div className="text-xs text-rh-text">
+              <KvRow k="Total assets probed">
+                <KvValue>
+                  {deepAuditReport.subresources.total_discovered} files (
+                  {deepAuditReport.subresources.total_size_kb.toFixed(1)} KB)
+                </KvValue>
+              </KvRow>
+              <KvRow k="Broken assets (4xx/5xx)">
+                <KvValue
+                  tone={
+                    deepAuditReport.subresources.broken_count > 0
+                      ? "font-semibold text-rh-nogo"
+                      : undefined
+                  }
+                >
                   {deepAuditReport.subresources.broken_count}
-                </span>
-              </div>
-              <div className={KV_ROW}>
-                <span className="text-rh-muted">SPA fallback mismatch (JS served as HTML)</span>
-                <span className={`tabular-nums ${deepAuditReport.subresources.spa_fallback_mismatches > 0 ? "text-rh-nogo font-semibold" : "text-rh-text"}`}>
+                </KvValue>
+              </KvRow>
+              <KvRow k="SPA fallback mismatch (JS served as HTML)">
+                <KvValue
+                  tone={
+                    deepAuditReport.subresources.spa_fallback_mismatches > 0
+                      ? "font-semibold text-rh-nogo"
+                      : undefined
+                  }
+                >
                   {deepAuditReport.subresources.spa_fallback_mismatches}
-                </span>
+                </KvValue>
+              </KvRow>
+              <div className="pt-2">
+                <Meter
+                  share={
+                    deepAuditReport.subresources.total_discovered > 0
+                      ? deepAuditReport.subresources.successful_count /
+                        deepAuditReport.subresources.total_discovered
+                      : 0
+                  }
+                  tone={
+                    deepAuditReport.subresources.spa_fallback_mismatches > 0
+                      ? "nogo"
+                      : deepAuditReport.subresources.broken_count > 0
+                        ? "cond"
+                        : "go"
+                  }
+                  label={`Assets served correctly ${deepAuditReport.subresources.successful_count} of ${deepAuditReport.subresources.total_discovered}`}
+                />
               </div>
             </div>
             <p className="text-xs text-rh-muted leading-relaxed pt-2 border-t border-rh-line">
@@ -320,7 +398,7 @@ export function DeepAuditView({
 
           {/* Pillar 3: HTTP protocol matrix */}
           <div className={`${PANEL} space-y-3`}>
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className={PILLAR_TITLE}>
                 <Layers className="w-4 h-4 text-rh-muted" aria-hidden="true" />
                 <span>3. HTTP protocol matrix</span>
@@ -330,16 +408,17 @@ export function DeepAuditView({
               </span>
             </div>
 
-            <div className="space-y-2 text-xs">
+            <div className="text-xs">
               {deepAuditReport.protocol_matrix.protocols.map((p, idx) => (
-                <div key={idx} className="flex items-center justify-between gap-3 px-3 py-2 rounded-[6px] bg-rh-bg">
-                  <span className="font-semibold text-rh-text">{p.protocol}</span>
-                  <span className={`text-xs px-1.5 py-0.5 rounded-[6px] font-semibold tabular-nums ${
-                    p.supported ? "bg-rh-go/15 text-rh-go" : "bg-rh-raised text-rh-muted"
-                  }`}>
-                    {p.supported ? `Supported (${p.negotiation_time_ms}ms)` : "Unavailable"}
-                  </span>
-                </div>
+                <KvRow key={idx} k={p.protocol}>
+                  {p.supported ? (
+                    <KvValue tone="text-rh-go" title={`Negotiated in ${p.negotiation_time_ms}ms`}>
+                      <span className="font-sans">Supported</span> ({p.negotiation_time_ms}ms)
+                    </KvValue>
+                  ) : (
+                    <NotMeasured caption="Unavailable on this endpoint" />
+                  )}
+                </KvRow>
               ))}
             </div>
             <p className="text-xs text-rh-muted leading-relaxed pt-2 border-t border-rh-line">
@@ -349,7 +428,7 @@ export function DeepAuditView({
 
           {/* Pillar 4: TLS and certificate chain */}
           <div className={`${PANEL} space-y-3`}>
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className={PILLAR_TITLE}>
                 {deepAuditReport.tls_chain.is_https ? (
                   <Lock className="w-4 h-4 text-rh-go" aria-hidden="true" />
@@ -363,21 +442,55 @@ export function DeepAuditView({
               </span>
             </div>
 
-            <div className="space-y-2 text-xs text-rh-text">
-              <div className={KV_ROW}>
-                <span className="text-rh-muted">Cipher suite</span>
-                <span className="text-rh-text font-mono truncate max-w-[200px]" title={deepAuditReport.tls_chain.cipher}>{deepAuditReport.tls_chain.cipher}</span>
-              </div>
-              <div className={KV_ROW}>
-                <span className="text-rh-muted">Issuer</span>
-                <span className="text-rh-text text-right">{deepAuditReport.tls_chain.cert_issuer}</span>
-              </div>
-              <div className={KV_ROW}>
-                <span className="text-rh-muted">Intermediate chain</span>
-                <span className={deepAuditReport.tls_chain.is_intermediate_missing ? "text-rh-nogo font-semibold" : "text-rh-text"}>
-                  {deepAuditReport.tls_chain.is_intermediate_missing ? "Incomplete bundle" : "Complete"}
-                </span>
-              </div>
+            <div className="text-xs text-rh-text">
+              <KvRow k="Cipher suite" hint={deepAuditReport.tls_chain.cipher}>
+                <KvValue title={deepAuditReport.tls_chain.cipher}>
+                  <span className="font-sans">{deepAuditReport.tls_chain.cipher}</span>
+                </KvValue>
+              </KvRow>
+              <KvRow k="Issuer">
+                <KvValue>
+                  <span className="font-sans">{deepAuditReport.tls_chain.cert_issuer}</span>
+                </KvValue>
+              </KvRow>
+              <KvRow k="Intermediate chain">
+                <KvValue tone={deepAuditReport.tls_chain.is_intermediate_missing ? "font-semibold text-rh-nogo" : undefined}>
+                  <span className="font-sans">
+                    {deepAuditReport.tls_chain.is_intermediate_missing ? "Incomplete bundle" : "Complete"}
+                  </span>
+                </KvValue>
+              </KvRow>
+              {deepAuditReport.tls_chain.not_after ? (
+                <KvRow k="Certificate expires">
+                  <KvValue>
+                    <span className="font-sans">{deepAuditReport.tls_chain.not_after}</span>
+                  </KvValue>
+                </KvRow>
+              ) : (
+                <KvRow k="Certificate expires">
+                  <NotMeasured caption="Expiry not reported by this probe" />
+                </KvRow>
+              )}
+              {deepAuditReport.tls_chain.days_remaining != null ? (
+                <KvRow k="Days remaining">
+                  <KvValue>{deepAuditReport.tls_chain.days_remaining}</KvValue>
+                </KvRow>
+              ) : (
+                <KvRow k="Days remaining">
+                  <NotMeasured caption="Not computed — no expiry date returned" />
+                </KvRow>
+              )}
+              <KvRow k="OCSP stapling">
+                {deepAuditReport.tls_chain.ocsp_stapled == null ? (
+                  <NotMeasured caption="Not reported for this chain" />
+                ) : (
+                  <KvValue>
+                    <span className="font-sans">
+                      {deepAuditReport.tls_chain.ocsp_stapled ? "Stapled" : "Not stapled"}
+                    </span>
+                  </KvValue>
+                )}
+              </KvRow>
             </div>
             <p className="text-xs text-rh-muted leading-relaxed pt-2 border-t border-rh-line">
               {deepAuditReport.tls_chain.diagnosis}
@@ -386,7 +499,7 @@ export function DeepAuditView({
 
           {/* Pillar 5: CORS preflight */}
           <div className={`${PANEL} space-y-3`}>
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className={PILLAR_TITLE}>
                 <ShieldAlert className="w-4 h-4 text-rh-muted" aria-hidden="true" />
                 <span>5. CORS preflight boundary (OPTIONS)</span>
@@ -398,21 +511,56 @@ export function DeepAuditView({
               </span>
             </div>
 
-            <div className="space-y-2 text-xs text-rh-text">
-              <div className={KV_ROW}>
-                <span className="text-rh-muted">Allow-Origin</span>
-                <span className="text-rh-text font-mono break-all text-right">{deepAuditReport.cors_preflight.allow_origin || "None"}</span>
-              </div>
-              <div className={KV_ROW}>
-                <span className="text-rh-muted">Allow-Methods</span>
-                <span className="text-rh-text font-mono break-all text-right">{deepAuditReport.cors_preflight.allow_methods || "None"}</span>
-              </div>
-              <div className={KV_ROW}>
-                <span className="text-rh-muted">Preflight accepted</span>
-                <span className={deepAuditReport.cors_preflight.preflight_passed ? "text-rh-go font-semibold" : "text-rh-nogo font-semibold"}>
-                  {deepAuditReport.cors_preflight.preflight_passed ? "Yes (200/204)" : "No (blocked)"}
-                </span>
-              </div>
+            <div className="text-xs text-rh-text">
+              <KvRow k="Allow-Origin">
+                {deepAuditReport.cors_preflight.allow_origin ? (
+                  <KvValue>
+                    <span className="font-sans">{deepAuditReport.cors_preflight.allow_origin}</span>
+                  </KvValue>
+                ) : (
+                  <NotMeasured caption="Header absent from the preflight response" />
+                )}
+              </KvRow>
+              <KvRow k="Allow-Methods">
+                {deepAuditReport.cors_preflight.allow_methods ? (
+                  <KvValue>
+                    <span className="font-sans">{deepAuditReport.cors_preflight.allow_methods}</span>
+                  </KvValue>
+                ) : (
+                  <NotMeasured caption="Header absent from the preflight response" />
+                )}
+              </KvRow>
+              <KvRow k="Allow-Headers">
+                {deepAuditReport.cors_preflight.allow_headers ? (
+                  <KvValue>
+                    <span className="font-sans">{deepAuditReport.cors_preflight.allow_headers}</span>
+                  </KvValue>
+                ) : (
+                  <NotMeasured caption="Header absent from the preflight response" />
+                )}
+              </KvRow>
+              <KvRow k="Allow-Credentials">
+                {deepAuditReport.cors_preflight.allow_credentials ? (
+                  <KvValue>
+                    <span className="font-sans">{deepAuditReport.cors_preflight.allow_credentials}</span>
+                  </KvValue>
+                ) : (
+                  <NotMeasured caption="Header absent from the preflight response" />
+                )}
+              </KvRow>
+              <KvRow k="Preflight accepted">
+                <KvValue
+                  tone={
+                    deepAuditReport.cors_preflight.preflight_passed
+                      ? "font-semibold text-rh-go"
+                      : "font-semibold text-rh-nogo"
+                  }
+                >
+                  <span className="font-sans">
+                    {deepAuditReport.cors_preflight.preflight_passed ? "Yes (200/204)" : "No (blocked)"}
+                  </span>
+                </KvValue>
+              </KvRow>
             </div>
             <p className="text-xs text-rh-muted leading-relaxed pt-2 border-t border-rh-line">
               {deepAuditReport.cors_preflight.diagnosis}
@@ -421,7 +569,7 @@ export function DeepAuditView({
 
           {/* Pillar 6: MTU and packet size sweep */}
           <div className={`${PANEL} space-y-3`}>
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className={PILLAR_TITLE}>
                 <Flame className="w-4 h-4 text-rh-muted" aria-hidden="true" />
                 <span>6. MTU and packet black hole sweep</span>
@@ -433,13 +581,16 @@ export function DeepAuditView({
               </span>
             </div>
 
-            <div className="grid grid-cols-4 gap-2 text-center text-xs">
+            <div className="grid grid-cols-2 gap-2 text-center text-xs sm:grid-cols-4">
               {deepAuditReport.mtu_sweep.sweep_results.map((m, idx) => (
-                <div key={idx} className={`p-2 rounded-[6px] tabular-nums ${
+                <div key={idx} className={`min-w-0 space-y-1 rounded-[6px] p-2 tabular-nums ${
                   m.success ? "bg-rh-go/15 text-rh-go" : "bg-rh-nogo/15 text-rh-nogo"
                 }`}>
-                  <div className="font-semibold text-xs">{m.payload_bytes}B</div>
-                  <div className="text-xs text-rh-muted">{m.duration_ms}ms</div>
+                  <div className="flex min-w-0 items-center justify-center gap-1.5 text-xs font-semibold">
+                    <span className={`rh-dot rh-dot--${m.success ? "go" : "nogo"}`} aria-hidden="true" />
+                    <span className="min-w-0 truncate">{m.payload_bytes}B</span>
+                  </div>
+                  <div className="truncate text-xs text-rh-muted">{m.duration_ms}ms</div>
                 </div>
               ))}
             </div>

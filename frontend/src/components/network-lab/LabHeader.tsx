@@ -52,9 +52,10 @@ export function LabHeader({
   handleExportHar,
 }: LabHeaderProps) {
   return (
-    <div className="border-b border-rh-line bg-rh-surface px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 shrink-0">
-      <div className="flex items-center gap-3">
-        <div className="flex flex-wrap items-center gap-1 p-1 bg-rh-bg rounded-[10px] border border-rh-line">
+    <div className="border-b border-rh-line bg-rh-surface px-[var(--rh-pad-panel)] lg:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 shrink-0">
+      <div className="flex min-w-0 items-center gap-3">
+        {/* Tab rail: scrolls inside its own strip at 390px instead of pushing the page wide. */}
+        <div className="flex max-w-full items-center gap-1 overflow-x-auto p-1 bg-rh-bg rounded-[10px] border border-rh-line">
           <button
             id="tab-regress-stress"
             onClick={() => setActiveTab("regress")}
@@ -116,25 +117,30 @@ export function LabHeader({
         </div>
       </div>
 
-      <div className="flex items-center gap-3 flex-wrap">
-        <div className="flex items-center gap-2 px-3 py-1 rounded-[6px] bg-rh-surface border border-rh-line text-xs">
-          <Globe className="w-3.5 h-3.5 text-rh-muted" aria-hidden="true" />
-          <span className="text-rh-muted">Active URL</span>
-          <span className="text-rh-text font-mono truncate max-w-[18rem]">{target}</span>
+      <div className="flex min-w-0 items-center gap-2 sm:gap-3 flex-wrap">
+        <div className="flex min-w-0 max-w-full items-center gap-2 px-3 py-1 rounded-[6px] bg-rh-surface border border-rh-line text-xs">
+          <Globe className="w-3.5 h-3.5 shrink-0 text-rh-muted" aria-hidden="true" />
+          <span className="rh-eyebrow shrink-0">Active URL</span>
+          <span className="min-w-0 truncate font-mono text-rh-text" title={target}>
+            {target}
+          </span>
         </div>
 
         {/* Requester egress IP */}
         <div
-          className="flex items-center gap-1.5 px-3 py-1 rounded-[6px] bg-rh-surface border border-rh-line text-xs"
+          className="flex min-w-0 max-w-full items-center gap-1.5 rounded-[6px] border border-rh-line bg-rh-surface px-3 py-1 text-xs"
           title="Requester public egress IP. Add this IP to your target firewall or cloud security group allowlist for private network testing."
         >
-          <span className="text-rh-muted">Requester IP</span>
-          <span className="text-rh-text font-mono tabular-nums">{requesterIp || "unknown"}</span>
+          <span className="rh-eyebrow shrink-0">Requester IP</span>
+          <span className="min-w-0 truncate font-mono tabular-nums text-rh-text" title={requesterIp ?? undefined}>
+            {requesterIp || "—"}
+          </span>
+          {!requesterIp ? <span className="rh-eyebrow shrink-0 text-rh-faint">not reported</span> : null}
           <button
             type="button"
             disabled={!requesterIp}
             onClick={() => requesterIp && copyToClipboard(requesterIp, "probe-ip")}
-            className={`text-rh-muted hover:text-rh-text ml-1 p-1 rounded-[6px] cursor-pointer transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${FOCUS}`}
+            className={`ml-1 inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center self-center rounded-[6px] p-1 text-rh-muted transition-colors hover:text-rh-text disabled:cursor-not-allowed disabled:opacity-40 lg:min-h-0 lg:min-w-0 ${FOCUS}`}
             title="Copy IP for firewall allowlist"
             aria-label="Copy requester IP"
           >

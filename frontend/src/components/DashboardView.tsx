@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, type ReactNode } from "react";
+import { useCallback, useMemo } from "react";
 import {
   Activity,
   CheckCircle2,
@@ -22,6 +22,7 @@ import {
   targetLabel,
   targetsFrom,
   type GateLight,
+  type LedgerSummary,
   type TargetRow,
 } from "@/lib/dashboard";
 import { runId, ledgerVerdict, normalizeVerdict } from "@/lib/runs";
@@ -38,8 +39,17 @@ import { AgeStamp, EmptyState, Fact, FactList, Panel, Skeleton, formatAge, useNo
  * field; where a field is absent the panel says so instead of drawing a zero.
  */
 
-const BTN =
-  "inline-flex items-center gap-1.5 rounded-[6px] border border-rh-line bg-rh-raised px-2.5 py-1 text-xs font-medium text-rh-text transition-colors hover:bg-rh-line focus-visible:outline-2 focus-visible:outline-rh-primary disabled:cursor-not-allowed disabled:opacity-50";
+/**
+ * Touch floor shared by every control in this view: 44px tall below `sm` (390px is a supported
+ * width), the intrinsic compact height from `sm` up, where the pointer context matches the row
+ * rhythm the rest of the system uses.
+ */
+const TAP = "min-h-11 sm:min-h-0";
+
+const BTN = `inline-flex items-center gap-1.5 rounded-[6px] border border-rh-line bg-rh-raised px-2.5 py-1 text-xs font-medium text-rh-text transition-colors hover:bg-rh-line focus-visible:outline-2 focus-visible:outline-rh-primary disabled:cursor-not-allowed disabled:opacity-50 ${TAP}`;
+
+/** The same control without a border, for destinations inside panel heads and rows. */
+const BTN_GHOST = `inline-flex items-center gap-1.5 rounded-[6px] border border-rh-line px-2.5 py-1 text-xs font-medium text-rh-muted transition-colors hover:bg-rh-raised hover:text-rh-text focus-visible:outline-2 focus-visible:outline-rh-primary disabled:cursor-not-allowed disabled:opacity-50 ${TAP}`;
 
 type Focus = "gate" | "targets" | "evidence";
 
@@ -134,13 +144,19 @@ export default function DashboardView({ onSelectRun, onSelectScan, onOpenView }:
      * drives, because both are a single `animation` shorthand and the same node can only run one:
      * the wrapper fades the view in, the inner block keeps its first-data rise.
      */
-    <div className="rh-view-enter mx-auto flex w-full max-w-[1400px] flex-col gap-[var(--rh-gap)]">
+    <div className="rh-view-enter mx-auto flex w-full min-w-0 max-w-[1400px] flex-col gap-[var(--rh-gap)]">
       <div className={`flex min-w-0 flex-col gap-[var(--rh-gap)] ${reveal}`}>
       <Panel
         title="Release gate"
         note={summary.latest?.label}
         actions={
-          <>
+          /*
+           * `Panel` puts actions in a non-wrapping flex row, which at 390px would clip this group of
+           * five controls out of reach. Wrapping them here (rather than editing Panel, which every
+           * other view relies on) costs nothing on a wide screen, where they still sit on one line.
+           */
+          <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
+            <LiveCount activeRuns={summary.activeRuns} updating={runs.loading || scans.loading} />
             {prefs.showFreshness ? (
               <AgeStamp
                 ts={runs.ts ?? scans.ts}
@@ -169,7 +185,7 @@ export default function DashboardView({ onSelectRun, onSelectScan, onOpenView }:
                 </button>
               </>
             ) : null}
-          </>
+          </div>
         }
       >
         {loading ? (
@@ -220,14 +236,26 @@ export default function DashboardView({ onSelectRun, onSelectScan, onOpenView }:
         </Panel>
       ) : null}
 
+      {/* Single column at 390px; the two-up split only engages once both panels have room. */}
       <div
-        className={`grid gap-[var(--rh-gap)] ${
+        className={`grid grid-cols-1 gap-[var(--rh-gap)] ${
           prefs.reduceColumns ? "" : "lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]"
         }`}
       >
         <Panel
           title="Targets"
-          note={<span className="tnum">{`${summary.targetsWithRuns} of ${summary.targetsTotal} with a run`}</span>}
+          note={
+            /*
+             * The split count is only honest when the runs endpoint answered. If it did not, the rows
+             * the scans produced would print "0 of 3 with a run", which reads as uncovered targets
+             * rather than "nobody asked".
+             */
+            !runs.data && runs.error !== null ? (
+              <span className="text-rh-faint">with a run — the runs endpoint did not answer</span>
+            ) : (
+              <span className="tnum">{`${summary.targetsWithRuns} of ${summary.targetsTotal} with a run`}</span>
+            )
+          }
           flush
           className={focus === "targets" ? "ring-1 ring-rh-primary/30" : ""}
         >
@@ -240,13 +268,31 @@ export default function DashboardView({ onSelectRun, onSelectScan, onOpenView }:
               <EmptyState title="No targets yet" detail="Run a scan or an agent pass and the target shows up here." />
             </div>
           ) : (
-            <TargetTable
-              rows={rows}
-              now={now}
-              showFreshness={prefs.showFreshness}
-              onSelectRun={onSelectRun}
-              onSelectScan={onSelectScan}
-            />
+            <>
+              {/*
+               * One idiom, two shapes: at 390px a six-column table is either unreadable or a
+               * page-wide horizontal scroll, so the narrow view gets key/value rows per target and
+               * the table appears from `sm` up, where it can scroll inside the panel instead.
+               */}
+              <div className="p-[var(--rh-pad-panel)] sm:hidden">
+                <TargetList
+                  rows={rows}
+                  now={now}
+                  showFreshness={prefs.showFreshness}
+                  onSelectRun={onSelectRun}
+                  onSelectScan={onSelectScan}
+                />
+              </div>
+              <div className="hidden sm:block">
+                <TargetTable
+                  rows={rows}
+                  now={now}
+                  showFreshness={prefs.showFreshness}
+                  onSelectRun={onSelectRun}
+                  onSelectScan={onSelectScan}
+                />
+              </div>
+            </>
           )}
         </Panel>
 
@@ -276,55 +322,75 @@ export default function DashboardView({ onSelectRun, onSelectScan, onOpenView }:
           ) : null
         }
       >
-        {vulns.loading && !vulns.data ? (
+        {vulns.loading && !vulns.data && vulns.error === null ? (
           <Skeleton rows={3} />
-        ) : vulns.data && summary.verifiedOpen + summary.unverifiedOpen === 0 ? (
-          <p className="text-ui text-rh-muted">
-            No open findings across {summary.targetsTotal} target{summary.targetsTotal === 1 ? "" : "s"}.
-          </p>
         ) : (
-          <div className="flex flex-wrap gap-x-10 gap-y-3">
-            <FindingCount
-              icon={<ShieldAlert className="h-4 w-4 text-rh-nogo" aria-hidden="true" />}
-              value={summary.verifiedOpen}
-              label="Exploit demonstrated"
-            />
-            <FindingCount
-              icon={<ShieldQuestion className="h-4 w-4 text-rh-muted" aria-hidden="true" />}
-              value={summary.unverifiedOpen}
-              label="Rule match, unverified"
-            />
-            <FindingCount
-              icon={<XCircle className="h-4 w-4 text-rh-nogo" aria-hidden="true" />}
-              value={summary.failingScans}
-              label="Scans failing"
-            />
+          <div className="flex flex-wrap items-center gap-2">
+            {/*
+             * The findings count is only a number when the findings endpoint answered. Without it the
+             * severity stack is drawn as unknown, never as three zeroes an operator could trust. The
+             * skeleton therefore stops when the request *fails*, not only when it succeeds: a panel
+             * that spins forever on a dead endpoint reads as "still working" rather than "no answer".
+             */}
+            {vulns.data ? (
+              summary.verifiedOpen + summary.unverifiedOpen === 0 ? (
+                <p className="text-ui text-rh-muted">
+                  No open findings across {summary.targetsTotal} target{summary.targetsTotal === 1 ? "" : "s"}.
+                </p>
+              ) : (
+                <>
+                  <FindingCount tone="fail" glyph="✕" count={summary.verifiedOpen} label="Exploit demonstrated" />
+                  <FindingCount
+                    tone="neutral"
+                    glyph="?"
+                    count={summary.unverifiedOpen}
+                    label="Rule match, unverified"
+                  />
+                </>
+              )
+            ) : (
+              <UnknownMetric caption="open findings — the findings endpoint did not answer" />
+            )}
+            <FindingCount tone="warn" glyph="!" count={summary.failingScans} label="Scans failing" />
           </div>
         )}
       </Panel>
 
       {summary.awaitingSignOff.length > 0 ? (
         <Panel title="Awaiting sign-off" note="A verdict becomes a release decision when someone signs it">
-          <ul className="flex flex-col divide-y divide-rh-line/60">
+          {/*
+           * One key/value row per target: the verdict word is the value, so it is mono, tabular and
+           * right-aligned; the micro label sits left and the divider does the separation. The row is
+           * a flex column at 390px so the Review control keeps a full 44px hit area.
+           */}
+          <div className="flex flex-col">
             {summary.awaitingSignOff.map((row) => (
-              <li key={row.key} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-1.5">
-                <GateDot light={gateLight(row)} />
-                <span className="min-w-0 flex-1 truncate text-ui text-rh-text">{row.label}</span>
-                {/* A row whose verdict disappeared says so in words; it never renders as blank. */}
-                <span className="text-xs text-rh-muted">
-                  {row.verdict ? row.verdict.toLowerCase().replace("_", " ") : "not evaluated"}
-                </span>
-                {prefs.showFreshness && row.runTs ? (
-                  <span className="text-micro text-rh-faint tabular-nums">{formatAge(now - row.runTs)}</span>
-                ) : null}
-                {onOpenView ? (
-                  <button type="button" className={BTN} onClick={() => onOpenView("agent_history")}>
-                    Review
-                  </button>
-                ) : null}
-              </li>
+              <div key={row.key} className="rh-kv flex-wrap">
+                <div className="flex min-w-0 items-center gap-2">
+                  <GateDot light={gateLight(row)} />
+                  <span className="min-w-0 break-words text-ui text-rh-text">{row.label}</span>
+                  {prefs.showFreshness && row.runTs ? (
+                    <span className="rh-eyebrow tnum shrink-0">{formatAge(now - row.runTs)}</span>
+                  ) : null}
+                </div>
+                <div className="flex w-full min-w-0 items-center justify-between gap-3 sm:w-auto sm:justify-end">
+                  {/* A row whose verdict disappeared says so in words; it never renders as blank. */}
+                  <span className={row.verdict ? "rh-kv__v" : "text-xs text-rh-faint"}>
+                    {row.verdict ? row.verdict.toLowerCase().replace("_", " ") : "not evaluated"}
+                  </span>
+                  {onOpenView ? (
+                    <button
+                      type="button"
+                      className={`${BTN_GHOST} shrink-0`}
+                      onClick={() => onOpenView("agent_history")}
+                    >
+                      Review
+                    </button>
+                  ) : null}
+                </div>
+              </div>
             ))}
-          </ul>
+          </div>
         </Panel>
       ) : null}
       </div>
@@ -368,10 +434,14 @@ function GateBlock({
   const blockers = ledger?.blockers ?? [];
 
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex min-w-0 flex-col gap-3">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        {/*
+         * The decision block: colour plus glyph plus the word, never colour alone, and never saffron
+         * (that hue means "action" everywhere else in the product).
+         */}
         <div
-          className={`flex items-center gap-2.5 rounded-md border px-3.5 py-2 ${
+          className={`flex min-w-0 items-center gap-2.5 rounded-md border px-3.5 py-2 ${
             light === "go"
               ? "border-rh-go/40 bg-rh-go/10"
               : light === "conditional"
@@ -391,7 +461,7 @@ function GateBlock({
             <ShieldQuestion className="h-5 w-5 text-rh-muted" aria-hidden="true" />
           )}
           <span
-            className={`text-lg font-semibold tracking-[-0.015em] ${
+            className={`min-w-0 break-words text-lg font-semibold tracking-[-0.015em] ${
               light === "go"
                 ? "text-rh-go"
                 : light === "conditional"
@@ -406,8 +476,9 @@ function GateBlock({
         </div>
 
         <div className="min-w-0">
-          <p className="truncate text-ui font-semibold text-rh-text">{row.label}</p>
-          <p className="tnum text-xs text-rh-muted">
+          <p className="rh-eyebrow">Latest finished run</p>
+          <p className="min-w-0 break-words text-ui font-semibold text-rh-text">{row.label}</p>
+          <p className="tnum min-w-0 break-words text-xs text-rh-muted">
             {row.finishedRunTs
               ? `Run finished its pass ${formatAge(now - row.finishedRunTs)}`
               : "Run has no reported start time"}
@@ -415,14 +486,14 @@ function GateBlock({
           </p>
         </div>
 
-        <div className="ml-auto flex gap-1" role="group" aria-label="Which section to highlight">
+        <div className="ms-auto flex gap-1" role="group" aria-label="Which section to highlight">
           {FOCUS_OPTIONS.map((option) => (
             <button
               key={option.id}
               type="button"
               onClick={() => setPref("dashboardFocus", option.id)}
               aria-pressed={focus === option.id}
-              className={`rounded-[6px] border px-2 py-1 text-micro font-medium transition-colors focus-visible:outline-2 focus-visible:outline-rh-primary ${
+              className={`rounded-[6px] border px-3 py-1 text-micro font-medium transition-colors focus-visible:outline-2 focus-visible:outline-rh-primary ${TAP} ${
                 focus === option.id
                   ? "border-rh-primary/50 bg-rh-primary/12 text-rh-text"
                   : "border-rh-line text-rh-muted hover:bg-rh-raised hover:text-rh-text"
@@ -470,7 +541,7 @@ function GateBlock({
       </FactList>
 
       {blockers.length > 0 ? (
-        <ul className="flex flex-col gap-1.5 border-t border-rh-line pt-2.5">
+        <ul className="flex flex-col gap-2 border-t border-rh-line pt-3">
           {blockers.slice(0, 4).map((b, i) => (
             <li key={`${b.reason}-${i}`} className="flex gap-2 text-xs">
               <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-rh-cond" aria-hidden="true" />
@@ -510,6 +581,99 @@ function gateText(row: TargetRow, light: GateLight): string {
 // Targets table
 // ---------------------------------------------------------------------------
 
+/**
+ * Targets at 390px. The table's six columns do not fit a phone without pushing the page sideways, so
+ * the same `TargetRow` is rendered as key/value rows instead: target and gate light on the left, the
+ * mono tabular figures on the right, one hairline per target. Identical data, no new fields.
+ */
+function TargetList({
+  rows,
+  now,
+  showFreshness,
+  onSelectRun,
+  onSelectScan,
+}: {
+  rows: TargetRow[];
+  now: number;
+  showFreshness: boolean;
+  onSelectRun?: (id: string) => void;
+  onSelectScan?: (id: string) => void;
+}) {
+  return (
+    <div className="flex flex-col">
+      {rows.slice(0, 12).map((row) => {
+        const light = gateLight(row);
+        const id = row.run ? runId(row.run) : null;
+        return (
+          // `.rh-kv` sets its own 8px vertical padding unlayered, so the row rhythm comes from the
+          // design system rather than a utility; `flex-wrap` lets the metric group drop under the
+          // target name when 390px cannot hold them side by side.
+          <div key={row.key} className="rh-kv flex-wrap">
+            <div className="flex min-w-0 items-center gap-2">
+              <GateDot light={light} />
+              <button
+                type="button"
+                className={`min-w-0 break-words text-left text-ui text-rh-text focus-visible:outline-2 focus-visible:outline-rh-primary disabled:cursor-default disabled:text-rh-muted ${TAP}`}
+                disabled={!id || !onSelectRun}
+                onClick={() => id && onSelectRun?.(id)}
+                title={row.target}
+              >
+                {row.label}
+              </button>
+            </div>
+
+            {/* The metric group takes the second line at 390px and joins the name's line from `sm`. */}
+            <div className="flex w-full min-w-0 flex-wrap items-center gap-x-3 gap-y-1 sm:w-auto sm:justify-end">
+              <span className="rh-kv__v">
+                {light === "unknown" ? "no verdict" : light.replace("_", " ")}
+              </span>
+              {row.score === null ? (
+                <UnknownMetric caption="no score reported" />
+              ) : (
+                <span className="rh-kv__v">{row.score}</span>
+              )}
+              {row.defects === null ? (
+                <UnknownMetric caption="defects not reported" />
+              ) : (
+                // Tone goes on an inner element: `.rh-kv__v` is unlayered, so a text-colour utility
+                // on the same node would lose the cascade and never show.
+                <span className="rh-kv__v">
+                  {row.defects > 0 ? <span className="text-rh-nogo">{row.defects}</span> : row.defects}
+                </span>
+              )}
+              {/* A real zero: the findings feed answered and this target has nothing open. */}
+              <span className="rh-kv__v">
+                {row.openVulns}
+                {row.verifiedOpen > 0 ? <span className="text-rh-nogo"> ·{row.verifiedOpen}</span> : null}
+              </span>
+              {showFreshness && row.lastSeen ? (
+                <span className="rh-kv__v">
+                  <span className="inline-flex items-center gap-1 text-rh-faint">
+                    <Clock className="h-3 w-3" aria-hidden="true" />
+                    {formatAge(now - row.lastSeen)}
+                  </span>
+                </span>
+              ) : null}
+            </div>
+
+            {row.active ? (
+              <span className="rh-live text-micro text-rh-primary">running</span>
+            ) : row.scan && !row.run && onSelectScan ? (
+              <button
+                type="button"
+                className={`-mx-2 px-2 py-2 text-micro text-rh-faint underline-offset-2 hover:text-rh-text hover:underline focus-visible:outline-2 focus-visible:outline-rh-primary ${TAP}`}
+                onClick={() => row.scan && onSelectScan(row.scan.id)}
+              >
+                {row.scan.verdict.toLowerCase()} scan
+              </button>
+            ) : null}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 function TargetTable({
   rows,
   now,
@@ -525,7 +689,8 @@ function TargetTable({
 }) {
   return (
     <div className="overflow-x-auto">
-      <table className="w-full border-collapse text-left">
+      {/* Fixed floor so the columns never crush into unreadability; the panel scrolls, the page does not. */}
+      <table className="w-full min-w-[620px] border-collapse text-left">
         <thead>
           <tr className="border-b border-rh-line text-micro text-rh-faint">
             <th scope="col" className="py-1.5 pl-[var(--rh-pad-panel)] pr-2 text-left font-medium">
@@ -591,17 +756,18 @@ function TargetTable({
                     </span>
                   </span>
                 </td>
-                <td className="px-2 py-0 text-right text-ui text-rh-text tabular-nums">
-                  {row.score === null ? <span className="text-rh-faint">n/a</span> : row.score}
+                <td className="px-2 py-1 text-right text-ui text-rh-text tabular-nums">
+                  {/* An unmeasured score is an unknown, so it is drawn as one instead of "n/a". */}
+                  {row.score === null ? <UnknownMetric caption="no score" /> : row.score}
                 </td>
-                <td className="px-2 py-0 text-right text-ui tabular-nums">
+                <td className="px-2 py-1 text-right text-ui tabular-nums">
                   {row.defects === null ? (
-                    <span className="text-rh-faint">n/r</span>
+                    <UnknownMetric caption="not reported" />
                   ) : (
                     <span className={row.defects > 0 ? "text-rh-nogo" : "text-rh-muted"}>{row.defects}</span>
                   )}
                 </td>
-                <td className="px-2 py-0 text-right text-ui tabular-nums">
+                <td className="px-2 py-1 text-right text-ui tabular-nums">
                   {row.openVulns === 0 ? (
                     <span className="text-rh-muted">0</span>
                   ) : (
@@ -628,21 +794,44 @@ function TargetTable({
   );
 }
 
+/**
+ * Gate light as an 8px dot. The conditional dot keeps its hatch so the state survives a greyscale
+ * print or a colour-blind display; "unknown" stays the neutral token, never a verdict colour.
+ */
 function GateDot({ light }: { light: GateLight }) {
   const tone =
     light === "go"
-      ? "bg-rh-go"
+      ? "rh-dot--go"
       : light === "conditional"
-        ? "rh-hatch bg-rh-cond"
+        ? "rh-dot--cond rh-hatch"
         : light === "no_go"
-          ? "bg-rh-nogo"
-          : "bg-rh-line-strong";
-  return <span className={`inline-block h-2 w-2 shrink-0 rounded-full ${tone}`} aria-hidden="true" />;
+          ? "rh-dot--nogo"
+          : "";
+  return <span className={`rh-dot ${tone}`} aria-hidden="true" />;
+}
+
+/**
+ * What the machine is doing right now. Counts come from props (`activeRuns` is a rollup of the run
+ * statuses); nothing here infers a queue the backend did not report.
+ */
+function LiveCount({ activeRuns, updating }: { activeRuns: number; updating: boolean }) {
+  return (
+    <span
+      className="rh-queued"
+      title={activeRuns ? "Agent runs the backend is executing right now" : "No agent run is executing"}
+    >
+      <span className={`rh-dot ${activeRuns ? "rh-dot--running" : "rh-dot--info"}`} aria-hidden="true" />
+      {activeRuns ? `${activeRuns} running` : updating ? "refreshing" : "idle"}
+    </span>
+  );
 }
 
 // ---------------------------------------------------------------------------
 // Evidence integrity
 // ---------------------------------------------------------------------------
+
+/** One pillar of a ledger, exactly as `ledgerSummary` reports it. */
+type LedgerPillar = LedgerSummary["pillars"][number];
 
 function EvidenceBlock({ row }: { row: TargetRow | null }) {
   const ledger = ledgerSummary(row?.finishedRun ?? row?.run ?? null);
@@ -665,47 +854,73 @@ function EvidenceBlock({ row }: { row: TargetRow | null }) {
   const pillars = ledger.pillars;
   if (pillars.length === 0) {
     return (
-      <EmptyState
-        title="No pillar was evaluated"
-        detail={ledger.basis ?? "The backend reported no conclusive results, so it scored no pillar."}
-      />
+      <div className="flex flex-col gap-3">
+        <UnknownMetric caption="pillars — this run evaluated none" />
+        <p className="text-micro leading-relaxed text-rh-faint">
+          No pillar was evaluated. {ledger.basis ?? "The backend reported no conclusive results, so it scored no pillar."}
+        </p>
+      </div>
     );
   }
+  const tally = pillarTally(pillars);
 
   return (
-    <div className="flex flex-col gap-1">
-      {pillars.map((p) => {
-        const unevaluated = p.score === null || p.status === "not_evaluated";
-        const tone =
-          p.status === "pass"
-            ? "bg-rh-go"
-            : p.status === "fail"
-              ? "bg-rh-nogo"
-              : p.status === "partial"
-                ? "bg-rh-cond"
-                : "bg-rh-line-strong";
-        return (
-          <div key={p.id} className="flex items-center gap-3 py-1">
-            <span className="w-[112px] shrink-0 truncate text-xs text-rh-text" title={p.claim || p.name}>
-              {p.name}
-            </span>
-            <span className="relative h-1.5 min-w-[60px] flex-1 overflow-hidden rounded-full bg-rh-raised">
+    <div className="flex min-w-0 flex-col gap-2">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <span className="rh-eyebrow">Pillars of this run</span>
+        <span className="flex flex-wrap gap-1.5">
+          <TallyChip tone="pass" glyph="✓" count={tally.pass} label="pass" />
+          <TallyChip tone="warn" glyph="!" count={tally.warn} label="warn" />
+          <TallyChip tone="fail" glyph="✕" count={tally.fail} label="fail" />
+          {tally.unevaluated > 0 ? (
+            <TallyChip tone="neutral" glyph="—" count={tally.unevaluated} label="not evaluated" />
+          ) : null}
+        </span>
+      </div>
+
+      {/* Pillar per key/value row: micro label left, mono tabular score right, hairline between. */}
+      <div className="min-w-0">
+        {pillars.map((p) => {
+          const unevaluated = p.score === null || p.status === "not_evaluated";
+          const tone =
+            p.status === "pass"
+              ? "rh-bar__fill--go"
+              : p.status === "fail"
+                ? "rh-bar__fill--nogo"
+                : p.status === "partial"
+                  ? "rh-bar__fill--cond"
+                  : "";
+          return (
+            <div key={p.id} className="rh-kv">
+              <span className="rh-kv__k min-w-0 break-words" title={p.claim || p.name}>
+                {p.name}
+              </span>
               <span
-                className={`absolute inset-y-0 left-0 rounded-full ${tone}`}
-                style={{ width: `${unevaluated ? 0 : Math.max(2, Math.min(100, p.score ?? 0))}%` }}
-              />
-            </span>
-            <span
-              className={`w-[86px] shrink-0 text-right text-xs tabular-nums ${
-                unevaluated ? "text-rh-faint" : "text-rh-text"
-              }`}
-            >
-              {unevaluated ? "not evaluated" : p.score}
-            </span>
-          </div>
-        );
-      })}
-      <p className="pt-1.5 text-micro leading-relaxed text-rh-faint">
+                className="rh-bar mx-auto hidden min-w-[60px] flex-1 sm:mx-0 sm:block"
+                role="presentation"
+                title={unevaluated ? "No score, so nothing to draw" : `Score ${p.score} of 100`}
+              >
+                <span
+                  className={`rh-bar__fill ${tone}`}
+                  style={{ width: `${unevaluated ? 0 : Math.max(2, Math.min(100, p.score ?? 0))}%` }}
+                />
+              </span>
+              {unevaluated ? (
+                <span className="rh-ne max-w-full">
+                  <span className="rh-ne__value" aria-hidden="true">
+                    —
+                  </span>
+                  <span className="rh-ne__caption break-words">not evaluated</span>
+                </span>
+              ) : (
+                <span className="rh-kv__v">{p.score}</span>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      <p className="pt-1 text-micro leading-relaxed text-rh-faint">
         A bar is drawn only where the backend returned a score. &ldquo;Not evaluated&rdquo; means the run
         gathered nothing conclusive for that pillar, so there is nothing to draw.
       </p>
@@ -713,12 +928,97 @@ function EvidenceBlock({ row }: { row: TargetRow | null }) {
   );
 }
 
-function FindingCount({ icon, value, label }: { icon: ReactNode; value: number; label: string }) {
+/**
+ * One severity of the open-findings stack as a verdict chip: solid glyph square, tabular count,
+ * then the words. Tone is chosen by the caller from what the number *means* (a demonstrated exploit
+ * is a failure, a rule match is not), and the count itself is never recomputed here.
+ */
+function FindingCount({
+  tone,
+  glyph,
+  count,
+  label,
+}: {
+  tone: "pass" | "warn" | "fail" | "neutral";
+  glyph: string;
+  count: number;
+  label: string;
+}) {
   return (
-    <div className="flex items-baseline gap-2">
-      <span className="translate-y-0.5">{icon}</span>
-      <span className="text-xl font-semibold tabular-nums text-rh-text">{value}</span>
-      <span className="text-xs text-rh-muted">{label}</span>
-    </div>
+    <span className={`rh-vchip rh-vchip--${tone}`} title={label}>
+      <span className="g" aria-hidden="true">
+        {glyph}
+      </span>
+      <span className="tnum">{count}</span>
+      {/* `.rh-vchip` pins `white-space: nowrap` unlayered, so the words have to be released on a
+          child or a long label pushes the chip past a 390px viewport. The label keeps the chip's
+          own ink on purpose: the colour is part of what the number means. */}
+      <span className="whitespace-normal break-words">{label}</span>
+    </span>
+  );
+}
+
+/**
+ * The run-result summary: how the newest run's pillars split across pass / warn / fail.
+ *
+ * The buckets follow the same nullability the pillar rows below already use — a pillar with no score
+ * or an explicit `not_evaluated` status is counted as unevaluated, never as a pass or a fail. That is
+ * a presentation grouping only: no verdict is created here.
+ */
+function pillarTally(pillars: LedgerPillar[]): { pass: number; warn: number; fail: number; unevaluated: number } {
+  return pillars.reduce(
+    (acc, p) => {
+      const bucket =
+        p.score === null || p.status === "not_evaluated"
+          ? "unevaluated"
+          : p.status === "pass"
+            ? "pass"
+            : p.status === "fail"
+              ? "fail"
+              : "warn";
+      acc[bucket] += 1;
+      return acc;
+    },
+    { pass: 0, warn: 0, fail: 0, unevaluated: 0 }
+  );
+}
+
+/** One bucket of the summary: solid glyph square, tabular count, one word. */
+function TallyChip({
+  tone,
+  glyph,
+  count,
+  label,
+}: {
+  tone: "pass" | "warn" | "fail" | "neutral";
+  glyph: string;
+  count: number;
+  label: string;
+}) {
+  return (
+    <span className={`rh-vchip rh-vchip--${tone}`} title={`${count} pillar${count === 1 ? "" : "s"} ${label}`}>
+      <span className="g" aria-hidden="true">
+        {glyph}
+      </span>
+      <span className="tnum">{count}</span>
+      <span className="rh-eyebrow">{label}</span>
+    </span>
+  );
+}
+
+/**
+ * A metric this deployment has no measurement for. The em dash is the value; the caption is the
+ * reason, and it always comes from the caller's own knowledge of the data, never a guess.
+ */
+function UnknownMetric({ caption }: { caption: string }) {
+  return (
+    // `max-w-full` and the caption's wrapping are load-bearing: `.rh-ne` is unlayered CSS, so the
+    // width utilities cannot reach it, and an explanatory caption must never widen a 390px panel.
+    <span className="rh-ne max-w-full">
+      <span className="rh-ne__value" aria-hidden="true">
+        —
+      </span>
+      <span className="rh-ne__caption break-words">{caption}</span>
+    </span>
   );
 }

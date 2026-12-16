@@ -76,3 +76,117 @@ describe("NetworkLabView regressive lab", () => {
     expect(screen.queryByRole("button", { name: /Run regressive test/ })).toBeNull();
   });
 });
+
+const REGRESS_REPORT = {
+  target: "https://example.com",
+  total_iterations: 2,
+  successful_iterations: 2,
+  failed_iterations: 0,
+  availability_percentage: 100,
+  avg_latency_ms: 40,
+  p50_latency_ms: 40,
+  p90_latency_ms: 44,
+  p99_latency_ms: 45,
+  min_latency_ms: 38,
+  max_latency_ms: 45,
+  jitter_ms: 6,
+  status_distribution: { "200": 2 },
+  iterations: [],
+  diagnosis: {
+    flakiness_detected: false,
+    root_cause_type: "STABLE",
+    severity: "STABLE",
+    title: "Endpoint is stable",
+    summary: "Both iterations returned 200.",
+    how_agent_found_it: [],
+    technical_breakdown: [],
+    reproduction_curl: "curl https://example.com",
+    remediation_checklist: [],
+  },
+};
+
+function queueSnapshot(queued: number) {
+  return {
+    section: "network_lab",
+    label: "Network Lab",
+    queue: Array.from({ length: queued }, (_, i) => ({
+      id: `t-${i}`,
+      section: "network_lab",
+      title: "Regressive test",
+      target: "https://example.com",
+      kind: "network_regress",
+      actor: "user",
+      sequence: i,
+      status: "queued",
+      created_at: "2026-01-01T00:00:00Z",
+    })),
+    running: [],
+    history: [],
+    policy: {
+      user_concurrent_sections: 1,
+      agent_simultaneous_sections: false,
+      active_user_section: null,
+      active_user_task_id: null,
+      active_agent_sections: [],
+    },
+  };
+}
+
+describe("Network Lab subbar (REVAMP PHASE 5)", () => {
+  it("shows the view title and an honest count of what has been measured", () => {
+    vi.mocked(apiRequest).mockImplementation(((url: string) =>
+      Promise.resolve({ ok: false, error: "not mocked" })) as unknown as typeof apiRequest);
+
+    const { container } = render(<NetworkLabView initialTarget="https://example.com" />);
+
+    const heading = screen.getByRole("heading", { name: "Network Lab" });
+    expect(heading.tagName).toBe("H2");
+    expect(heading.textContent).toBe("Network Lab");
+
+    // Nothing fetched yet, so the chip must say 0 of 4 rather than hide or fake a number.
+    expect(screen.getByText("0 of 4 probes measured")).toBeDefined();
+
+    // The one muted line states what the view holds; it makes no claim about results.
+    expect(screen.getByText("Measured probes against one target")).toBeDefined();
+
+    // The shared subbar, not a bespoke one: same 44px bar as every other view.
+    const bar = heading.parentElement?.parentElement;
+    expect(bar?.className).toContain("min-h-11");
+    expect(container.querySelector(".rh-queued")).toBeNull();
+  });
+
+  it("counts a measurement once the backend returns one", async () => {
+    vi.mocked(apiRequest).mockImplementation(((url: string) => {
+      if (url === "/api/network/regress") {
+        return Promise.resolve({ ok: true, data: REGRESS_REPORT });
+      }
+      return Promise.resolve({ ok: false, error: "not mocked" });
+    }) as unknown as typeof apiRequest);
+
+    render(<NetworkLabView initialTarget="https://example.com" />);
+    fireEvent.click(screen.getByRole("button", { name: /Run regressive test/ }));
+
+    expect(await screen.findByText("1 of 4 probes measured")).toBeDefined();
+    // The KPI card now holds measured values instead of the not-evaluated cell.
+    expect(screen.getAllByText("100.0%").length).toBeGreaterThan(0);
+  });
+
+  it("marks queued lab work with the queued pill only when the queue holds a task", async () => {
+    vi.mocked(apiRequest).mockImplementation(((url: string) => {
+      if (url === "/api/sections/network_lab/tasks") {
+        return Promise.resolve({ ok: true, data: queueSnapshot(2) });
+      }
+      return Promise.resolve({ ok: false, error: "not mocked" });
+    }) as unknown as typeof apiRequest);
+
+    const { container } = render(<NetworkLabView initialTarget="https://example.com" />);
+
+    const pill = await waitFor(() => {
+      const el = container.querySelector(".rh-queued");
+      if (!el) throw new Error("queued pill not rendered");
+      return el;
+    });
+    expect(pill.textContent).toContain("2");
+    expect(pill.querySelector(".rh-dot--running")).not.toBeNull();
+  });
+});

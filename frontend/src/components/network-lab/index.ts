@@ -1,4 +1,5 @@
 export * from "./types";
+export * from "./LabBits";
 export * from "./harExport";
 export * from "./LabHeader";
 export * from "./RegressConfigPanel";

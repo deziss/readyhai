@@ -29,7 +29,8 @@ import {
 } from "lucide-react";
 import type { ScanSummary, ScanDetail } from "@/types/scans";
 import { TimeRangeFilter, useNowTick, withinTimeRange, type TimeRangeId } from "./TimeRangeFilter";
-import { toneChipClasses } from "@/lib/tone";
+import { TONE_LETTER, severityTone, toneChipClasses } from "@/lib/tone";
+import { ViewSubbar } from "./ViewSubbar";
 import type { SectionTask } from "@/types/sectionQueue";
 import { apiRequest, notify, useApiTokenVersion } from "@/lib/api";
 import { copyTextSafely } from "@/lib/clipboard";
@@ -334,49 +335,65 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
 
   const sentence = (v: string) => (v ? v.charAt(0).toUpperCase() + v.slice(1) : v);
   const focusRing = "focus-visible:outline-2 focus-visible:outline-rh-primary";
+
+  /**
+   * Comp 02 `.vchip`: a row's aggregate result as colour + solid glyph + word. The tone comes from
+   * severityTone applied to the canonical value; call sites pass the backend's own status word.
+   */
+  const summaryChip = (value: string, word: string) => {
+    const tone = severityTone(value);
+    const mod = tone === "go" ? "--pass" : tone === "cond" ? "--warn" : tone === "nogo" ? "--fail" : "--neutral";
+    return (
+      <span className={`rh-vchip rh-vchip${mod}`}>
+        <span className="g" aria-hidden="true">
+          {TONE_LETTER[tone]}
+        </span>
+        {word}
+      </span>
+    );
+  };
+
   const inputRing =
     "focus:outline-none focus-visible:border-rh-primary focus-visible:ring-1 focus-visible:ring-rh-primary";
   const criticalCount = selectedScanDetail?.findings?.filter((f) => f.severity === "critical").length || 0;
 
   return (
     <div className="flex-1 flex flex-col min-h-0 bg-rh-bg overflow-hidden">
-      {/* Breadcrumb and actions */}
-      <div className="min-h-12 px-6 py-2 border-b border-rh-line bg-rh-surface flex flex-wrap items-center justify-between gap-2 text-xs text-rh-muted shrink-0">
-        <div className="flex items-center gap-2 flex-wrap">
-          <ShieldCheck className="w-4 h-4 text-rh-muted" aria-hidden="true" />
-          <h2 className="text-rh-text font-semibold text-sm">Security and codebase audits</h2>
-          <span aria-hidden="true">/</span>
-          <span>Static scans and SAST sessions</span>
-          <span className="ml-2 px-2 py-0.5 rounded-[6px] bg-rh-raised text-rh-muted text-xs tabular-nums">
-            {scans.length} {scans.length === 1 ? "session" : "sessions"} recorded
-          </span>
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            id="btn-open-scan-modal"
-            onClick={() => setShowScanModal(true)}
-            className={`flex items-center gap-2 px-3.5 py-1.5 rounded-[6px] bg-rh-primary hover:bg-rh-primary-hover text-rh-bg text-xs font-semibold transition-colors cursor-pointer ${focusRing}`}
-          >
-            <Play className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
-            <span>Scan repository</span>
-          </button>
-          <button
-            type="button"
-            onClick={fetchScans}
-            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-[6px] bg-rh-raised hover:bg-rh-line text-rh-text transition-colors cursor-pointer text-xs ${focusRing}`}
-            title="Refresh scans"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${isLoadingList ? "animate-spin" : ""}`} aria-hidden="true" />
-            <span>Refresh</span>
-          </button>
-        </div>
-      </div>
+      {/* Shared view subbar: same buttons, classNames and ids, just moved into `actions`. */}
+      <ViewSubbar
+        icon={ShieldCheck}
+        title="Scans"
+        description="Static scans and SAST sessions"
+        count={scans.length}
+        countNoun="session"
+        actions={
+          <>
+            <button
+              type="button"
+              id="btn-open-scan-modal"
+              onClick={() => setShowScanModal(true)}
+              className={`flex items-center gap-2 px-3.5 py-1.5 rounded-[6px] bg-rh-primary hover:bg-rh-primary-hover text-rh-bg text-xs font-semibold transition-colors cursor-pointer ${focusRing}`}
+            >
+              <Play className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
+              <span>Scan repository</span>
+            </button>
+            <button
+              type="button"
+              onClick={fetchScans}
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-[6px] bg-rh-raised hover:bg-rh-line text-rh-text transition-colors cursor-pointer text-xs ${focusRing}`}
+              title="Refresh scans"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isLoadingList ? "animate-spin" : ""}`} aria-hidden="true" />
+              <span>Refresh</span>
+            </button>
+          </>
+        }
+      />
 
-      {/* Master-detail split */}
-      <div className="flex-1 flex min-h-0 overflow-hidden">
+      {/* Master-detail split: stacked at phone width so nothing forces a page-level horizontal scroll. */}
+      <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
         {/* Sessions list */}
-        <div className="w-80 lg:w-96 border-r border-rh-line bg-rh-surface flex flex-col shrink-0 min-h-0">
+        <div className="h-[45%] max-h-[45%] lg:h-auto lg:max-h-none lg:w-80 xl:w-96 border-b lg:border-b-0 lg:border-r border-rh-line bg-rh-surface flex flex-col shrink-0 min-h-0 min-w-0">
           <div className="p-3 border-b border-rh-line space-y-2.5 shrink-0">
             <button
               type="button"
@@ -518,9 +535,18 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
                         </div>
                       </div>
                       <div className="shrink-0 flex flex-col items-end gap-1">
-                        {scan.state === "queued" || scan.state === "running" ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[6px] text-xs font-semibold bg-rh-info/15 text-rh-info">
-                            <RefreshCw className="w-3 h-3 animate-spin" aria-hidden="true" /> {sentence(scan.state)}
+                        {scan.state === "queued" ? (
+                          // Queued has no verdict yet and no colour: the dashed hollow pill is the comp's only queue state.
+                          <span className="rh-queued">Queued</span>
+                        ) : scan.state === "running" ? (
+                          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-rh-text">
+                            <span className="rh-dot rh-dot--running" aria-hidden="true" />
+                            running
+                          </span>
+                        ) : scan.state === "error" ? (
+                          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-rh-nogo">
+                            <span className="rh-dot rh-dot--nogo" aria-hidden="true" />
+                            error
                           </span>
                         ) : (
                           getVerdictBadge(scan.verdict)
@@ -528,6 +554,17 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
                         <span className="text-xs text-rh-muted tabular-nums">{scan.findings_count} findings</span>
                       </div>
                     </div>
+
+                    {scan.state === "error" ? (
+                      // Inline reason instead of a banner: this row failed and the row says why. An
+                      // empty reasons list is reported as unrecorded, never as a made-up reason.
+                      <div className="rh-rowmsg mt-2 min-w-0">
+                        <span>failed:</span>
+                        <code className="min-w-0 break-words">
+                          {scan.reasons && scan.reasons.length > 0 ? scan.reasons[0] : "no reason recorded by the backend"}
+                        </code>
+                      </div>
+                    ) : null}
 
                     <div className="flex items-center justify-between mt-2.5 pt-2 border-t border-rh-line text-xs text-rh-muted">
                       <div className="flex items-center gap-1">
@@ -543,7 +580,7 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
                         <button
                           type="button"
                           onClick={(e) => handleDelete(scan.id, e)}
-                          className={`text-rh-muted hover:text-rh-nogo transition-colors p-1.5 rounded-[6px] cursor-pointer ${focusRing}`}
+                          className={`min-h-11 min-w-11 inline-flex items-center justify-center text-rh-muted hover:text-rh-nogo transition-colors p-1.5 rounded-[6px] cursor-pointer ${focusRing}`}
                           title="Delete scan"
                           aria-label={`Delete scan ${scan.id}`}
                         >
@@ -559,7 +596,7 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
         </div>
 
         {/* Scan inspector */}
-        <div className="flex-1 flex flex-col bg-rh-bg min-h-0 overflow-y-auto">
+        <div className="flex-1 flex flex-col bg-rh-bg min-h-0 min-w-0 overflow-y-auto">
           <div className="px-6 pt-5 pb-2 max-w-6xl w-full mx-auto space-y-3 shrink-0">
             <form
               onSubmit={(e) => {
@@ -669,7 +706,7 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
                       <button
                         type="button"
                         onClick={() => handleCopy(selectedScanDetail.id, "id")}
-                        className={`text-rh-muted hover:text-rh-text cursor-pointer p-1 rounded-[6px] ${focusRing}`}
+                        className={`min-h-11 min-w-11 inline-flex items-center justify-center text-rh-muted hover:text-rh-text cursor-pointer p-1 rounded-[6px] ${focusRing}`}
                         title="Copy session ID"
                         aria-label="Copy session ID"
                       >
@@ -686,7 +723,7 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
                       <button
                         type="button"
                         onClick={() => handleCopy(selectedScanDetail.target.raw, "target")}
-                        className={`text-rh-muted hover:text-rh-text cursor-pointer p-1 rounded-[6px] shrink-0 ${focusRing}`}
+                        className={`min-h-11 min-w-11 inline-flex items-center justify-center text-rh-muted hover:text-rh-text cursor-pointer p-1 rounded-[6px] shrink-0 ${focusRing}`}
                         title="Copy target URL"
                         aria-label="Copy target URL"
                       >
@@ -989,21 +1026,21 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
                       <p className="mt-1">Start a new scan to see which security checks ran.</p>
                     </div>
                   ) : (
-                    <div className="min-h-0 max-h-[70vh] overflow-auto">
-                      <table className="w-full text-xs">
+                    <div className="min-h-0 max-h-[70vh] overflow-x-auto overflow-y-auto">
+                      <table className="w-full min-w-[34rem] text-xs">
                         <thead>
                           <tr className="text-left text-rh-muted">
                             <th scope="col" className="sticky top-0 z-10 bg-rh-raised px-4 py-2.5 font-semibold">
                               Security check
                             </th>
-                            <th scope="col" className="sticky top-0 z-10 bg-rh-raised px-4 py-2.5 font-semibold text-right">
+                            <th scope="col" className="sticky top-0 z-10 bg-rh-raised px-4 py-2.5 font-semibold text-right tabular-nums">
                               Duration
                             </th>
-                            <th scope="col" className="sticky top-0 z-10 bg-rh-raised px-4 py-2.5 font-semibold text-right">
+                            <th scope="col" className="sticky top-0 z-10 bg-rh-raised px-4 py-2.5 font-semibold text-right tabular-nums">
                               Findings
                             </th>
                             <th scope="col" className="sticky top-0 z-10 bg-rh-raised px-4 py-2.5 font-semibold text-right">
-                              State
+                              Result
                             </th>
                           </tr>
                         </thead>
@@ -1011,41 +1048,51 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
                           {selectedScanDetail.checks.map((chk) => {
                             const state = chk.status?.state || "unknown";
                             const isPassed = state === "passed";
-                            const isFailed = state === "failed";
+                            const isFailed = state === "failed" || state === "errored";
+                            const statusWord = isFailed && state === "errored" ? "Errored" : isFailed ? "Failed" : sentence(state);
                             return (
-                              <tr key={chk.id} className="hover:bg-rh-raised transition-colors">
-                                <td className="px-4 py-3 align-top">
-                                  <div className="font-semibold text-rh-text flex items-center gap-2 flex-wrap">
-                                    <span>{chk.title}</span>
-                                    <span className="text-xs text-rh-muted font-mono font-normal">{chk.id}</span>
+                              <tr key={chk.id} className="hover:bg-rh-raised transition-colors align-top">
+                                <td className="px-4 py-3 align-top min-w-0">
+                                  <div className="font-semibold text-rh-text flex items-center gap-2 flex-wrap min-w-0">
+                                    <span className="min-w-0 truncate max-w-full">{chk.title}</span>
+                                    <span className="text-xs text-rh-muted font-mono font-normal tnum shrink-0">{chk.id}</span>
                                   </div>
-                                  {chk.status?.reason && (
-                                    <div className="text-xs text-rh-muted mt-0.5">Reason: {chk.status.reason}</div>
-                                  )}
+                                  {chk.status?.reason ? (
+                                    isFailed || state === "partial" ? (
+                                      // Inline failure reason with the value that caused it, not a banner.
+                                      <div className="rh-rowmsg mt-1 min-w-0">
+                                        {sentence(state)}: <code className="min-w-0 max-w-[28rem] truncate">{chk.status.reason}</code>
+                                      </div>
+                                    ) : (
+                                      <div className="text-xs text-rh-muted mt-0.5 min-w-0 break-words">
+                                        Reason: {chk.status.reason}
+                                      </div>
+                                    )
+                                  ) : null}
                                 </td>
-                                <td className="px-4 py-3 text-right text-rh-muted tabular-nums whitespace-nowrap align-top">
+                                <td className="px-4 py-3 text-right text-rh-muted font-mono tabular-nums whitespace-nowrap align-top">
                                   {chk.duration_ms} ms
                                 </td>
                                 <td
-                                  className={`px-4 py-3 text-right font-semibold tabular-nums align-top ${
+                                  className={`px-4 py-3 text-right font-semibold font-mono tabular-nums align-top ${
                                     chk.findings > 0 ? "text-rh-cond" : "text-rh-muted"
                                   }`}
                                 >
                                   {chk.findings}
                                 </td>
                                 <td className="px-4 py-3 text-right align-top">
-                                  {isPassed ? (
-                                    <span className="px-2 py-0.5 rounded-[6px] text-xs font-semibold bg-rh-go/15 text-rh-go">
-                                      Passed
-                                    </span>
-                                  ) : isFailed ? (
-                                    <span className="px-2 py-0.5 rounded-[6px] text-xs font-semibold bg-rh-nogo/15 text-rh-nogo">
-                                      Failed
-                                    </span>
-                                  ) : (
-                                    <span className="px-2 py-0.5 rounded-[6px] text-xs font-semibold bg-rh-raised text-rh-muted">
-                                      {sentence(state)}
-                                    </span>
+                                  {/* Table summary column: colour + glyph + word from the reported state. */}
+                                  {summaryChip(
+                                    isPassed
+                                      ? "pass"
+                                      : isFailed
+                                      ? "fail"
+                                      : state === "partial"
+                                      ? "warn"
+                                      : state === "skipped" || state === "not_applicable"
+                                      ? ""
+                                      : "unknown",
+                                    statusWord,
                                   )}
                                 </td>
                               </tr>

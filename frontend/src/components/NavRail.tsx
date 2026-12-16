@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useRef } from "react";
 import { usePrefs, pollIntervalMs } from "@/lib/prefs";
 import { useCachedApi } from "@/lib/cache";
 import { CACHE_KEYS } from "@/lib/dashboard";
@@ -27,10 +28,21 @@ interface NavRailProps {
   runningAgentTasks?: number;
   /** Total scan records known to the page cache: the Scans badge. 0 hides it. */
   scansCount?: number;
+  /**
+   * Phone width: the rail leaves the layout entirely and slides in from the left as a drawer,
+   * because 56px of a 390px screen is an eighth of it stolen from the data. False = normal rail.
+   */
+  asDrawer?: boolean;
+  /** Only meaningful with asDrawer: whether the drawer is on screen. */
+  drawerOpen?: boolean;
+  /** Only meaningful with asDrawer: called by Escape, the close button and a row tap. */
+  onCloseDrawer?: () => void;
 }
 
+// Height comes from .rh-nav-item (shared with the palette rows), which owns the 44px touch floor
+// at phone width. Everything else stays a utility so the type-scale and density prefs apply.
 const ITEM_BASE =
-  "rh-lift relative flex w-full items-center gap-2.5 rounded-md px-2.5 text-ui font-medium text-rh-muted transition-colors hover:bg-rh-raised hover:text-rh-text focus-visible:outline-2 focus-visible:outline-rh-primary [--rh-focus-offset:-2px]";
+  "rh-nav-item relative flex w-full items-center gap-2.5 rounded-md px-2.5 text-ui font-medium text-rh-muted transition-colors hover:bg-rh-raised hover:text-rh-text focus-visible:outline-2 focus-visible:outline-rh-primary [--rh-focus-offset:-2px]";
 
 function Badge({ count, label }: { count: number; label: string }) {
   if (count <= 0) return null;
@@ -66,7 +78,7 @@ function NavButton({
       onClick={() => onViewChange(item.view)}
       aria-current={active ? "page" : undefined}
       title={collapsed ? item.label : undefined}
-      className={`${ITEM_BASE} h-[34px] ${active ? "bg-rh-primary/12 text-rh-text" : ""}`}
+      className={`${ITEM_BASE} ${active ? "bg-rh-primary/12 text-rh-text" : ""}`}
     >
       {active && (
         <span className="absolute left-0 top-1/2 h-4 w-[3px] -translate-y-1/2 rounded-r-sm bg-rh-primary" aria-hidden="true" />
@@ -83,7 +95,17 @@ function NavButton({
   );
 }
 
-export function NavRail({ activeView, onViewChange, collapsed, onToggleCollapsed, runningAgentTasks = 0, scansCount = 0 }: NavRailProps) {
+export function NavRail({
+  activeView,
+  onViewChange,
+  collapsed,
+  onToggleCollapsed,
+  runningAgentTasks = 0,
+  scansCount = 0,
+  asDrawer = false,
+  drawerOpen = false,
+  onCloseDrawer,
+}: NavRailProps) {
   const prefs = usePrefs();
   const pollMs = pollIntervalMs(prefs) ?? 30000;
 
@@ -93,6 +115,31 @@ export function NavRail({ activeView, onViewChange, collapsed, onToggleCollapsed
     vulns.data && Array.isArray(vulns.data.vulns)
       ? vulns.data.vulns.filter((v) => String(v.status).toLowerCase() === "open").length
       : 0;
+
+  // A drawer is always labelled: the "collapse to icons" preference exists to save horizontal
+  // space in the layout, and a drawer steals none, so honouring it here would hide the words.
+  const collapsedEffective = asDrawer ? false : collapsed;
+
+  // A drawer is a transient surface: Escape closes it, and opening moves the caret into it so
+  // the arrow keys and typing reach the list instead of the page behind.
+  const asideRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!asDrawer || !drawerOpen) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onCloseDrawer?.();
+      }
+    }
+    document.addEventListener("keydown", onKeyDown);
+    const t = window.setTimeout(() => {
+      asideRef.current?.querySelector<HTMLElement>("[id^='nav-rail-']")?.focus();
+    }, 0);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      window.clearTimeout(t);
+    };
+  }, [asDrawer, drawerOpen, onCloseDrawer]);
 
   const trailingFor = (view: SaaSViewMode) => {
     if (view === "vulns") return <Badge count={vulnsCount} label="open findings" />;
@@ -104,13 +151,20 @@ export function NavRail({ activeView, onViewChange, collapsed, onToggleCollapsed
 
   return (
     <aside
-      className={`z-40 flex shrink-0 flex-col border-r border-rh-line bg-rh-surface transition-[width] duration-200 ease-out ${
-        collapsed ? "w-[56px]" : "w-[224px]"
+      ref={asideRef}
+      // Drawer mode: fixed overlay that slides in, never takes layout width. Hidden from the
+      // a11y tree while closed so its links are not reachable behind the scrim.
+      inert={asDrawer && !drawerOpen ? true : undefined}
+      aria-hidden={asDrawer && !drawerOpen ? true : undefined}
+      className={`z-40 flex flex-col border-r border-rh-line bg-rh-surface ${
+        asDrawer
+          ? `rh-drawer fixed inset-y-0 left-0 w-[min(18rem,86vw)] shadow-popover ${drawerOpen ? "rh-drawer--open" : ""}`
+          : `shrink-0 transition-[width] duration-200 ease-out ${collapsed ? "w-[56px]" : "w-[224px]"}`
       }`}
       aria-label="Primary"
     >
       {/* Brand: mark only when collapsed, per the spec's icon rail. */}
-      <div className={`flex h-14 shrink-0 items-center gap-2.5 border-b border-rh-line ${collapsed ? "justify-center px-2" : "px-3"}`}>
+      <div className={`flex h-14 shrink-0 items-center gap-2.5 border-b border-rh-line ${collapsedEffective ? "justify-center px-2" : "px-3"}`}>
         <span
           className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-md border border-rh-line bg-rh-raised"
           aria-hidden="true"
@@ -120,7 +174,7 @@ export function NavRail({ activeView, onViewChange, collapsed, onToggleCollapsed
         </span>
         {/* Always rendered; collapsed hides via sr-only. Conditional text nodes would mismatch
             on hydration when the stored rail state differs from the server-rendered default. */}
-        <span className={`min-w-0 leading-tight ${collapsed ? "sr-only" : ""}`}>
+        <span className={`min-w-0 leading-tight ${collapsedEffective ? "sr-only" : ""}`}>
           <span className="block truncate text-[15px] font-semibold text-rh-text">ReadyHai</span>
           <span className="block truncate text-micro text-rh-muted">QA and release readiness</span>
         </span>
@@ -130,7 +184,7 @@ export function NavRail({ activeView, onViewChange, collapsed, onToggleCollapsed
         {NAV_GROUPS.map((group) => (
           <div key={group.id} className="flex flex-col gap-0.5" role="group" aria-label={group.label}>
             <p
-              className={`px-2.5 pb-1 text-micro font-semibold uppercase tracking-wide text-rh-faint ${collapsed ? "sr-only" : ""}`}
+              className={`px-2.5 pb-1 text-micro font-semibold uppercase tracking-wide text-rh-faint ${collapsedEffective ? "sr-only" : ""}`}
             >
               {group.label}
             </p>
@@ -139,7 +193,7 @@ export function NavRail({ activeView, onViewChange, collapsed, onToggleCollapsed
                 key={item.view}
                 item={item}
                 active={activeView === item.view}
-                collapsed={collapsed}
+                collapsed={collapsedEffective}
                 onViewChange={onViewChange}
                 trailing={trailingFor(item.view)}
               />
@@ -151,11 +205,11 @@ export function NavRail({ activeView, onViewChange, collapsed, onToggleCollapsed
         <a
           id="nav-rail-docs"
           href={NAV_DOCS.href}
-          title={collapsed ? NAV_DOCS.label : undefined}
-          className={`${ITEM_BASE} h-[34px] shrink-0`}
+          title={collapsedEffective ? NAV_DOCS.label : undefined}
+          className={`${ITEM_BASE} shrink-0 hover:text-rh-text`}
         >
           <NAV_DOCS.icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-          <span className={`truncate ${collapsed ? "sr-only" : ""}`}>{NAV_DOCS.label}</span>
+          <span className={`truncate ${collapsedEffective ? "sr-only" : ""}`}>{NAV_DOCS.label}</span>
         </a>
       </nav>
 
@@ -163,10 +217,10 @@ export function NavRail({ activeView, onViewChange, collapsed, onToggleCollapsed
         <button
           id="nav-rail-toggle"
           type="button"
-          onClick={onToggleCollapsed}
-          title={collapsed ? "Expand sidebar (b)" : "Collapse sidebar (b)"}
-          aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-          className={`${ITEM_BASE} rh-rail-toggle-icon h-9 ${collapsed ? "justify-center" : ""}`}
+          onClick={asDrawer ? onCloseDrawer : onToggleCollapsed}
+          title={asDrawer ? "Close menu" : collapsed ? "Expand sidebar (b)" : "Collapse sidebar (b)"}
+          aria-label={asDrawer ? "Close menu" : collapsed ? "Expand sidebar" : "Collapse sidebar"}
+          className={`${ITEM_BASE} rh-rail-toggle-icon ${collapsedEffective ? "justify-center" : ""}`}
         >
           {/* One icon, rotated: expand vs collapse is the same affordance flipped. */}
           <svg

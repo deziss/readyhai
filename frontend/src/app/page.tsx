@@ -3,14 +3,17 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { Header, SaaSViewMode } from "@/components/Header";
 import NavRail from "@/components/NavRail";
-import { KeyLegend } from "@/components/KeyLegend";
-import { NAV_ITEMS, isTypingTarget, useRailCollapsed } from "@/lib/ui-nav";
+import { KeyLegend, paletteLegendItem } from "@/components/KeyLegend";
+import { NAV_ITEMS, isTypingTarget, useRailCollapsed, useCompactNav } from "@/lib/ui-nav";
+import { CommandPalette, type PaletteContext } from "@/components/CommandPalette";
+import { usePlatformModifier } from "@/lib/platform";
 import { Composer } from "@/components/Composer";
 import { ToolCallList, applyStageStatuses, buildStages, type StageState } from "@/components/ToolCallList";
 import { RunBudgetsStrip } from "@/components/RunBudgetsStrip";
 import { SideCanvas } from "@/components/SideCanvas";
 import { ApprovalCard, type SignOffAction } from "@/components/ApprovalCard";
 import { GlobalNotices } from "@/components/GlobalNotices";
+import { PwaControls } from "@/components/PwaControls";
 import { ScansHistoryView } from "@/components/ScansHistoryView";
 import { AgentHistoryView } from "@/components/AgentHistoryView";
 import { NetworkLabView } from "@/components/NetworkLabView";
@@ -69,6 +72,39 @@ export default function Home() {
   // Rail icon-collapse is page state: the NavRail renders it and the `b` shortcut mutates it.
   // toggle is a stable callback (module-level store), safe in the shortcut effect's deps.
   const { collapsed: railCollapsed, toggle: toggleRail } = useRailCollapsed();
+  // Phone width: the rail is off-canvas, so the topbar needs a way to open it.
+  const compactNav = useCompactNav();
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const mod = usePlatformModifier();
+
+  /*
+   * The destination every palette action needs, and the two shell affordances that have no
+   * button elsewhere (re-focus the composer target, print the readiness report). Built inline so
+   * it always closes over the current setters; the palette only reads it when an item runs.
+   */
+  const paletteCtx: PaletteContext = {
+    goTo: (view) => {
+      setActiveView(view);
+      setDrawerOpen(false);
+    },
+    focusTarget: () => {
+      setActiveView("studio");
+      requestAnimationFrame(() => document.getElementById("composer-target-url")?.focus());
+    },
+    toggleRail,
+    showShortcuts: () => {
+      const legend = document.getElementById("key-legend-popover");
+      if (legend) legend.hidden = false;
+    },
+    printReport: () => window.print(),
+  };
+
+  // The palette owns the caret, so every other chord stands down while it is open.
+  const paletteOpenRef = useRef(false);
+  useEffect(() => {
+    paletteOpenRef.current = paletteOpen;
+  }, [paletteOpen]);
 
   /*
    * Global shortcuts (FINALIST spec): t cycles the theme, b folds the rail, and a "g" chord
@@ -78,6 +114,14 @@ export default function Home() {
   useEffect(() => {
     let gPendingUntil = 0;
     function onKeyDown(e: KeyboardEvent) {
+      // ⌘K / Ctrl+K opens the command palette. It sits above the modifier guard on purpose:
+      // the chord IS a modifier chord. Escape and backdrop are handled by the dialog itself.
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((open) => !open);
+        return;
+      }
+      if (paletteOpenRef.current) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (isTypingTarget(e.target)) return;
       // While the More-style menus or dialogs hold focus, they own Esc and arrows; we stand down.
@@ -738,17 +782,42 @@ export default function Home() {
       {/* Left rail: every view, one click or one g-chord away at every width. */}
       <NavRail
         activeView={activeView}
-        onViewChange={setActiveView}
+        onViewChange={(view) => {
+          setActiveView(view);
+          setDrawerOpen(false);
+        }}
         collapsed={railCollapsed}
         onToggleCollapsed={toggleRail}
         runningAgentTasks={runningTaskCount}
         scansCount={scansCount}
+        asDrawer={compactNav}
+        drawerOpen={drawerOpen}
+        onCloseDrawer={() => setDrawerOpen(false)}
       />
+      {/* Phone drawer scrim: tapping outside the rail returns you to the view. */}
+      {compactNav && drawerOpen ? (
+        <div
+          className="fixed inset-0 z-30 bg-rh-overlay"
+          data-testid="nav-drawer-scrim"
+          onClick={() => setDrawerOpen(false)}
+          aria-hidden="true"
+        />
+      ) : null}
 
       {/* The rest of the shell: a thin topbar above the view stack, which keeps its old
           column-flex layout so none of the persistent mounts below need to change. */}
       <div className="rh-main flex min-w-0 flex-1 flex-col">
-      <Header currentTarget={target} onTargetClick={() => setActiveView("studio")} />
+      <Header
+        currentTarget={target}
+        onTargetClick={() => setActiveView("studio")}
+        onOpenNav={() => setDrawerOpen(true)}
+        showNavButton={compactNav}
+        onOpenCommands={() => setPaletteOpen(true)}
+        modifierKey={mod}
+      />
+
+      {/* Offline notice + the browser's own Install affordance (PWA). */}
+      <PwaControls />
 
       {/* API-token prompt (after a 401) and error notices */}
       <GlobalNotices />
@@ -952,8 +1021,14 @@ export default function Home() {
           hidden
           className="fixed bottom-4 left-4 z-[60] w-80 rounded-md border border-rh-line bg-rh-surface p-3 text-xs shadow-lg"
         >
-          <KeyLegend label="Shortcuts" className="flex-wrap gap-y-2" />
+          <KeyLegend label="Shortcuts" className="flex-wrap gap-y-2" extra={[paletteLegendItem(mod)]} />
         </div>
+
+        {/* 7b. Command palette (Finalist phase 4): ⌘K/Ctrl+K opens the Go/Run/Triage menu.
+            Rendered after the views so it is always in the last stacking context that owns it. */}
+        {paletteOpen ? (
+          <CommandPalette onClose={() => setPaletteOpen(false)} ctx={paletteCtx} />
+        ) : null}
 
         {/* 8. Floating task status window */}
         <FloatingTaskWidget

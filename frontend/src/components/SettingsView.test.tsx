@@ -188,6 +188,28 @@ describe("SettingsView", () => {
     expect(screen.queryByRole("button", { name: /^Save$/ })).toBeNull();
   });
 
+  it("hosts the draft actions in the shared view subbar", async () => {
+    const onBackToStudio = vi.fn();
+    stubBackend();
+    render(<SettingsView onBackToStudio={onBackToStudio} />);
+
+    // The subbar title is the only "Settings" heading on the page and the draft buttons live in the
+    // same bar's actions slot: h2 -> title group -> subbar row.
+    const title = await screen.findByRole("heading", { name: "Settings" });
+    const subbar = title.parentElement?.parentElement as HTMLElement;
+    expect(subbar.className).toContain("border-b");
+    expect(within(subbar).getByRole("button", { name: /Back to Studio/ })).toBeTruthy();
+
+    fireEvent.click(within(subbar).getByRole("button", { name: /Back to Studio/ }));
+    expect(onBackToStudio).toHaveBeenCalledTimes(1);
+
+    fireEvent.change(await screen.findByRole("combobox", { name: "Toggle for tool.nuclei" }), {
+      target: { value: "off" },
+    });
+    expect(within(subbar).getByRole("button", { name: /^Save$/ })).toBeTruthy();
+    expect(within(subbar).getByRole("button", { name: "Discard" })).toBeTruthy();
+  });
+
   it("flipping a check to off makes the view dirty and Saves a whole-doc PUT", async () => {
     const calls = stubBackend();
     render(<SettingsView />);
@@ -304,9 +326,30 @@ describe("SettingsView", () => {
     expect(await screen.findByText("Vulnerability database")).toBeTruthy();
     expect(screen.getByText("vuln database enabled")).toBeTruthy();
     expect(screen.getByText("/data/vulns.db")).toBeTruthy();
-    // live open count from the stubbed GET /api/vulns
-    const countLine = await screen.findByText(/Open findings/);
-    expect(countLine.textContent).toContain("7");
+    // live open count from the stubbed GET /api/vulns. The card is a `.rh-kv` row, so the label and
+    // the value are sibling elements: assert on the row that binds them (same wording, same data).
+    const countLabel = await screen.findByText("Open findings");
+    const countRow = countLabel.closest(".rh-kv");
+    expect(countRow).toBeTruthy();
+    expect(countRow!.textContent).toContain("Open findings");
+    expect(countRow!.textContent).toContain("7");
+  });
+
+  it("shows an open-findings not-evaluated cell instead of a zero when the count is unknown", async () => {
+    // 404 on /api/vulns: the honest answer is "not reported", never 0 and never blank.
+    stubBackend({
+      settingsDoc: { ...SETTINGS_V3, vulndb: { enabled: true, path: "/data/vulns.db" } },
+      vulnsStatus: 404,
+    });
+    render(<SettingsView />);
+
+    const countLabel = await screen.findByText("Open findings");
+    const row = countLabel.closest(".rh-kv");
+    expect(row).toBeTruthy();
+    const ne = row!.querySelector(".rh-ne");
+    expect(ne).toBeTruthy();
+    expect(ne!.textContent).toContain("not reported by this backend version");
+    expect(row!.textContent).not.toContain("0");
   });
 
   it("renders the vulndb fallback when the settings payload lacks the section", async () => {

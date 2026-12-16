@@ -21,6 +21,32 @@ vi.mock("./ApiTokenSettings", () => ({
   ApiTokenSettings: () => <div data-testid="api-token-settings" />,
 }));
 
+describe("Header mobile affordances (phase 5)", () => {
+  it("hides the nav button while the rail is on screen", () => {
+    render(<Header currentTarget="t" onOpenNav={() => {}} showNavButton={false} onOpenCommands={() => {}} />);
+    expect(document.getElementById("topbar-nav-toggle")).toBeNull();
+    expect(document.getElementById("topbar-command-trigger")).toBeTruthy();
+  });
+
+  it("shows a hamburger that opens the drawer, with the palette named by its real modifier", () => {
+    const openNav = vi.fn();
+    const openCmd = vi.fn();
+    render(<Header currentTarget="t" onOpenNav={openNav} showNavButton onOpenCommands={openCmd} modifierKey={"\u2318"} />);
+    fireEvent.click(document.getElementById("topbar-nav-toggle")!);
+    expect(openNav).toHaveBeenCalledTimes(1);
+    const cmd = document.getElementById("topbar-command-trigger")!;
+    expect(cmd.getAttribute("aria-label")).toContain("Ctrl K".replace("Ctrl", "\u2318"));
+    fireEvent.click(cmd);
+    expect(openCmd).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders neither phone control when nothing was passed", () => {
+    render(<Header currentTarget="t" />);
+    expect(document.getElementById("topbar-nav-toggle")).toBeNull();
+    expect(document.getElementById("topbar-command-trigger")).toBeNull();
+  });
+});
+
 describe("Header topbar (phase 1B)", () => {
   it("no longer renders view tabs: navigation belongs to the rail", () => {
     render(<Header currentTarget="http://localhost:3000" />);

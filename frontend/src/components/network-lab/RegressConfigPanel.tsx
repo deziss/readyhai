@@ -61,15 +61,15 @@ export function RegressConfigPanel({
   onRunCurl,
 }: RegressConfigPanelProps) {
   return (
-    <aside className="xl:col-span-4 xl:min-h-0 xl:overflow-y-auto border-b xl:border-b-0 xl:border-r border-rh-line bg-rh-surface p-4 space-y-4 text-xs">
+    <aside className="space-y-4 border-b border-rh-line bg-rh-surface p-[var(--rh-pad-panel)] text-xs xl:min-h-0 xl:overflow-y-auto xl:border-b-0 xl:border-r xl:col-span-4">
       {/* Header: Compact & Professional */}
-      <div className="flex items-center justify-between pb-2 border-b border-rh-line">
-        <div className="flex items-center gap-2">
-          <Sliders className="w-3.5 h-3.5 text-rh-muted" aria-hidden="true" />
-          <h2 className="text-sm font-semibold text-rh-text">Environment and target</h2>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rh-line pb-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <Sliders className="h-3.5 w-3.5 shrink-0 text-rh-muted" aria-hidden="true" />
+          <h2 className="min-w-0 truncate text-sm font-semibold text-rh-text">Environment and target</h2>
         </div>
         <span
-          className="text-xs text-rh-muted bg-rh-raised px-2 py-0.5 rounded-[6px] font-medium tabular-nums"
+          className="shrink-0 truncate rounded-[6px] bg-rh-raised px-2 py-0.5 text-xs font-medium tabular-nums text-rh-muted"
           title="Active execution profile"
         >
           {throttleProfile === "unthrottled" ? "Direct" : throttleProfile.replace(/_/g, " ")} · {iterations}x
@@ -119,7 +119,7 @@ export function RegressConfigPanel({
           <span>Iterations</span>
           <span className="text-rh-text font-semibold tabular-nums">{iterations} repetitions</span>
         </div>
-        <div className="grid grid-cols-6 gap-1 p-0.5 bg-rh-bg border border-rh-line rounded-[6px] text-xs" role="radiogroup" aria-label="Iterations">
+        <div className="grid grid-cols-3 gap-1 p-0.5 bg-rh-bg border border-rh-line rounded-[6px] text-xs sm:grid-cols-6" role="radiogroup" aria-label="Iterations">
           {[5, 10, 25, 50, 100].map((count) => {
             const active = iterations === count && !isCustomIterations;
             return (
@@ -132,7 +132,7 @@ export function RegressConfigPanel({
                   setIsCustomIterations(false);
                   setIterations(count);
                 }}
-                className={`py-1.5 rounded-[6px] text-center font-medium transition-colors cursor-pointer ${FOCUS} ${
+                className={`min-h-11 py-1.5 rounded-[6px] text-center font-medium transition-colors cursor-pointer sm:min-h-0 ${FOCUS} ${
                   active
                     ? "bg-rh-primary/15 text-rh-primary font-semibold"
                     : "text-rh-muted hover:text-rh-text hover:bg-rh-raised border border-transparent"
@@ -147,7 +147,7 @@ export function RegressConfigPanel({
             role="radio"
             aria-checked={isCustomIterations}
             onClick={() => setIsCustomIterations(true)}
-            className={`py-1.5 rounded-[6px] text-center font-medium transition-colors cursor-pointer ${FOCUS} ${
+            className={`min-h-11 py-1.5 rounded-[6px] text-center font-medium transition-colors cursor-pointer sm:min-h-0 ${FOCUS} ${
               isCustomIterations
                 ? "bg-rh-primary/15 text-rh-primary font-semibold"
                 : "text-rh-muted hover:text-rh-text hover:bg-rh-raised border border-transparent"
@@ -247,7 +247,7 @@ export function RegressConfigPanel({
           type="button"
           onClick={() => setShowAdvancedHeaders(!showAdvancedHeaders)}
           aria-expanded={showAdvancedHeaders}
-          className={`w-full px-3 py-2.5 flex items-center justify-between text-xs text-rh-text hover:bg-rh-raised transition-colors cursor-pointer ${FOCUS}`}
+          className={`flex min-h-11 w-full cursor-pointer items-center justify-between px-3 py-2.5 text-xs text-rh-text transition-colors hover:bg-rh-raised sm:min-h-0 ${FOCUS}`}
         >
           <div className="flex items-center gap-1.5">
             <FileCode className="w-3.5 h-3.5 text-rh-muted" aria-hidden="true" />

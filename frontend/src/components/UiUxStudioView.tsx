@@ -4,6 +4,8 @@ import { useState, useEffect, useCallback } from "react";
 import { Globe, LayoutTemplate, ListPlus, Loader2, Play, Sparkles } from "lucide-react";
 import { UiUxAuditPanel } from "./UiUxAuditPanel";
 import { SectionTaskQueuePanel } from "./SectionTaskQueuePanel";
+import { ViewSubbar } from "./ViewSubbar";
+import { Panel } from "./ui";
 import { apiRequest, notify } from "@/lib/api";
 import { invalidate } from "@/lib/cache";
 import { CACHE_KEYS } from "@/lib/dashboard";
@@ -197,18 +199,49 @@ export function UiUxStudioView({ initialTarget, onSelectTarget }: UiUxStudioView
   }
 
   return (
-    <div className="flex flex-1 min-h-0 flex-col gap-4 overflow-y-auto p-4 lg:flex-row lg:overflow-hidden">
-      {/* Left rail: runner configuration & recent runs */}
-      <aside className="flex w-full shrink-0 flex-col gap-4 rounded-md border border-rh-line bg-rh-surface p-4 lg:w-96 lg:overflow-y-auto">
-        <div className="flex items-center justify-between gap-2 border-b border-rh-line pb-3">
-          <div className="flex items-center gap-2">
-            <LayoutTemplate className="h-4 w-4 text-rh-primary" aria-hidden="true" />
-            <h1 className="text-base font-semibold text-rh-text">UI & UX Testing</h1>
-          </div>
-          <span className="rounded-sm bg-rh-primary/10 px-2 py-0.5 text-xs font-medium text-rh-primary">
+    <div className="flex flex-1 min-h-0 flex-col bg-rh-bg overflow-hidden">
+      {/* Shared 44px subbar. The stack chip that headed the rail lives here now, plus the live
+          run status (dot + word, so colour never carries the meaning alone). */}
+      <ViewSubbar
+        icon={LayoutTemplate}
+        title="UI & UX"
+        description="Visual, Lighthouse and cross-browser runs of one target"
+        count={uiUxQueue.loading ? undefined : uiUxQueue.queue.length + uiUxQueue.running.length}
+        countNoun="task"
+        aside={
+          <span className="inline-flex items-center gap-2 rounded-[6px] bg-rh-raised px-2 py-0.5 text-xs text-rh-text">
+            <span
+              className={`rh-dot ${
+                isRunning ? "rh-dot--running" : runState === "failed" ? "rh-dot--nogo" : "rh-dot--info"
+              }`}
+              aria-hidden="true"
+            />
+            {isRunning ? `running (${runState || "running"})` : "idle"}
+          </span>
+        }
+        actions={
+          <span className="rounded-[6px] bg-rh-primary/10 px-2 py-1 text-xs font-medium text-rh-primary">
             Qwen3-VL + Playwright
           </span>
-        </div>
+        }
+      />
+
+      {/* Phones: the rail stacks above the results, each column scrolling for itself; `lg` restores
+          the sidebar + main split. Root never scrolls horizontally at any width. */}
+      <div className="flex flex-1 min-h-0 flex-col gap-4 overflow-y-auto p-4 lg:flex-row lg:overflow-hidden">
+      {/* Left rail: runner configuration & recent runs */}
+      <Panel
+        title="Runner settings"
+        hint="What the next run does. Nothing runs until Run or Queue."
+        className="w-full min-h-0 max-h-[70dvh] shrink-0 lg:max-h-none lg:w-96"
+      >
+        <div className="flex flex-col gap-4">
+          {/* The view's own h1 stays here (document outline, and it is the string the tests refer
+              to); the subbar above names the view and carries the run status. */}
+          <div className="flex flex-wrap items-center gap-2 border-b border-rh-line pb-3">
+            <LayoutTemplate className="h-4 w-4 shrink-0 text-rh-primary" aria-hidden="true" />
+            <h1 className="min-w-0 break-words text-base font-semibold text-rh-text">UI & UX Testing</h1>
+          </div>
 
         <div className="flex flex-col gap-1.5">
           <label htmlFor="uiux-target-url" className="text-ui font-medium text-rh-text">
@@ -222,7 +255,9 @@ export function UiUxStudioView({ initialTarget, onSelectTarget }: UiUxStudioView
             onChange={(e) => setTarget(e.target.value)}
             placeholder="http://localhost:3000"
             spellCheck={false}
-            className="w-full rounded-sm border border-rh-line bg-rh-bg px-3 py-2 font-mono text-ui text-rh-text placeholder:text-rh-muted"
+            /* min-h-11 = 44px tap target; 16px on phones only, because iOS Safari zooms the page when
+               a smaller field is focused. From sm: the field returns to the usual `text-ui` step. */
+            className="w-full min-w-0 min-h-11 rounded-sm border border-rh-line bg-rh-bg px-3 py-2 font-mono text-[16px] text-rh-text placeholder:text-rh-muted sm:min-h-0 sm:text-ui"
           />
         </div>
 
@@ -235,7 +270,7 @@ export function UiUxStudioView({ initialTarget, onSelectTarget }: UiUxStudioView
             name="uiux-profile"
             value={profile}
             onChange={(e) => setProfile(e.target.value as "quick" | "standard" | "deep")}
-            className="w-full rounded-sm border border-rh-line bg-rh-bg px-3 py-2 text-ui text-rh-text"
+            className="w-full min-w-0 min-h-11 rounded-sm border border-rh-line bg-rh-bg px-3 py-2 text-[16px] text-rh-text sm:min-h-0 sm:text-ui"
           >
             <option value="quick">Quick (smoke + responsive)</option>
             <option value="standard">Standard (visual, Lighthouse, VL)</option>
@@ -245,14 +280,15 @@ export function UiUxStudioView({ initialTarget, onSelectTarget }: UiUxStudioView
 
         <fieldset className="flex flex-col gap-2">
           <legend className="text-ui font-medium text-rh-text">Browsers</legend>
-          <div className="grid grid-cols-3 gap-2">
+          {/* One engine per line at 390px (each stays a 44px target); the 3-up grid is the `sm` case. */}
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             {BROWSER_OPTIONS.map((b) => {
               const checked = browsers.includes(b.id);
               return (
                 <label
                   key={b.id}
                   htmlFor={`uiux-browser-${b.id}`}
-                  className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-sm border px-2 py-1.5 text-xs font-medium ${
+                  className={`flex min-h-11 cursor-pointer items-center justify-center gap-1.5 rounded-sm border px-2 py-1.5 text-xs font-medium ${
                     checked
                       ? "border-rh-primary bg-rh-primary/10 text-rh-text"
                       : "border-rh-line bg-rh-bg text-rh-muted"
@@ -283,7 +319,7 @@ export function UiUxStudioView({ initialTarget, onSelectTarget }: UiUxStudioView
             name="uiux-browser-engine"
             value={browserMode}
             onChange={(e) => setBrowserMode(e.target.value as "playwright" | "host_cdp")}
-            className="w-full rounded-sm border border-rh-line bg-rh-bg px-3 py-2 text-ui text-rh-text"
+            className="w-full min-w-0 min-h-11 rounded-sm border border-rh-line bg-rh-bg px-3 py-2 text-[16px] text-rh-text sm:min-h-0 sm:text-ui"
           >
             <option value="playwright">Playwright (in-container)</option>
             <option value="host_cdp">Host Browser (CDP)</option>
@@ -291,21 +327,23 @@ export function UiUxStudioView({ initialTarget, onSelectTarget }: UiUxStudioView
         </div>
 
         <div className="flex flex-col gap-2.5 rounded-sm border border-rh-line bg-rh-bg p-3">
-          <label htmlFor="uiux-toggle-lighthouse" className="flex cursor-pointer items-center justify-between gap-2 text-ui text-rh-text">
-            <span>Lighthouse audit (Perf, A11y, SEO)</span>
+          {/* Group label for the long option list inside the rail (comp 02 `.label`). */}
+          <span className="rh-eyebrow">What the run includes</span>
+          <label htmlFor="uiux-toggle-lighthouse" className="flex min-h-11 cursor-pointer items-center justify-between gap-2 text-ui text-rh-text">
+            <span className="min-w-0 break-words">Lighthouse audit (Perf, A11y, SEO)</span>
             <input
               id="uiux-toggle-lighthouse"
               name="uiux-toggle-lighthouse"
               type="checkbox"
               checked={lighthouse}
               onChange={(e) => setLighthouse(e.target.checked)}
-              className="h-4 w-4 accent-rh-primary"
+              className="h-4 w-4 shrink-0 accent-rh-primary"
             />
           </label>
-          <label htmlFor="uiux-toggle-vl" className="flex cursor-pointer items-center justify-between gap-2 text-ui text-rh-text">
-            <span className="inline-flex items-center gap-1.5">
-              <Sparkles className="h-3.5 w-3.5 text-rh-primary" aria-hidden="true" />
-              Rate UI & UX with Qwen3-VL-8B
+          <label htmlFor="uiux-toggle-vl" className="flex min-h-11 cursor-pointer items-center justify-between gap-2 text-ui text-rh-text">
+            <span className="inline-flex min-w-0 items-center gap-1.5">
+              <Sparkles className="h-3.5 w-3.5 shrink-0 text-rh-primary" aria-hidden="true" />
+              <span className="min-w-0 break-words">Rate UI &amp; UX with Qwen3-VL-8B</span>
             </span>
             <input
               id="uiux-toggle-vl"
@@ -313,35 +351,39 @@ export function UiUxStudioView({ initialTarget, onSelectTarget }: UiUxStudioView
               type="checkbox"
               checked={vlUi}
               onChange={(e) => setVlUi(e.target.checked)}
-              className="h-4 w-4 accent-rh-primary"
+              className="h-4 w-4 shrink-0 accent-rh-primary"
             />
           </label>
-          <label htmlFor="uiux-toggle-interact" className="flex cursor-pointer items-center justify-between gap-2 text-ui text-rh-text">
-            <span>Interactive feature test (clicks, scroll, keys)</span>
+          <label htmlFor="uiux-toggle-interact" className="flex min-h-11 cursor-pointer items-center justify-between gap-2 text-ui text-rh-text">
+            <span className="min-w-0 break-words">Interactive feature test (clicks, scroll, keys)</span>
             <input
               id="uiux-toggle-interact"
               name="uiux-toggle-interact"
               type="checkbox"
               checked={interact}
               onChange={(e) => setInteract(e.target.checked)}
-              className="h-4 w-4 accent-rh-primary"
+              className="h-4 w-4 shrink-0 accent-rh-primary"
             />
           </label>
-          <label htmlFor="uiux-toggle-llm-browser" className="flex cursor-pointer items-center justify-between gap-2 text-ui text-rh-text">
-            <span>Reasoning Browser Agent (e.g. qwen3.8-flash-next)</span>
+          <label htmlFor="uiux-toggle-llm-browser" className="flex min-h-11 cursor-pointer items-center justify-between gap-2 text-ui text-rh-text">
+            <span className="min-w-0 break-words">Reasoning Browser Agent (e.g. qwen3.8-flash-next)</span>
             <input
               id="uiux-toggle-llm-browser"
               name="uiux-toggle-llm-browser"
               type="checkbox"
               checked={llmBrowser}
               onChange={(e) => setLlmBrowser(e.target.checked)}
-              className="h-4 w-4 accent-rh-primary"
+              className="h-4 w-4 shrink-0 accent-rh-primary"
             />
           </label>
         </div>
 
         {runError && (
-          <p role="alert" className="rounded-sm border border-rh-nogo/40 bg-rh-nogo/10 px-3 py-2 text-xs text-rh-nogo">
+          /* Error that belongs to this panel: `.rh-rowmsg` styling, wrapped, never page-widening. */
+          <p
+            role="alert"
+            className="rh-rowmsg w-full max-w-full min-w-0 overflow-wrap-anywhere rounded-sm border border-rh-nogo/40 bg-rh-nogo/10 px-3 py-2"
+          >
             {runError}
           </p>
         )}
@@ -352,7 +394,7 @@ export function UiUxStudioView({ initialTarget, onSelectTarget }: UiUxStudioView
             type="button"
             onClick={handleRun}
             disabled={isRunning}
-            className="inline-flex h-10 w-full cursor-pointer items-center justify-center gap-2 rounded-sm bg-rh-primary px-4 text-sm font-semibold text-rh-bg hover:bg-rh-primary-hover disabled:cursor-not-allowed disabled:opacity-60"
+            className="inline-flex min-h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-sm bg-rh-primary px-4 text-sm font-semibold text-rh-bg hover:bg-rh-primary-hover disabled:cursor-not-allowed disabled:opacity-60"
           >
             {isRunning ? (
               <>
@@ -372,7 +414,7 @@ export function UiUxStudioView({ initialTarget, onSelectTarget }: UiUxStudioView
             type="button"
             onClick={() => void handleQueue()}
             disabled={isQueueing}
-            className="inline-flex h-9 w-full cursor-pointer items-center justify-center gap-2 rounded-sm border border-rh-line bg-rh-bg px-3 text-xs font-semibold text-rh-text hover:bg-rh-raised disabled:cursor-not-allowed disabled:opacity-60"
+            className="inline-flex min-h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-sm border border-rh-line bg-rh-bg px-3 py-2 text-xs font-semibold text-rh-text hover:bg-rh-raised disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-0 sm:h-9 sm:py-0"
           >
             {isQueueing ? (
               <>
@@ -387,10 +429,14 @@ export function UiUxStudioView({ initialTarget, onSelectTarget }: UiUxStudioView
             )}
           </button>
         </div>
-      </aside>
+        </div>
+      </Panel>
 
-      {/* Right panel: Section queue + UiUxAuditPanel */}
-      <main className="flex flex-1 min-h-0 flex-col gap-4 overflow-y-auto rounded-md border border-rh-line bg-rh-surface p-4">
+      {/* Right panel: Section queue + UiUxAuditPanel. It scrolls for itself at every width, so the
+          audit table (`.overflow-x-auto` inside UiUxAuditPanel) never reaches the page. */}
+      {/* Phones: this column grows with its content and the split above scrolls as one page column
+          (the rail keeps its own capped scroll). From `lg` it becomes the scrolling right pane. */}
+      <main className="flex min-h-0 w-full min-w-0 flex-1 flex-col gap-4 rounded-md border border-rh-line bg-rh-surface p-[var(--rh-pad-panel)] lg:overflow-y-auto lg:p-4">
         <SectionTaskQueuePanel
           section="ui_ux"
           sectionLabel="UI & UX"
@@ -422,11 +468,25 @@ export function UiUxStudioView({ initialTarget, onSelectTarget }: UiUxStudioView
         />
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rh-line pb-3">
-          <div>
+          <div className="min-w-0">
             <h2 className="text-base font-semibold text-rh-text">UI & UX Audit Results</h2>
-            <p className="text-xs text-rh-muted">
-              {activeRunId ? `Run ${activeRunId} · ${runState ?? "loaded"}` : "Run a UI & UX test or select a completed run from History & Reports to inspect Qwen3-VL ratings, Lighthouse gauges, and cross-browser diffs."}
-            </p>
+            {activeRunId ? (
+              // The run this panel is showing is read-only metadata: kv rows, mono tabular id.
+              <div className="mt-1 flex flex-col">
+                <div className="rh-kv flex-wrap">
+                  <span className="rh-kv__k">Run</span>
+                  <span className="rh-kv__v tnum">{activeRunId}</span>
+                </div>
+                <div className="rh-kv flex-wrap">
+                  <span className="rh-kv__k">State</span>
+                  <span className="rh-kv__v tnum">{runState ?? "loaded"}</span>
+                </div>
+              </div>
+            ) : (
+              <p className="min-w-0 break-words text-xs text-rh-muted">
+                Run a UI &amp; UX test or select a completed run from History &amp; Reports to inspect Qwen3-VL ratings, Lighthouse gauges, and cross-browser diffs.
+              </p>
+            )}
           </div>
         </div>
         <UiUxAuditPanel
@@ -435,6 +495,7 @@ export function UiUxStudioView({ initialTarget, onSelectTarget }: UiUxStudioView
           crossBrowser={audit.crossBrowser}
         />
       </main>
+      </div>
     </div>
   );
 }

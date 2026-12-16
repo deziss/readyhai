@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { UiUxStudioView } from "./UiUxStudioView";
 
@@ -87,6 +87,20 @@ describe("UiUxStudioView", () => {
       );
     });
     expect(mockApiRequest).not.toHaveBeenCalledWith("/api/scans", expect.anything());
+  });
+
+  it("opens with the shared subbar and adds the queue count once it is known", async () => {
+    render(<UiUxStudioView initialTarget="http://localhost:3000" />);
+
+    // The view is named once in the subbar (h2) and the rail keeps its own h1; both coexist.
+    const subbarTitle = await screen.findByRole("heading", { name: "UI & UX" });
+    const subbar = subbarTitle.parentElement?.parentElement as HTMLElement;
+    expect(within(subbar).getByText("Qwen3-VL + Playwright")).toBeTruthy();
+
+    // The count comes from the queue snapshot, so it appears only after the first fetch answers
+    // (0 is the honest answer here: the stubbed queue is empty).
+    await waitFor(() => expect(within(subbar).getByText("0 tasks")).toBeTruthy());
+    expect(screen.getByRole("heading", { name: "UI & UX Testing" })).toBeTruthy();
   });
 
   it("loads UI & UX audit results from GET /api/scans/{id} when opened from History & Reports", async () => {

@@ -1,11 +1,12 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
-import { ListPlus } from "lucide-react";
+import { Activity, ListPlus } from "lucide-react";
 import { apiRequest, notify, useApiTokenVersion } from "@/lib/api";
 import { copyTextSafely } from "@/lib/clipboard";
 import { useSectionQueue } from "@/lib/sectionQueue";
 import { SectionTaskQueuePanel } from "./SectionTaskQueuePanel";
+import { ViewSubbar } from "./ViewSubbar";
 import type { SectionTask } from "@/types/sectionQueue";
 import {
   deepAuditKey,
@@ -25,6 +26,7 @@ import type {
 } from "@/types/network";
 import {
   exportHar,
+  LAB_PAD_X,
   LabHeader,
   RegressConfigPanel,
   RegressResultsView,
@@ -183,6 +185,17 @@ export function NetworkLabView({
   }, [tokenVersion]);
 
   const requesterIp = regressReport?.requester_ip || deepAuditReport?.requester_ip || probeIp;
+
+  // Honest count for the subbar chip: how many measurements this view is actually
+  // holding. Everything unmeasured counts as nothing, so the chip never implies data
+  // that was not fetched.
+  const liveProbeCount = [
+    Boolean(regressReport),
+    Boolean(deepAuditReport),
+    Boolean(multiRegionReport),
+    Boolean(curlResult),
+  ].filter(Boolean).length;
+  const queuedTaskCount = networkQueue.queue.length + networkQueue.running.length;
 
   // Header parsing helper
   const getParsedHeaders = (): Record<string, string> => {
@@ -463,6 +476,28 @@ export function NetworkLabView({
 
   return (
     <div className="flex-1 min-h-0 flex flex-col h-full overflow-hidden bg-rh-bg text-rh-text">
+      {/* Shared view subbar (REVAMP PHASE 5): Network Lab had no title line at all,
+          so the tab bar below is now preceded by the same 44px bar every view uses.
+          The description states what the view actually holds — measured probes against
+          one target — and nothing more. */}
+      <ViewSubbar
+        icon={Activity}
+        title="Network Lab"
+        description="Measured probes against one target"
+        count={liveProbeCount}
+        countNoun="measured result"
+        countLabel={`${liveProbeCount} of 4 probes measured`}
+        aside={
+          queuedTaskCount > 0 ? (
+            <span className="rh-queued ml-1">
+              <span className="rh-dot rh-dot--running" aria-hidden="true" />
+              <span className="tabular-nums">{queuedTaskCount}</span>
+              queued
+            </span>
+          ) : null
+        }
+      />
+
       {/* Sub-header navigation tabs */}
       <LabHeader
         activeTab={activeTab}
@@ -526,19 +561,22 @@ export function NetworkLabView({
             activeTab === "regress"
               ? "xl:col-span-8 xl:min-h-0 xl:overflow-y-auto"
               : "flex-1 min-h-0 overflow-y-auto"
-          } p-6 space-y-6`}
+          } ${LAB_PAD_X} py-4 space-y-4 lg:space-y-6`}
         >
-          <div className="max-w-6xl mx-auto space-y-6">
+          <div className="max-w-6xl mx-auto space-y-4 lg:space-y-6">
             {labError && (
-              <p role="alert" className="rounded-sm border border-rh-nogo/40 bg-rh-nogo/10 px-3 py-2 text-xs text-rh-nogo">
+              <p
+                role="alert"
+                className="rh-rowmsg w-full max-w-full min-w-0 overflow-wrap-anywhere rounded-sm border border-rh-nogo/40 bg-rh-nogo/10 px-3 py-2"
+              >
                 {labError}
               </p>
             )}
 
-            {/* Queue actions for the active tab + cURL */}
+            {/* Queue actions for the active tab + cURL. */}
             {activeTab !== "pr_gate" && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-rh-line bg-rh-surface px-3 py-2 text-xs">
-                <span className="text-rh-muted">
+              <div className={`flex flex-col gap-2 rounded-[10px] border border-rh-line bg-rh-surface ${LAB_PAD_X} py-2 text-xs sm:flex-row sm:flex-wrap sm:items-center sm:justify-between`}>
+                <span className="min-w-0 text-rh-muted">
                   Queue this configuration to run sequentially in Network Lab without blocking.
                 </span>
                 <div className="flex flex-wrap items-center gap-2">
@@ -547,7 +585,7 @@ export function NetworkLabView({
                     type="button"
                     disabled={isQueueingNetwork}
                     onClick={() => void handleQueueNetworkTask()}
-                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-[6px] border border-rh-line bg-rh-bg px-3 py-1.5 text-xs font-semibold text-rh-text hover:bg-rh-raised disabled:cursor-not-allowed disabled:opacity-50"
+                    className="inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-[6px] border border-rh-line bg-rh-bg px-3 py-1.5 text-xs font-semibold text-rh-text hover:bg-rh-raised disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-0"
                   >
                     <ListPlus className="h-3.5 w-3.5 text-rh-primary" aria-hidden="true" />
                     <span>Add to queue</span>
@@ -557,7 +595,7 @@ export function NetworkLabView({
                     type="button"
                     disabled={isQueueingNetwork}
                     onClick={() => void handleQueueNetworkTask("network_curl")}
-                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-[6px] border border-rh-line bg-rh-bg px-3 py-1.5 text-xs font-medium text-rh-text hover:bg-rh-raised disabled:cursor-not-allowed disabled:opacity-50"
+                    className="inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-[6px] border border-rh-line bg-rh-bg px-3 py-1.5 text-xs font-medium text-rh-text hover:bg-rh-raised disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-0"
                   >
                     <ListPlus className="h-3.5 w-3.5 text-rh-primary" aria-hidden="true" />
                     <span>Queue cURL probe</span>

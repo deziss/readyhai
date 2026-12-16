@@ -2,6 +2,7 @@ import React from "react";
 import { Terminal, Check, Copy } from "lucide-react";
 import type { CurlTestResponse } from "@/types/network";
 import { PANEL, BTN_SECONDARY } from "./types";
+import { Eyebrow, KvRow, KvValue, Meter } from "./LabBits";
 
 export interface CurlProbeCardProps {
   target: string;
@@ -20,13 +21,16 @@ export function CurlProbeCard({
   copyToClipboard,
   copiedText,
 }: CurlProbeCardProps) {
+  // Derived from the probe response only (no clock, no randomness).
+  const startTransferMs = (curlResult?.starttransfer_s ?? 0) * 1000;
+  const totalMs = (curlResult?.total_s ?? 0) * 1000;
+
   return (
     <div className={`${PANEL} space-y-3`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-sm font-semibold text-rh-text flex items-center gap-2">
-          <Terminal className="w-4 h-4 text-rh-muted" aria-hidden="true" />
-          <span>cURL diagnostic probe</span>
-        </span>
+        <Eyebrow icon={<Terminal className="h-4 w-4" />} className="shrink-0">
+          cURL diagnostic probe
+        </Eyebrow>
 
         {curlResult && (
           <button
@@ -56,37 +60,36 @@ export function CurlProbeCard({
             {curlResult.command}
           </div>
 
-          {/* Sub-millisecond timing chips */}
-          <div className="grid grid-cols-2 md:grid-cols-5 gap-2">
-            <div className="p-2 rounded-[6px] bg-rh-bg border border-rh-line text-center">
-              <span className="text-xs text-rh-muted block">DNS lookup</span>
-              <span className="font-semibold text-rh-text tabular-nums">
-                {(curlResult.dns_lookup_s * 1000).toFixed(1)}ms
-              </span>
-            </div>
-            <div className="p-2 rounded-[6px] bg-rh-bg border border-rh-line text-center">
-              <span className="text-xs text-rh-muted block">TCP connect</span>
-              <span className="font-semibold text-rh-text tabular-nums">
-                {(curlResult.connect_s * 1000).toFixed(1)}ms
-              </span>
-            </div>
-            <div className="p-2 rounded-[6px] bg-rh-bg border border-rh-line text-center">
-              <span className="text-xs text-rh-muted block">TLS / app connect</span>
-              <span className="font-semibold text-rh-text tabular-nums">
-                {(curlResult.appconnect_s * 1000).toFixed(1)}ms
-              </span>
-            </div>
-            <div className="p-2 rounded-[6px] bg-rh-bg border border-rh-line text-center">
-              <span className="text-xs text-rh-muted block">TTFB</span>
-              <span className="font-semibold text-rh-text tabular-nums">
-                {(curlResult.starttransfer_s * 1000).toFixed(1)}ms
-              </span>
-            </div>
-            <div className="p-2 rounded-[6px] bg-rh-bg border border-rh-line text-center">
-              <span className="text-xs text-rh-muted block">Total RTT</span>
-              <span className="font-semibold text-rh-text tabular-nums">
-                {(curlResult.total_s * 1000).toFixed(1)}ms
-              </span>
+          {/* Sub-millisecond timings: `.rh-kv` rows, so a long value never breaks the 390px card. */}
+          <div>
+            <KvRow k="DNS lookup">
+              <KvValue>{(curlResult.dns_lookup_s * 1000).toFixed(1)}ms</KvValue>
+            </KvRow>
+            <KvRow k="TCP connect">
+              <KvValue>{(curlResult.connect_s * 1000).toFixed(1)}ms</KvValue>
+            </KvRow>
+            <KvRow k="TLS / app connect">
+              <KvValue>{(curlResult.appconnect_s * 1000).toFixed(1)}ms</KvValue>
+            </KvRow>
+            <KvRow k="TTFB">
+              <KvValue>{(curlResult.starttransfer_s * 1000).toFixed(1)}ms</KvValue>
+            </KvRow>
+            <KvRow k="Total RTT">
+              <KvValue>{(curlResult.total_s * 1000).toFixed(1)}ms</KvValue>
+            </KvRow>
+            <KvRow k="HTTP status">
+              <KvValue>{curlResult.status_code}</KvValue>
+            </KvRow>
+            <KvRow k="cURL exit code">
+              <KvValue>{curlResult.exit_code}</KvValue>
+            </KvRow>
+            <div className="pt-3">
+              <Meter
+                share={
+                  curlResult.total_s > 0 ? curlResult.starttransfer_s / curlResult.total_s : 0
+                }
+                label={`TTFB ${startTransferMs}ms of ${totalMs}ms total`}
+              />
             </div>
           </div>
 

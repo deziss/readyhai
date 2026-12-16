@@ -1,6 +1,6 @@
 "use client";
 
-import { Globe } from "lucide-react";
+import { Globe, Menu, Search } from "lucide-react";
 import { useCachedApi } from "@/lib/cache";
 import { pollIntervalMs, setPref, usePrefs } from "@/lib/prefs";
 import type { ThemeMode } from "@/lib/prefs";
@@ -30,10 +30,18 @@ export type SaaSViewMode =
 interface HeaderProps {
   currentTarget: string;
   onTargetClick?: () => void;
+  /** Phone width only: opens the off-canvas navigation drawer. Hidden when the rail is visible. */
+  onOpenNav?: () => void;
+  showNavButton?: boolean;
+  /** Command palette trigger, so the shortcut is discoverable without reading the legend. */
+  onOpenCommands?: () => void;
+  /** "⌘" or "Ctrl" for the button's tooltip and printed hint. */
+  modifierKey?: string;
 }
 
+// 44px on phones (WCAG 2.2.1 target size), the compact 32px square from 640px up.
 const BTN =
-  "inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-[6px] border border-rh-line bg-rh-raised/40 text-rh-muted transition-colors hover:bg-rh-raised hover:text-rh-text focus-visible:outline-2 focus-visible:outline-rh-primary";
+  "inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-[6px] border border-rh-line bg-rh-raised/40 text-rh-muted transition-colors hover:bg-rh-raised hover:text-rh-text focus-visible:outline-2 focus-visible:outline-rh-primary sm:h-8 sm:w-8";
 
 const THEME_ORDER: { id: ThemeMode; label: string }[] = [
   { id: "dark", label: "Dark" },
@@ -78,7 +86,14 @@ const MotionIcon = ({ paused }: { paused: boolean }) => (
   </svg>
 );
 
-export function Header({ currentTarget, onTargetClick }: HeaderProps) {
+export function Header({
+  currentTarget,
+  onTargetClick,
+  onOpenNav,
+  showNavButton = false,
+  onOpenCommands,
+  modifierKey = "Ctrl",
+}: HeaderProps) {
   const prefs = usePrefs();
   const [statusOpen, setStatusOpen] = useState(false);
 
@@ -98,14 +113,40 @@ export function Header({ currentTarget, onTargetClick }: HeaderProps) {
   const nextTheme = () => setPref("theme", THEME_ORDER[(themeIndex + 1) % THEME_ORDER.length].id);
 
   return (
-    <header className="relative z-50 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-rh-line bg-rh-surface px-4">
+    <header className="relative z-50 flex min-h-14 shrink-0 items-center justify-between gap-3 border-b border-rh-line bg-rh-surface px-3 pt-[env(safe-area-inset-top)] sm:px-4">
+      {/* Phone-only affordances first: the drawer and the palette are how you get around one-handed. */}
+      {showNavButton && onOpenNav ? (
+        <button
+          id="topbar-nav-toggle"
+          type="button"
+          onClick={onOpenNav}
+          className={BTN}
+          title="Open menu"
+          aria-label="Open navigation menu"
+        >
+          <Menu className="h-4 w-4" aria-hidden="true" />
+        </button>
+      ) : null}
+      {onOpenCommands ? (
+        <button
+          id="topbar-command-trigger"
+          type="button"
+          onClick={onOpenCommands}
+          className={BTN}
+          title={`Command palette (${modifierKey} K)`}
+          aria-label={`Command palette, keyboard shortcut ${modifierKey} K`}
+        >
+          <Search className="h-4 w-4" aria-hidden="true" />
+        </button>
+      ) : null}
+
       {/* Target chip: where you are. Click jumps to the Studio composer where targets are set. */}
       <button
         id="topbar-target-chip"
         type="button"
         onClick={onTargetClick}
         title={onTargetClick ? `Target: ${currentTarget || "not set"}. Click to change in Agent Studio.` : `Target: ${currentTarget || "not set"}`}
-        className="flex h-8 min-w-0 max-w-[420px] cursor-pointer items-center gap-2 rounded-sm border border-rh-line bg-rh-raised px-2.5 text-xs focus-visible:outline-2 focus-visible:outline-rh-primary"
+        className="flex min-h-11 min-w-0 max-w-[420px] cursor-pointer items-center gap-2 rounded-sm border border-rh-line bg-rh-raised px-2.5 text-xs focus-visible:outline-2 focus-visible:outline-rh-primary sm:min-h-8"
       >
         <Globe className="h-3.5 w-3.5 shrink-0 text-rh-muted" aria-hidden="true" />
         <span className="shrink-0 text-rh-muted">Target</span>
@@ -119,7 +160,7 @@ export function Header({ currentTarget, onTargetClick }: HeaderProps) {
             type="button"
             onClick={() => setStatusOpen((o) => !o)}
             title={`Model status: ${statusKnown ? modelStatus?.status : "unknown"}`}
-            className="flex h-8 cursor-pointer items-center gap-2 rounded-sm border border-rh-line bg-rh-raised px-2.5 text-xs focus-visible:outline-2 focus-visible:outline-rh-primary"
+            className="flex min-h-11 cursor-pointer items-center gap-2 rounded-sm border border-rh-line bg-rh-raised px-2.5 text-xs focus-visible:outline-2 focus-visible:outline-rh-primary sm:min-h-8"
           >
             <span className={`h-2 w-2 shrink-0 rounded-full ${dotClass}`} aria-hidden="true" />
             <span className="hidden text-rh-text lg:inline">

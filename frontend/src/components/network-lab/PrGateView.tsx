@@ -2,6 +2,7 @@ import React from "react";
 import { Globe, RotateCw, GitPullRequest, Check, Copy } from "lucide-react";
 import type { DeepAuditReport, MultiRegionReport, PrCommentResponse } from "@/types/network";
 import { BTN_PRIMARY, BTN_SECONDARY, FOCUS } from "./types";
+import { Eyebrow } from "./LabBits";
 import {
   BADGE_LABEL_BG,
   BADGE_LEDGER,
@@ -77,11 +78,13 @@ export function PrGateView({
   return (
     <div className="space-y-6">
       {/* Target bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 p-2.5 rounded-[10px] bg-rh-surface border border-rh-line">
-        <div className="flex items-center gap-2 text-xs min-w-0">
-          <Globe className="w-3.5 h-3.5 text-rh-muted shrink-0" aria-hidden="true" />
-          <span className="text-rh-muted">Target URL</span>
-          <span className="text-rh-text font-mono truncate">{target}</span>
+      <div className="flex flex-col gap-2.5 rounded-[10px] border border-rh-line bg-rh-surface p-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+        <div className="flex min-w-0 items-center gap-2 text-xs">
+          <Globe className="h-3.5 w-3.5 shrink-0 text-rh-muted" aria-hidden="true" />
+          <span className="rh-eyebrow shrink-0">Target URL</span>
+          <span className="min-w-0 truncate font-mono text-rh-text" title={target}>
+            {target}
+          </span>
         </div>
         <button
           id="btn-refresh-pr-comment"
@@ -99,7 +102,7 @@ export function PrGateView({
       </div>
 
       {/* SVG badges */}
-      <div className="p-5 rounded-[10px] bg-rh-surface border border-rh-line space-y-4">
+      <div className="space-y-4 rounded-[10px] border border-rh-line bg-rh-surface p-[var(--rh-pad-panel)] lg:p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <GitPullRequest className="w-4 h-4 text-rh-muted" aria-hidden="true" />
@@ -110,10 +113,10 @@ export function PrGateView({
           </span>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-3 md:gap-4">
           {/* Badge 1: Quality Gate */}
-          <div className="p-3.5 rounded-[6px] bg-rh-bg border border-rh-line space-y-2.5">
-            <span className="text-xs font-medium text-rh-text block">Quality gate verdict</span>
+          <div className="min-w-0 space-y-2.5 rounded-[6px] border border-rh-line bg-rh-bg p-3.5">
+            <Eyebrow className="text-rh-muted">Quality gate verdict</Eyebrow>
             <div className="flex items-center justify-between">
               <div className="inline-flex rounded-[6px] overflow-hidden text-xs font-semibold">
                 <span className="px-2.5 py-1 text-white" style={{ backgroundColor: BADGE_LABEL_BG }}>ReadyHai</span>
@@ -136,7 +139,7 @@ export function PrGateView({
                 }
                 type="button"
                 aria-label="Copy quality gate badge markdown"
-                className={`text-xs text-rh-primary hover:text-rh-primary-hover flex items-center gap-1 rounded-[6px] px-1 py-0.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${FOCUS}`}
+                className={`inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-1 rounded-[6px] px-1 py-0.5 text-xs text-rh-primary hover:text-rh-primary-hover disabled:cursor-not-allowed disabled:opacity-40 sm:min-h-0 ${FOCUS}`}
               >
                 {copiedText === "badge-gate" ? (
                   <Check className="w-3.5 h-3.5 text-rh-go" aria-hidden="true" />
@@ -154,10 +157,8 @@ export function PrGateView({
           </div>
 
           {/* Badge 2: Evidence Ledger */}
-          <div className="p-3.5 rounded-[6px] bg-rh-bg border border-rh-line space-y-2.5">
-            <span className="text-xs font-medium text-rh-text block">
-              4-pillar evidence ledger
-            </span>
+          <div className="min-w-0 space-y-2.5 rounded-[6px] border border-rh-line bg-rh-bg p-3.5">
+            <Eyebrow className="text-rh-muted">4-pillar evidence ledger</Eyebrow>
             <div className="flex items-center justify-between">
               <div className="inline-flex rounded-[6px] overflow-hidden text-xs font-semibold">
                 <span className="px-2.5 py-1 text-white" style={{ backgroundColor: BADGE_LABEL_BG }}>Evidence Ledger</span>
@@ -180,7 +181,7 @@ export function PrGateView({
                 }
                 type="button"
                 aria-label="Copy evidence ledger badge markdown"
-                className={`text-xs text-rh-primary hover:text-rh-primary-hover flex items-center gap-1 rounded-[6px] px-1 py-0.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${FOCUS}`}
+                className={`inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-1 rounded-[6px] px-1 py-0.5 text-xs text-rh-primary hover:text-rh-primary-hover disabled:cursor-not-allowed disabled:opacity-40 sm:min-h-0 ${FOCUS}`}
               >
                 {copiedText === "badge-ledger" ? (
                   <Check className="w-3.5 h-3.5 text-rh-go" aria-hidden="true" />
@@ -198,8 +199,8 @@ export function PrGateView({
           </div>
 
           {/* Badge 3: Network Mesh */}
-          <div className="p-3.5 rounded-[6px] bg-rh-bg border border-rh-line space-y-2.5">
-            <span className="text-xs font-medium text-rh-text block">Global network mesh</span>
+          <div className="min-w-0 space-y-2.5 rounded-[6px] border border-rh-line bg-rh-bg p-3.5">
+            <Eyebrow className="text-rh-muted">Global network mesh</Eyebrow>
             <div className="flex items-center justify-between">
               <div className="inline-flex rounded-[6px] overflow-hidden text-xs font-semibold">
                 <span className="px-2.5 py-1 text-white" style={{ backgroundColor: BADGE_LABEL_BG }}>Network Mesh</span>
@@ -220,7 +221,7 @@ export function PrGateView({
                 }
                 type="button"
                 aria-label="Copy network mesh badge markdown"
-                className={`text-xs text-rh-primary hover:text-rh-primary-hover flex items-center gap-1 rounded-[6px] px-1 py-0.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${FOCUS}`}
+                className={`inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-1 rounded-[6px] px-1 py-0.5 text-xs text-rh-primary hover:text-rh-primary-hover disabled:cursor-not-allowed disabled:opacity-40 sm:min-h-0 ${FOCUS}`}
               >
                 {copiedText === "badge-mesh" ? (
                   <Check className="w-3.5 h-3.5 text-rh-go" aria-hidden="true" />
@@ -240,7 +241,7 @@ export function PrGateView({
       </div>
 
       {/* PR Status Comment Preview & Copy */}
-      <div className="p-5 rounded-[10px] bg-rh-surface border border-rh-line space-y-4">
+      <div className="space-y-4 rounded-[10px] border border-rh-line bg-rh-surface p-[var(--rh-pad-panel)] lg:p-5">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rh-line pb-3">
           <div>
             <h4 className="text-sm font-semibold text-rh-text">Pull request comment markdown</h4>
@@ -276,12 +277,12 @@ export function PrGateView({
               lines in the generated comment are the backend&apos;s template text and were not
               measured here.
             </p>
-            <div className="p-4 rounded-[6px] bg-rh-bg border border-rh-line font-mono text-xs text-rh-text overflow-auto whitespace-pre-wrap max-h-72 min-h-0 leading-relaxed">
+            <div className="max-h-72 min-h-0 overflow-auto rounded-[6px] border border-rh-line bg-rh-bg p-3 font-mono text-xs leading-relaxed text-rh-text whitespace-pre-wrap lg:p-4">
               {prCommentData.markdown}
             </div>
           </>
         ) : (
-          <div className="p-4 rounded-[6px] bg-rh-bg border border-rh-line text-rh-muted text-xs flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-[6px] border border-rh-line bg-rh-bg p-3 text-xs text-rh-muted">
             <span>
               {deepAuditReport
                 ? `Generate a PR comment for ${target} from the 6-pillar audit verdict and score.`
@@ -300,7 +301,7 @@ export function PrGateView({
       </div>
 
       {/* GitHub Actions workflow */}
-      <div className="p-5 rounded-[10px] bg-rh-surface border border-rh-line space-y-3">
+      <div className="space-y-3 rounded-[10px] border border-rh-line bg-rh-surface p-[var(--rh-pad-panel)] lg:p-5">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rh-line pb-3">
           <div>
             <h4 className="text-sm font-semibold text-rh-text">
@@ -330,7 +331,7 @@ export function PrGateView({
           </button>
         </div>
 
-        <pre className="p-4 rounded-[6px] bg-rh-bg border border-rh-line font-mono text-xs text-rh-text overflow-auto leading-relaxed">
+        <pre className="overflow-auto rounded-[6px] border border-rh-line bg-rh-bg p-3 font-mono text-xs leading-relaxed text-rh-text lg:p-4">
           {WORKFLOW_SNIPPET}
         </pre>
       </div>

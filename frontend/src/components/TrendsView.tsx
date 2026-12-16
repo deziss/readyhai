@@ -1,9 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { ArrowDownRight, ArrowUpRight, Loader2, Minus, RefreshCw, TrendingUp } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { ArrowDownRight, ArrowUpRight, Minus, RefreshCw, TrendingUp } from "lucide-react";
 import { apiRequest, notify, useApiTokenVersion } from "@/lib/api";
 import { VerdictBadge } from "./VerdictBadge";
+import { ViewSubbar } from "./ViewSubbar";
+import { EmptyState, Panel, Skeleton } from "./ui";
+import { severityTone, TONE_LETTER, type Tone } from "@/lib/tone";
 import {
   asTargetList,
   asTrends,
@@ -20,8 +23,90 @@ import {
 // Shared control styles, mirroring VulnsView / SettingsView.
 const FOCUS = "focus-visible:outline-2 focus-visible:outline-rh-primary";
 const BTN_SECONDARY = `inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[6px] bg-rh-raised hover:bg-rh-line text-rh-text text-xs font-medium transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS}`;
-const CHIP = "px-2 py-0.5 rounded-[6px] text-xs font-semibold whitespace-nowrap";
+/** Window switch: carries a word, so a 36px hit height plus generous horizontal padding is enough. */
+const WINDOW_BTN = `min-h-11 rounded-[6px] px-3 text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer sm:min-h-9 ${FOCUS}`;
 const MUTED_NOTE = "text-xs text-rh-muted";
+/** Table cells: horizontal rhythm comes from the panel padding token; row height from --rh-row-h. */
+const CELL = "px-3 py-0 text-left align-top";
+const TH = "px-3 py-2 text-left align-middle font-medium";
+/** Mono tabular value inside a table cell (`.rh-kv__v` right-aligns, which only suits kv rows). */
+const NUM = "font-mono text-xs tabular-nums text-rh-text";
+
+/** Comp 02 `.vchip` modifier for a tone. The tone always comes from `severityTone`. */
+type VchipMod = "pass" | "warn" | "fail" | "neutral";
+
+function vchipMod(tone: Tone): VchipMod {
+  if (tone === "go") return "pass";
+  if (tone === "cond") return "warn";
+  if (tone === "nogo") return "fail";
+  return "neutral";
+}
+
+/**
+ * How a window's verdicts split across the shipped tone system. This is a grouping of
+ * backend-reported verdicts through `severityTone` and nothing else: a verdict the tone
+ * system has no colour for (null, `SCANNED`) lands in `other` — never in pass or fail.
+ */
+function verdictTally(points: TrendPoint[]): { pass: number; warn: number; fail: number; other: number } {
+  const tally = { pass: 0, warn: 0, fail: 0, other: 0 };
+  for (const p of points) {
+    if (p.verdict === null) tally.other += 1;
+    else {
+      const tone = severityTone(p.verdict);
+      if (tone === "go") tally.pass += 1;
+      else if (tone === "cond") tally.warn += 1;
+      else if (tone === "nogo") tally.fail += 1;
+      else tally.other += 1;
+    }
+  }
+  return tally;
+}
+
+/** One bucket of the window tally: solid glyph square, tabular count, one word. */
+function TallyChip({ tone, count, label }: { tone: Tone; count: number; label: string }) {
+  return (
+    <span
+      className={`rh-vchip rh-vchip--${vchipMod(tone)}`}
+      title={`${count} verdict${count === 1 ? "" : "s"} counted as ${label}`}
+    >
+      <span className="g" aria-hidden="true">
+        {TONE_LETTER[tone]}
+      </span>
+      <span className="tnum">{count}</span>
+      <span className="rh-eyebrow">{label}</span>
+    </span>
+  );
+}
+
+/**
+ * A measurement this window does not have. The em dash is the value, the caption is the
+ * caller's own reason for the gap — never 0, never blank.
+ */
+function NotMeasured({ caption }: { caption: string }) {
+  // `max-w-full` + `break-words` are load-bearing: `.rh-ne` is unlayered CSS, so a long
+  // caption must not be able to widen a 390px panel.
+  return (
+    <span className="rh-ne max-w-full">
+      <span className="rh-ne__value" aria-hidden="true">
+        —
+      </span>
+      <span className="rh-ne__caption break-words">{caption}</span>
+    </span>
+  );
+}
+
+/**
+ * One `.rh-kv` stat row: micro label left, and on the right either a `.rh-kv__v` mono value or a
+ * NotMeasured cell — the caller picks, because "unmeasured" must never be shown inside `.rh-kv__v`.
+ */
+function StatRow({ k, hint, children }: { k: string; hint?: string; children: ReactNode }) {
+  return (
+    <div className="rh-kv flex-wrap" title={hint}>
+      <span className="rh-kv__k min-w-0 break-words">{k}</span>
+      {children}
+    </div>
+  );
+}
 
 /**
  * Fleet trends: one page that answers "which service got worse since last
@@ -76,84 +161,119 @@ export function TrendsView() {
   }
 
   return (
-    <div className="flex-1 min-h-0 overflow-y-auto px-6 py-4">
-      <div className="flex flex-wrap items-center gap-2 mb-3">
-        <TrendingUp className="w-4 h-4 text-rh-muted" aria-hidden="true" />
-        <h2 className="text-sm font-semibold text-rh-text">Fleet trends</h2>
-        <span className={MUTED_NOTE}>
-          {sorted.length} target{sorted.length === 1 ? "" : "s"} the server has runs or scans for
-        </span>
-        <div className="ml-auto flex items-center gap-1.5">
-          {TREND_WINDOWS.map((d) => (
-            <button
-              key={d}
-              type="button"
-              onClick={() => setDays(d)}
-              aria-pressed={days === d}
-              className={`${CHIP} cursor-pointer transition-colors ${
-                days === d
-                  ? "bg-rh-primary/15 text-rh-primary"
-                  : "bg-rh-raised text-rh-muted hover:text-rh-text"
-              } ${FOCUS}`}
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-rh-bg">
+      <ViewSubbar
+        icon={TrendingUp}
+        title="Fleet trends"
+        description="What got worse since the last run, per target"
+        count={targets.length === 0 && (loading || loadError) ? undefined : sorted.length}
+        countLabel={
+          targets.length === 0 && (loading || loadError)
+            ? undefined
+            : `${sorted.length} target${sorted.length === 1 ? "" : "s"} the server has runs or scans for`
+        }
+        actions={
+          <>
+            <div
+              role="group"
+              aria-label="Trend window"
+              className="flex flex-wrap items-center gap-1 rounded-[6px] border border-rh-line bg-rh-bg p-1"
             >
-              {d}d
-            </button>
-          ))}
-          <button type="button" onClick={refresh} className={BTN_SECONDARY} disabled={loading}>
-            <RefreshCw
-              className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`}
-              aria-hidden="true"
-            />{" "}
-            Refresh
-          </button>
-        </div>
-      </div>
-
-      {loadError && (
-        <p className="text-xs text-rh-nogo mb-3" role="alert">
-          {loadError}
-        </p>
-      )}
-      {loading && targets.length === 0 && (
-        <p className={`${MUTED_NOTE} flex items-center gap-2`}>
-          <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> Loading fleet…
-        </p>
-      )}
-      {!loading && !loadError && sorted.length === 0 && (
-        <p className={MUTED_NOTE}>
-          No target has a run or scan yet. Run an agent scan or a readiness scan and its target
-          appears here.
-        </p>
-      )}
-
-      {sorted.length > 0 && (
-        <div className="overflow-x-auto rounded-[8px] border border-rh-line">
-          <table className="w-full text-xs">
-            <thead>
-              <tr className="text-left text-rh-muted border-b border-rh-line">
-                <th className="px-3 py-2 font-medium">Target</th>
-                <th className="px-3 py-2 font-medium">Verdict</th>
-                <th className="px-3 py-2 font-medium">Score</th>
-                <th className="px-3 py-2 font-medium">Agent defects</th>
-                <th className="px-3 py-2 font-medium">Findings</th>
-                <th className="px-3 py-2 font-medium">Last seen</th>
-                <th className="px-3 py-2 font-medium"></th>
-              </tr>
-            </thead>
-            <tbody>
-              {sorted.map((t) => (
-                <TargetRow
-                  key={t.key}
-                  target={t}
-                  days={days}
-                  expanded={selectedKey === t.key}
-                  onToggle={() => setSelectedKey(selectedKey === t.key ? null : t.key)}
-                />
+              {TREND_WINDOWS.map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => setDays(d)}
+                  aria-pressed={days === d}
+                  className={`${WINDOW_BTN} tnum ${
+                    days === d
+                      ? "bg-rh-primary/15 text-rh-primary"
+                      : "bg-transparent text-rh-muted hover:text-rh-text"
+                  }`}
+                >
+                  {d}d
+                </button>
               ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+            </div>
+            <button type="button" onClick={refresh} className={BTN_SECONDARY} disabled={loading}>
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`}
+                aria-hidden="true"
+              />{" "}
+              Refresh
+            </button>
+          </>
+        }
+      />
+
+      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4 lg:p-6">
+        {loadError && (
+          <p className="rh-rowmsg w-full max-w-full overflow-wrap-anywhere rounded-[6px] border border-rh-nogo/40 bg-rh-nogo/10 px-3 py-2" role="alert">
+            {loadError}
+          </p>
+        )}
+
+        {loading && targets.length === 0 ? (
+          <Panel title="Fleet" note="Loading targets">
+            <Skeleton rows={4} />
+          </Panel>
+        ) : loadError && targets.length === 0 ? (
+          // A failed load is stated above and stops here: no empty table is drawn, so an
+          // error can never be misread as "an empty fleet".
+          null
+        ) : !loadError && sorted.length === 0 ? (
+          <Panel title="Fleet">
+            <EmptyState
+              title="No target has a run or scan yet."
+              detail="Run an agent scan or a readiness scan and its target appears here."
+            />
+          </Panel>
+        ) : (
+          // Wide table: it scrolls inside its own panel, so a 390px page never scrolls sideways.
+          <Panel title="Fleet" note="Verdicts say where they came from" flush>
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[46rem] text-xs">
+                <thead>
+                  <tr className="border-b border-rh-line text-left text-rh-muted">
+                    <th scope="col" className={`${TH} pl-[var(--rh-pad-panel)]`}>
+                      Target
+                    </th>
+                    <th scope="col" className={TH}>
+                      Verdict
+                    </th>
+                    <th scope="col" className={TH}>
+                      Score
+                    </th>
+                    <th scope="col" className={TH}>
+                      Agent defects
+                    </th>
+                    <th scope="col" className={TH}>
+                      Findings
+                    </th>
+                    <th scope="col" className={TH}>
+                      Last seen
+                    </th>
+                    <th scope="col" className={`${TH} pr-[var(--rh-pad-panel)] text-right`}>
+                      <span className="sr-only">Trend detail</span>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {sorted.map((t) => (
+                    <TargetRow
+                      key={t.key}
+                      target={t}
+                      days={days}
+                      expanded={selectedKey === t.key}
+                      onToggle={() => setSelectedKey(selectedKey === t.key ? null : t.key)}
+                    />
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </Panel>
+        )}
+      </div>
     </div>
   );
 }
@@ -178,41 +298,71 @@ function TargetRow({
 
   return (
     <>
-      <tr className="border-b border-rh-line/60 last:border-b-0 hover:bg-rh-raised/50">
-
-        <td className="px-3 py-2">
-          <span className="font-medium text-rh-text" title={target.target}>
+      <tr className="rh-density-row border-b border-rh-line/60 last:border-b-0 hover:bg-rh-raised/50">
+        <td className={`${CELL} pl-[var(--rh-pad-panel)]`}>
+          <span className="block min-w-0 max-w-[16rem] truncate font-medium text-rh-text" title={target.target}>
             {target.label}
           </span>
-          {target.active && (
+          <span className="block min-w-0 max-w-[16rem] truncate font-mono text-micro text-rh-faint" title={target.target}>
+            {target.target || target.key}
+          </span>
+        </td>
+        <td className={CELL} title={basis}>
+          <span className="flex flex-wrap items-center gap-1.5">
+            <VerdictBadge verdict={target.verdict} />
+            {target.active && (
+              <span
+                className="inline-flex items-center gap-1.5 text-micro text-rh-muted"
+                title="A run is in flight now"
+              >
+                <span className="rh-dot rh-dot--running" aria-hidden="true" />
+                running
+              </span>
+            )}
+          </span>
+          {/* Triage-state aggregate of the vulnerability DB: glyph + counts, never colour alone. */}
+          <span className="mt-1.5 flex flex-wrap items-center gap-1.5">
+            {target.verified_open > 0 && (
+              <Vchip mod="fail" glyph="✕" text={`${target.verified_open} verified open`} />
+            )}
+            {target.unverified_open > 0 && (
+              <Vchip mod="neutral" glyph="?" text={`${target.unverified_open} unverified open`} />
+            )}
+          </span>
+        </td>
+        <td className={CELL}>
+          {target.readiness_score === null ? (
+            <NotMeasured caption="no scored ledger run" />
+          ) : (
             <span
-              className={`${CHIP} ml-2 bg-rh-info/15 text-rh-info`}
-              title="A run is in flight now"
+              className={NUM}
+              title="Readiness score from the agent ledger; — when there is no scored ledger run"
             >
-              running
+              {scoreText(target.readiness_score)}
             </span>
           )}
         </td>
-        <td className="px-3 py-2" title={basis}>
-          <VerdictBadge verdict={target.verdict} />
+        <td className={CELL}>
+          {target.defects === null ? (
+            <NotMeasured caption="no agent run" />
+          ) : (
+            <span className={NUM}>{target.defects}</span>
+          )}
         </td>
-        <td
-          className="px-3 py-2 text-rh-text tabular-nums"
-          title="Readiness score from the agent ledger; — when there is no scored ledger run"
-        >
-          {scoreText(target.readiness_score)}
+        <td className={CELL}>
+          {target.engine_findings === null ? (
+            <NotMeasured caption="no engine scan" />
+          ) : (
+            <span
+              className={NUM}
+              title={`Open findings in the vulnerability DB: ${target.open_vulns} (${target.verified_open} exploit-verified, ${target.unverified_open} not)`}
+            >
+              {target.engine_findings}
+            </span>
+          )}
         </td>
-        <td className="px-3 py-2 text-rh-text tabular-nums">
-          {target.defects === null ? "—" : target.defects}
-        </td>
-        <td
-          className="px-3 py-2 text-rh-text tabular-nums"
-          title={`Open findings in the vulnerability DB: ${target.open_vulns} (${target.verified_open} exploit-verified, ${target.unverified_open} not)`}
-        >
-          {target.engine_findings === null ? "—" : target.engine_findings}
-        </td>
-        <td className="px-3 py-2 text-rh-muted whitespace-nowrap">{seenText(target.last_seen)}</td>
-        <td className="px-3 py-2 text-right">
+        <td className={`${CELL} whitespace-nowrap text-rh-muted`}>{seenText(target.last_seen)}</td>
+        <td className={`${CELL} pr-[var(--rh-pad-panel)] text-right`}>
           <button
             type="button"
             onClick={onToggle}
@@ -225,7 +375,7 @@ function TargetRow({
       </tr>
       {expanded && (
         <tr className="bg-rh-bg/60">
-          <td colSpan={7} className="px-3 py-3">
+          <td colSpan={7} className="px-[var(--rh-pad-panel)] py-3">
             {/* key forces a fresh panel (loading state included) per target+window,
                 which is why the effect below never has to setState synchronously. */}
             <TrendPanel key={`${target.key}|${days}`} targetKey={target.key} days={days} />
@@ -233,6 +383,49 @@ function TargetRow({
         </tr>
       )}
     </>
+  );
+}
+
+/**
+ * `.rh-vchip` with a solid glyph square and one word. The modifier is chosen by the caller from
+ * what the backend actually reports (a demonstrated exploit is a fail; an unverified rule match
+ * is neutral) — mirroring the Dashboard's open-findings stack; nothing new is judged here.
+ */
+function Vchip({ mod, glyph, text }: { mod: VchipMod; glyph: string; text: string }) {
+  return (
+    <span className={`rh-vchip rh-vchip--${mod}`}>
+      <span className="g" aria-hidden="true">
+        {glyph}
+      </span>
+      <span className="whitespace-normal break-words">{text}</span>
+    </span>
+  );
+}
+
+/** One `.rh-bar` meter: a 4px track whose fill is a share the caller computed from real values. */
+function Meter({
+  share,
+  tone,
+  label,
+}: {
+  share: number;
+  /** Omitted for a non-verdict meter (data coverage): the plain fill carries no verdict meaning. */
+  tone?: "go" | "cond" | "nogo";
+  label: string;
+}) {
+  const pct = Math.round(Math.max(0, Math.min(1, share)) * 100);
+  return (
+    <span
+      className="rh-bar block w-16 shrink-0 sm:w-24"
+      role="img"
+      aria-label={`${label}: ${pct}%`}
+      title={`${label}: ${pct}%`}
+    >
+      <span
+        className={`rh-bar__fill${tone ? ` rh-bar__fill--${tone}` : ""}`}
+        style={{ width: `${pct}%` }}
+      />
+    </span>
   );
 }
 
@@ -264,15 +457,11 @@ function TrendPanel({ targetKey, days }: { targetKey: string; days: number }) {
   }, [targetKey, days, tokenVersion]);
 
   if (loading) {
-    return (
-      <p className={`${MUTED_NOTE} flex items-center gap-2`}>
-        <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> Loading trend…
-      </p>
-    );
+    return <Skeleton rows={4} lines={1} />;
   }
   if (error) {
     return (
-      <p className="text-xs text-rh-nogo" role="alert">
+      <p className="rh-rowmsg max-w-full overflow-wrap-anywhere" role="alert">
         {error}
       </p>
     );
@@ -280,46 +469,158 @@ function TrendPanel({ targetKey, days }: { targetKey: string; days: number }) {
   if (!trends) return null;
 
   const reg = regressionSentence(trends);
+  const tally = verdictTally(trends.points);
+  // Share of the window's events that carried a verdict the app can compare. Both numbers
+  // come from the backend, so the meter is a measurement, not an invention.
+  const comparableShare =
+    trends.points_n > 0 ? trends.comparable_points_n / trends.points_n : null;
+  const delta = scoreDelta(trends.points);
+
   return (
-    <div className="space-y-2">
-      <div className="flex items-center gap-2">
-        {reg.tone === "bad" ? (
-          <ArrowDownRight className="w-4 h-4 text-rh-nogo shrink-0" aria-hidden="true" />
-        ) : reg.tone === "ok" ? (
-          <ArrowUpRight className="w-4 h-4 text-rh-go shrink-0" aria-hidden="true" />
-        ) : (
-          <Minus className="w-4 h-4 text-rh-muted shrink-0" aria-hidden="true" />
-        )}
-        <p
-          className={`text-xs font-medium ${
-            reg.tone === "bad"
-              ? "text-rh-nogo"
-              : reg.tone === "ok"
-                ? "text-rh-go"
-                : "text-rh-muted"
-          }`}
-        >
-          {reg.text}
-        </p>
+    <div className="grid gap-4 lg:grid-cols-2">
+      <div className="min-w-0">
+        <p className="rh-eyebrow mb-1">Regression answer</p>
+        <div className="flex min-w-0 items-start gap-2">
+          {reg.tone === "bad" ? (
+            <ArrowDownRight className="h-4 w-4 shrink-0 text-rh-nogo" aria-hidden="true" />
+          ) : reg.tone === "ok" ? (
+            <ArrowUpRight className="h-4 w-4 shrink-0 text-rh-go" aria-hidden="true" />
+          ) : (
+            <Minus className="h-4 w-4 shrink-0 text-rh-muted" aria-hidden="true" />
+          )}
+          <p
+            className={`min-w-0 overflow-wrap-anywhere text-xs font-medium ${
+              reg.tone === "bad"
+                ? "text-rh-nogo"
+                : reg.tone === "ok"
+                  ? "text-rh-go"
+                  : "text-rh-muted"
+            }`}
+          >
+            {reg.text}
+          </p>
+        </div>
+
+        {/* Stat rows: what this window actually measured. Unmeasured gets a dashed em-dash
+            cell, never 0 and never a blank. */}
+        <div className="mt-3">
+          <StatRow k={`Events in ${trends.window_days} days`}>
+            <span className="rh-kv__v">{trends.points_n}</span>
+          </StatRow>
+          <StatRow k="Comparable verdicts" hint="Events whose verdict can be compared with the one before it.">
+            {comparableShare === null ? (
+              <NotMeasured caption="not enough runs yet" />
+            ) : (
+              <span className="flex min-w-0 flex-1 items-center justify-end gap-2">
+                <Meter share={comparableShare} label="comparable verdicts" />
+                <span className="rh-kv__v">
+                  {trends.comparable_points_n}/{trends.points_n}
+                </span>
+              </span>
+            )}
+          </StatRow>
+          <StatRow
+            k="Score change"
+            hint="Difference between the scores of the first and last scored events in this window."
+          >
+            {delta === null ? (
+              <NotMeasured caption="no scores in window" />
+            ) : (
+              <span className="flex min-w-0 flex-1 items-center justify-end gap-2">
+                {/* The meter reads the delta against the 0-100 score scale; its colour marks
+                    direction (up = go, down = nogo), the sign next to it states it in words.
+                    The tone class sits on an INNER element: `.rh-kv__v` is unlayered CSS, so a
+                    text-colour utility on it directly would lose the cascade. */}
+                <Meter
+                  share={Math.abs(delta) / 100}
+                  tone={delta > 0 ? "go" : delta < 0 ? "nogo" : undefined}
+                  label="score change"
+                />
+                <span className="rh-kv__v">
+                  <span
+                    className={
+                      delta > 0 ? "text-rh-go" : delta < 0 ? "text-rh-nogo" : "text-rh-muted"
+                    }
+                  >
+                    {scoreDeltaText(trends.points)}
+                  </span>
+                </span>
+              </span>
+            )}
+          </StatRow>
+          <StatRow k="Last event">
+            {lastEventDate(trends.points) === null ? (
+              <NotMeasured caption="nothing in window" />
+            ) : (
+              <span className="rh-kv__v">{lastEventDate(trends.points)}</span>
+            )}
+          </StatRow>
+        </div>
       </div>
-      <p className={MUTED_NOTE}>
-        {trends.points_n} event{trends.points_n === 1 ? "" : "s"} in {trends.window_days} days (
-        {trends.comparable_points_n} with a comparable verdict). Absent days stayed absent — gaps
-        below are gaps, not flatlines.
-      </p>
-      {trends.points.length === 0 ? (
-        <p className={MUTED_NOTE}>
-          {trends.regressed_reason ?? "No runs or scans in this window."}
-        </p>
-      ) : (
-        <ol className="flex flex-wrap gap-1.5" aria-label="Verdict history, oldest first">
-          {trends.points.map((p, i) => (
-            <TrendChip key={`${p.ts}-${i}`} point={p} />
-          ))}
-        </ol>
-      )}
+
+      <div className="min-w-0">
+        <p className="rh-eyebrow mb-1">Verdict history — oldest first</p>
+        {trends.points.length === 0 ? (
+          <div className="flex flex-col gap-2">
+            <NotMeasured
+              caption={trends.regressed_reason ?? "no runs or scans in this window"}
+            />
+            <p className={MUTED_NOTE}>
+              Widen the window (7 / 14 / 30 / 90 days) or run a scan against this target.
+            </p>
+          </div>
+        ) : (
+          <>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {tally.pass > 0 && <TallyChip tone="go" count={tally.pass} label="go" />}
+              {tally.warn > 0 && <TallyChip tone="cond" count={tally.warn} label="warn" />}
+              {tally.fail > 0 && <TallyChip tone="nogo" count={tally.fail} label="fail" />}
+              {tally.other > 0 && (
+                <TallyChip tone="neutral" count={tally.other} label="no verdict" />
+              )}
+            </div>
+            <ol className="mt-2 flex max-h-40 flex-wrap gap-1.5 overflow-y-auto" aria-label="Verdict history, oldest first">
+              {trends.points.map((p, i) => (
+                <TrendChip key={`${p.ts}-${i}`} point={p} />
+              ))}
+            </ol>
+            <p className={`${MUTED_NOTE} mt-2`}>
+              {trends.points_n} event{trends.points_n === 1 ? "" : "s"} in {trends.window_days} days
+              (
+              {trends.comparable_points_n} with a comparable verdict). Absent days stayed absent —
+              gaps above are gaps, not flatlines.
+            </p>
+          </>
+        )}
+      </div>
     </div>
   );
+}
+
+/** Date (YYYY-MM-DD) of the newest event in the window; null when the window is empty. */
+function lastEventDate(points: TrendPoint[]): string | null {
+  if (points.length === 0) return null;
+  const ts = points[points.length - 1].ts;
+  return ts ? ts.slice(0, 10) : null;
+}
+
+/** First→last score change across the window's scored points; null when nothing was scored. */
+function scoreDelta(points: TrendPoint[]): number | null {
+  const scored = points.filter((p) => p.score !== null);
+  if (scored.length < 2) return null;
+  const first = scored[0].score;
+  const last = scored[scored.length - 1].score;
+  if (first === null || last === null) return null;
+  return Math.round(last - first);
+}
+
+/** Signed, explicit score change: "+47" / "−12" / "0". Never a bare number without a sign. */
+function scoreDeltaText(points: TrendPoint[]): string {
+  const d = scoreDelta(points);
+  if (d === null) return "—";
+  if (d > 0) return `+${d}`;
+  if (d < 0) return `−${Math.abs(d)}`;
+  return "0";
 }
 
 function TrendChip({ point }: { point: TrendPoint }) {
@@ -335,12 +636,16 @@ function TrendChip({ point }: { point: TrendPoint }) {
     .filter(Boolean)
     .join(" · ");
   return (
-    <li title={`${point.ts} · ${detail}`}>
-      <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-[6px] bg-rh-raised">
+    <li title={`${point.ts} · ${detail}`} className="min-w-0">
+      <span className="inline-flex max-w-full items-center gap-1.5 rounded-[6px] bg-rh-raised px-2 py-1">
         <span className="text-xs text-rh-muted tabular-nums">{when}</span>
         <VerdictBadge verdict={point.verdict} />
-        {point.score !== null && (
+        {point.score !== null ? (
           <span className="text-xs text-rh-text tabular-nums">{scoreText(point.score)}</span>
+        ) : (
+          <span className="text-xs text-rh-faint" title="This event had no score">
+            no score
+          </span>
         )}
       </span>
     </li>
