@@ -430,7 +430,7 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
       {/* Master-detail split: stacked at phone width so nothing forces a page-level horizontal scroll. */}
       <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
         {/* Sessions list */}
-        <div className="h-[45%] max-h-[45%] lg:h-auto lg:max-h-none lg:w-80 xl:w-96 border-b lg:border-b-0 lg:border-r border-rh-line bg-rh-surface flex flex-col shrink-0 min-h-0 min-w-0">
+        <div className="h-[45%] max-h-[45%] lg:h-auto lg:max-h-none lg:w-[26rem] xl:w-[28rem] border-b lg:border-b-0 lg:border-r border-rh-line bg-rh-surface flex flex-col shrink-0 min-h-0 min-w-0">
           {/* Panel head (comp `.panel__head`): title + count chip + spacer + the one control. */}
           <div className="flex items-center gap-2 border-b border-rh-line px-3 h-9 shrink-0">
             <h2 className="text-ui font-semibold text-rh-text truncate">Sessions</h2>
@@ -544,10 +544,7 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
                 <span className="w-[58px] shrink-0 text-right" title="Elapsed wall time from start to finish">
                   Dur.
                 </span>
-                <span className="w-[60px] shrink-0 text-right" title="When the run finished">
-                  Done
-                </span>
-                <span className="w-11 shrink-0" aria-hidden="true" />
+                <span className="w-10 shrink-0" aria-hidden="true" />
               </div>
             ) : null}
 
@@ -561,9 +558,10 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
                       <span className="rh-skeleton block h-3 w-[62%]" />
                       <span className="rh-skeleton block h-2.5 w-[38%]" />
                     </div>
-                    <span className="rh-skeleton h-4 w-[60px] shrink-0 rounded-full" />
+                    <span className="rh-skeleton h-4 w-[70px] shrink-0 rounded-full" />
                     <span className="rh-skeleton h-3 w-[44px] shrink-0" />
-                    <span className="rh-skeleton h-3 w-[48px] shrink-0" />
+                    <span className="rh-skeleton h-3 w-[58px] shrink-0" />
+                    <span className="rh-skeleton h-4 w-10 shrink-0" />
                   </div>
                 ))}
               </div>
@@ -608,7 +606,7 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
                 // Human age comes from the shared `now` tick; the absolute stamp lives in the title.
                 const stampMs = isoMs(scan.finished) ?? isoMs(scan.started);
                 const finishedAge = stampMs === null ? "unknown" : formatAge(nowMs - stampMs);
-                const finishedTitle = `${scan.finished ? "Finished" : "Started"} ${absoluteWord(scan.finished ?? scan.started)}`;
+                const finishedTitle = `Started ${absoluteWord(scan.started)}${scan.finished ? ` · Finished ${absoluteWord(scan.finished)}` : ""}`;
 
                 return (
                   <div
@@ -650,13 +648,13 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
                             {displayName}
                           </h3>
                         </div>
-                        <div className="flex items-center gap-1.5 mt-0.5 min-w-0">
-                          <span className="text-micro text-rh-muted font-mono">#{scan.id.slice(-8)}</span>
-                          <span className="rh-type" title="Scan kind">
+                        <div className="flex items-center gap-1.5 mt-0.5 min-w-0 overflow-hidden">
+                          <span className="text-micro text-rh-muted font-mono shrink-0">#{scan.id.slice(-8)}</span>
+                          <span className="rh-type shrink-0" title="Scan kind">
                             {scan.kind}
                           </span>
-                          <span className="rh-type" title="Scan profile">
-                            {scan.profile}
+                          <span className="rh-type min-w-0 max-w-full" title={`Scan profile: ${scan.profile}`}>
+                            <span className="min-w-0 truncate">{scan.profile}</span>
                           </span>
                         </div>
                       </div>
@@ -703,15 +701,7 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
                         {durationWord(elapsed)}
                       </span>
 
-                      <time
-                        className="w-[60px] shrink-0 text-right font-mono text-xs tabular-nums text-rh-muted block truncate"
-                        title={finishedTitle}
-                        dateTime={scan.finished ?? scan.started ?? undefined}
-                      >
-                        {finishedAge}
-                      </time>
-
-                      <div className="w-11 shrink-0 flex justify-end">
+                      <div className="w-10 shrink-0 flex justify-end">
                         <button
                           type="button"
                           onClick={(e) => handleDelete(scan.id, e)}
@@ -748,8 +738,8 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
                             {scan.hard_fail_count} critical
                           </span>
                         )}
-                        <span className="rh-kv__v" title={absoluteWord(scan.started)}>
-                          {scan.started ? `${formatAge(nowMs - isoMs(scan.started)!)}${scan.finished ? ", done" : ""}` : "unknown"}
+                        <span className="rh-kv__v" title={finishedTitle}>
+                          {finishedAge === "unknown" ? "unknown" : `${finishedAge}${scan.finished ? ", done" : ""}`}
                         </span>
                       </div>
                     </div>
