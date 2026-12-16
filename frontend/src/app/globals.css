@@ -1170,3 +1170,283 @@ tr.rh-density-row > td {
     content-visibility: visible;
   }
 }
+
+/* ===========================================================================
+   02-system primitives (phase 7, 2026-12-16 — "full revamp per comp 02")
+
+   The recurring structures of design-comps/02-graphite-refined that were not
+   yet shared CSS. View agents consume these classes and may NOT define their
+   own look for the same job; new primitives are added only by integration so
+   the system keeps one voice. Colours reference only the existing tokens
+   (both themes flip for free via CSS variables — never hardcode a hex here).
+   ========================================================================= */
+
+/* Tints: percentage mixes of the meaning tokens, so they recompute per theme
+   and per [data-verdicts] override automatically. Same values as the comp's
+   assets/app.css. */
+:root {
+  --tint-go: color-mix(in oklab, var(--rh-go) 13%, transparent);
+  --tint-cond: color-mix(in oklab, var(--rh-cond) 15%, transparent);
+  --tint-nogo: color-mix(in oklab, var(--rh-nogo) 14%, transparent);
+  --tint-info: color-mix(in oklab, var(--rh-info) 13%, transparent);
+  --tint-primary: color-mix(in oklab, var(--rh-primary) 12%, transparent);
+}
+
+/* ---------------------------------------------------------------------------
+   .rh-empty — the honest "nothing here yet / nothing to show" panel.
+   Dashed frame matches .rh-ne and the timeline's empty state: unknown/empty
+   is a designed state in this system, never a blank void and never a fake
+   zero. Structure: optional title, one-line why (detail), one actions row.
+   --------------------------------------------------------------------------- */
+.rh-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  border: 1px dashed var(--rh-line-strong);
+  border-radius: 10px;
+  padding: 24px 16px;
+  text-align: center;
+  color: var(--rh-muted);
+}
+.rh-empty__title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--rh-text);
+}
+.rh-empty__detail {
+  font-size: 12px;
+  line-height: 1.5;
+  max-width: 58ch;
+}
+.rh-empty__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+/* ---------------------------------------------------------------------------
+   .rh-type — categorised-word pills (source kinds, scopes, anything where
+   the WORD is the information). Square-notched (4px) to read as a label,
+   pill shapes stay reserved for small controls. Uppercase micro, 700 weight,
+   and the word is always present — colour never carries the kind alone.
+   Tones are tints of the meaning tokens; they must never be confused with
+   the verdict chips (.rh-vchip), which keep their own vocabulary.
+   --------------------------------------------------------------------------- */
+.rh-type {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--rh-line-strong);
+  border-radius: 4px;
+  padding: 3px 6px;
+  font-family: var(--font-mono), ui-monospace, monospace;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: var(--rh-muted);
+  background: color-mix(in oklab, var(--rh-muted) 8%, transparent);
+}
+.rh-type--neutral { color: var(--rh-muted); }
+.rh-type--nogo {
+  color: var(--rh-nogo);
+  border-color: color-mix(in oklab, var(--rh-nogo) 45%, transparent);
+  background: var(--tint-nogo);
+}
+.rh-type--cond {
+  color: var(--rh-cond);
+  border-color: color-mix(in oklab, var(--rh-cond) 45%, transparent);
+  background: var(--tint-cond);
+}
+.rh-type--info {
+  color: var(--rh-info);
+  border-color: color-mix(in oklab, var(--rh-info) 45%, transparent);
+  background: var(--tint-info);
+}
+.rh-type--go {
+  color: var(--rh-go);
+  border-color: color-mix(in oklab, var(--rh-go) 45%, transparent);
+  background: var(--tint-go);
+}
+
+/* ---------------------------------------------------------------------------
+   .rh-stations — the six-station pipeline (Recon → … → Gate) as one divided
+   band. The graph NEVER reorders; state is local to each cell. Done cells are
+   calm, the running cell carries the only emphasis (primary tint + underline
+   + its own .rh-bar sweep), queued cells sit behind a diagonal hatch so an
+   idle lane reads as "waiting", not "broken". Below 900px the band stacks to
+   one column; the order stays the story.
+   Structure: <div class="rh-stations"><div class="rh-station rh-station--done">
+     <span class="rh-station__no">01</span><span class="rh-station__name">Recon</span>
+     <span>…state chip…</span><span class="rh-station__detail">…facts…</span></div>…
+   --------------------------------------------------------------------------- */
+.rh-stations {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  border: 1px solid var(--rh-line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.rh-station {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px;
+  border-right: 1px solid var(--rh-line);
+}
+.rh-station:last-child {
+  border-right: 0;
+}
+.rh-station__no {
+  font-family: var(--font-mono), ui-monospace, monospace;
+  font-size: 10px;
+  line-height: 1;
+  color: var(--rh-faint);
+}
+.rh-station__name {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--rh-text);
+}
+.rh-station__detail {
+  font-family: var(--font-mono), ui-monospace, monospace;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--rh-muted);
+  overflow-wrap: anywhere;
+}
+.rh-station--running {
+  background: color-mix(in oklab, var(--rh-primary) 7%, transparent);
+  box-shadow: inset 0 -2px 0 var(--rh-primary);
+}
+.rh-station--failed {
+  background: var(--tint-nogo);
+  box-shadow: inset 0 -2px 0 var(--rh-nogo);
+}
+.rh-station--queued {
+  background-image: repeating-linear-gradient(
+    135deg,
+    color-mix(in oklab, var(--rh-line) 55%, transparent) 0 1px,
+    transparent 1px 9px
+  );
+}
+@media (max-width: 900px) {
+  .rh-stations {
+    grid-template-columns: 1fr;
+  }
+  .rh-station {
+    border-right: 0;
+    border-bottom: 1px solid var(--rh-line);
+  }
+  .rh-station:last-child {
+    border-bottom: 0;
+  }
+}
+@media print {
+  /* the running sweep and hatches must survive onto paper honestly */
+  .rh-station--queued {
+    background-image: none;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   .rh-tstrip — the one live queue action shown above the list (installing,
+   cloning, anything in flight) with its log drawer. Primary-tinted frame: in
+   this vocabulary only LIVE things get saffron. The log body is real mono
+   lines; levels colour the leading token, text stays foreground.
+   --------------------------------------------------------------------------- */
+.rh-tstrip {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border: 1px solid color-mix(in oklab, var(--rh-primary) 38%, var(--rh-line));
+  border-radius: 10px;
+  padding: 12px;
+}
+.rh-tstrip__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.rh-tstrip__title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--rh-text);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.rh-tstrip__meta {
+  font-family: var(--font-mono), ui-monospace, monospace;
+  font-size: 11px;
+  color: var(--rh-muted);
+}
+.rh-tstrip__actions {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
+}
+.rh-tstrip__log {
+  border: 1px solid var(--rh-line);
+  border-radius: 8px;
+  background: var(--rh-bg);
+  overflow: hidden;
+}
+.rh-tstrip__loghead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--rh-line);
+  font-family: var(--font-mono), ui-monospace, monospace;
+  font-size: 11px;
+  color: var(--rh-muted);
+}
+.rh-tstrip__logbody {
+  display: grid;
+  gap: 2px;
+  padding: 8px 10px;
+  max-height: 220px;
+  overflow-y: auto;
+  font-family: var(--font-mono), ui-monospace, monospace;
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.rh-logline {
+  display: grid;
+  grid-template-columns: auto auto 1fr;
+  gap: 8px;
+  min-width: 0;
+}
+.rh-logline__t {
+  color: var(--rh-faint);
+}
+.rh-logline__lvl {
+  color: var(--rh-faint);
+}
+.rh-logline__lvl--ok { color: var(--rh-go); }
+.rh-logline__lvl--warn { color: var(--rh-cond); }
+.rh-logline__lvl--err { color: var(--rh-nogo); }
+
+@media print {
+  .rh-empty {
+    border-style: solid;
+  }
+  .rh-tstrip__logbody {
+    max-height: none;
+    overflow: visible;
+  }
+}
