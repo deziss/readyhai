@@ -12,6 +12,31 @@ export interface StageState {
   label: string;
   subtext: string;
   status: StageStatus;
+  /** Epoch ms the console saw this station start running; undefined when it never ran. */
+  observedStartedAt?: number;
+  /** Epoch ms the console saw this station settle (succeeded/failed); undefined while unfinished. */
+  observedEndedAt?: number;
+}
+
+/**
+ * Apply positional status updates to the stage list and stamp observation times, all at once.
+ * `at` must be the Date.now() the CALLER captured inside its callback (timer, fetch handler):
+ * components must not read the clock while rendering. A stamp is written only when the status
+ * actually changes, so a re-render never fakes a movement.
+ */
+export function applyStageStatuses(
+  prev: StageState[],
+  updates: Record<number, StageStatus>,
+  at: number
+): StageState[] {
+  return prev.map((s, i) => {
+    const next = updates[i];
+    if (next === undefined || next === s.status) return s;
+    const rec: StageState = { ...s, status: next };
+    if (next === "running") rec.observedStartedAt = at;
+    if (next === "succeeded" || next === "failed") rec.observedEndedAt = at;
+    return rec;
+  });
 }
 
 /** The six pipeline stages in run order, ending with the gate verdict. */
@@ -57,6 +82,11 @@ interface ToolCallListProps {
   stages: StageState[];
   /** Gate verdict exactly as the backend reported it; null/undefined when there is none. */
   verdict?: string | null;
+  /**
+   * Observed per-station work, e.g. "241 routes". Shown in the lane footer only when the
+   * caller actually knows it; nothing here is estimated.
+   */
+  stats?: Partial<Record<PipelineStage, string>>;
 }
 
 const STATUS_LABEL: Record<StageStatus, string> = {
@@ -91,6 +121,14 @@ const TONE_CHIP: Record<Tone, string> = {
   nogo: "bg-rh-nogo/10 text-rh-nogo",
 };
 
+const TONE_EDGE: Record<Tone, string> = {
+  neutral: "border-l-rh-line",
+  active: "border-l-rh-primary",
+  go: "border-l-rh-go",
+  cond: "border-l-rh-cond",
+  nogo: "border-l-rh-nogo",
+};
+
 /** Tone and label for one stage. The gate stage reports the backend verdict once it has finished. */
 function stageView(stage: StageState, verdict: string | null | undefined) {
   if (stage.id === "gate" && stage.status === "succeeded") {
@@ -119,21 +157,36 @@ function StageMarker({ stage, index, verdict }: { stage: StageState; index: numb
   return <span className="text-xs font-medium tabular-nums">{index + 1}</span>;
 }
 
+/** Wall-clock "hh:mm:ss" for a station change, as this console saw it (display timezone). */
+function clockOf(epochMs: number): string {
+  return new Date(epochMs).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+}
+
+/** Compact elapsed time "48s" / "2m 14s"; never shown for unfinished or unobserved stations. */
+function durationOf(startedAt: number, endedAt: number): string {
+  const s = Math.max(0, Math.round((endedAt - startedAt) / 1000));
+  if (s < 60) return `${s}s`;
+  return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`;
+}
+
 /**
- * Stable pipeline stepper: Recon, Discovery, Plan, Execute, Verify, Gate.
+ * Station lanes: Recon, Discovery, Plan, Execute, Verify, Gate, in that fixed order.
  *
- * Nothing here reacts to hover except colour. Every stage button and marker has a fixed size and
- * border in every state, and stage details open on click or keyboard into a fixed-height area, so
- * the layout never shifts.
+ * The lanes are the same pipeline stepper as before, drawn the way the approved comp draws the
+ * StateGraph: one row per station, never reordered, with the inline state chip and, when the
+ * console actually knows, the time it saw the station move and what work the station reported.
+ * Every lane is a fixed-size row with a fixed-height detail area, so nothing shifts on hover,
+ * selection, or status change.
  */
-export function ToolCallList({ stages, verdict = null }: ToolCallListProps) {
+export function ToolCallList({ stages, verdict = null, stats }: ToolCallListProps) {
   const [selectedId, setSelectedId] = useState<PipelineStage | null>(null);
   const detailId = useId();
   const titleId = useId();
 
   const runningStage = stages.find((s) => s.status === "running");
   const failedStage = stages.find((s) => s.status === "failed");
-  const allSucceeded = stages.length > 0 && stages.every((s) => s.status === "succeeded");
+  const doneCount = stages.filter((s) => s.status === "succeeded").length;
+  const allSucceeded = stages.length > 0 && doneCount === stages.length;
   const selectedStage = stages.find((s) => s.id === selectedId) ?? null;
 
   const headline = runningStage
@@ -141,7 +194,7 @@ export function ToolCallList({ stages, verdict = null }: ToolCallListProps) {
     : failedStage
     ? `${failedStage.label} failed`
     : allSucceeded
-    ? "All stages complete"
+    ? "All stations complete"
     : "Idle";
   const headlineTone = runningStage
     ? "text-rh-primary"
@@ -162,19 +215,25 @@ export function ToolCallList({ stages, verdict = null }: ToolCallListProps) {
     ? verdict === "NOT_EVALUATED"
       ? "The run finished without enough conclusive evidence for a verdict (not evaluated, not a failure). The Evidence ledger says what to provide next."
       : verdict && VERDICT_LABEL[verdict]
-      ? `The run finished with a ${VERDICT_LABEL[verdict].toLowerCase()} verdict. Select a stage to see what it did.`
-      : "The run finished without a gate verdict. Select a stage to see what it did."
-    : "Run the agent from the command center to start the pipeline. Select a stage to see what it does.";
+      ? `The run finished with a ${VERDICT_LABEL[verdict].toLowerCase()} verdict. Select a station to see what it did.`
+      : "The run finished without a gate verdict. Select a station to see what it did."
+    : "Run the agent from the command center to start the pipeline. Select a station to see what it does.";
 
   const selectedView = selectedStage ? stageView(selectedStage, verdict) : null;
+
+  // Times are honest only when labelled: shown next to the first recorded movement.
+  const anyTimesObserved = stages.some((s) => s.observedStartedAt !== undefined || s.observedEndedAt !== undefined);
 
   return (
     <section aria-labelledby={titleId} className="flex flex-col gap-3 rounded-md border border-rh-line bg-rh-surface p-4">
       <div className="flex min-h-6 items-center justify-between gap-3">
         <div className="flex min-w-0 items-baseline gap-2">
           <h2 id={titleId} className="shrink-0 text-sm font-semibold text-rh-text">
-            Agent pipeline
+            Pipeline stations
           </h2>
+          <span className="tnum shrink-0 rounded-sm bg-rh-raised px-1.5 text-xs font-medium text-rh-muted">
+            {doneCount}/{stages.length} done
+          </span>
           <span className={`truncate text-ui font-medium ${headlineTone}`}>{headline}</span>
         </div>
         <div className="shrink-0">
@@ -182,43 +241,45 @@ export function ToolCallList({ stages, verdict = null }: ToolCallListProps) {
         </div>
       </div>
 
-      <ol className="flex items-start">
+      <ol className="flex flex-col gap-1">
         {stages.map((stage, i) => {
           const view = stageView(stage, verdict);
           const selected = selectedId === stage.id;
-          const doneBefore = i > 0 && stages[i - 1].status === "succeeded";
+          const stat = stats?.[stage.id];
+          // Lane footer: what the console observed. Unknown stays unstated, never zero.
+          const footParts: string[] = [];
+          if (stage.observedStartedAt !== undefined && stage.observedEndedAt !== undefined) {
+            footParts.push(`${clockOf(stage.observedEndedAt)} · ${durationOf(stage.observedStartedAt, stage.observedEndedAt)}`);
+          } else if (stage.observedStartedAt !== undefined) {
+            footParts.push(`since ${clockOf(stage.observedStartedAt)}`);
+          } else if (stage.observedEndedAt !== undefined) {
+            footParts.push(clockOf(stage.observedEndedAt));
+          }
+          if (stat) footParts.push(stat);
           return (
-            <li key={stage.id} className={`flex items-start ${i === 0 ? "flex-none" : "min-w-0 flex-1"}`}>
-              {i > 0 && (
-                <span
-                  aria-hidden="true"
-                  className={`mt-[18px] h-0.5 min-w-1 flex-1 ${doneBefore ? "bg-rh-go/60" : "bg-rh-line"}`}
-                />
-              )}
+            <li key={stage.id}>
               <button
                 type="button"
                 aria-expanded={selected}
                 aria-controls={detailId}
                 onClick={() => setSelectedId(selected ? null : stage.id)}
-                className={`group flex shrink-0 cursor-pointer flex-col items-center gap-1 rounded-sm border px-1 py-1.5 sm:px-2 ${
-                  selected ? "border-rh-primary bg-rh-raised" : "border-transparent"
-                }`}
+                className={`flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-sm border border-l-2 ${TONE_EDGE[view.tone]} ${
+                  selected ? "border-y-rh-primary border-r-rh-primary bg-rh-raised" : "border-y-rh-line border-r-rh-line bg-rh-bg"
+                } px-2 py-1.5 text-left`}
               >
                 <span
-                  className={`flex h-6 w-6 items-center justify-center rounded-full border ${TONE_RING[view.tone]} ${
-                    stage.status === "standby" ? "group-hover:border-rh-muted group-hover:text-rh-text" : ""
-                  }`}
+                  className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border ${TONE_RING[view.tone]}`}
                 >
                   <StageMarker stage={stage} index={i} verdict={verdict} />
                 </span>
-                <span
-                  className={`text-xs font-medium ${
-                    selected ? "text-rh-text" : "text-rh-muted group-hover:text-rh-text"
-                  }`}
-                >
+                <span className="tnum shrink-0 text-xs font-medium text-rh-muted">{String(i + 1).padStart(2, "0")}</span>
+                <span className={`shrink-0 text-ui font-medium ${selected ? "text-rh-text" : "text-rh-text"}`}>
                   {stage.label}
                 </span>
-                <span className="sr-only">{view.text}</span>
+                <span className={`shrink-0 rounded-sm px-1.5 text-xs font-medium ${TONE_CHIP[view.tone]}`}>
+                  {view.text}
+                </span>
+                <span className="tnum min-w-0 flex-1 truncate text-right text-xs text-rh-muted">{footParts.join(" · ")}</span>
               </button>
             </li>
           );
@@ -246,6 +307,13 @@ export function ToolCallList({ stages, verdict = null }: ToolCallListProps) {
           <p className="text-ui text-rh-muted">{summary}</p>
         )}
       </div>
+
+      {anyTimesObserved && (
+        <p className="text-xs text-rh-muted">
+          Station times are when this console saw each station move; the backend reports no per-station timings. The order above
+          is the fixed graph and never reorders.
+        </p>
+      )}
     </section>
   );
 }

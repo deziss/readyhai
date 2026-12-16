@@ -6,7 +6,8 @@ import NavRail from "@/components/NavRail";
 import { KeyLegend } from "@/components/KeyLegend";
 import { NAV_ITEMS, isTypingTarget, useRailCollapsed } from "@/lib/ui-nav";
 import { Composer } from "@/components/Composer";
-import { ToolCallList, buildStages, type StageState } from "@/components/ToolCallList";
+import { ToolCallList, applyStageStatuses, buildStages, type StageState } from "@/components/ToolCallList";
+import { RunBudgetsStrip } from "@/components/RunBudgetsStrip";
 import { SideCanvas } from "@/components/SideCanvas";
 import { ApprovalCard, type SignOffAction } from "@/components/ApprovalCard";
 import { GlobalNotices } from "@/components/GlobalNotices";
@@ -53,6 +54,11 @@ import type {
   EvidenceLedger,
   DiscoveredTarget,
 } from "@/types/agent";
+
+/** UTF-8 byte length of a string (the backend caps directives by bytes, not characters). */
+function directivesByteLength(text: string): number {
+  return typeof TextEncoder !== "undefined" ? new TextEncoder().encode(text).length : text.length;
+}
 
 export default function Home() {
   // The dashboard is the landing view: an operator opens the app to ask whether a release is safe,
@@ -145,6 +151,8 @@ export default function Home() {
   // Execution Stages
   const [stages, setStages] = useState<StageState[]>(() => buildStages());
   const [isRunning, setIsRunning] = useState(false);
+  // Wall-clock start of the current run as this console observed it (budgets strip).
+  const [launchStartedAt, setLaunchStartedAt] = useState<number | null>(null);
 
   // Results State
   const [testCases, setTestCases] = useState<TestCaseResult[]>([]);
@@ -319,31 +327,34 @@ export default function Home() {
         startTime: Date.now(),
       },
     ]);
-    setStages(buildStages((idx) => (idx === 0 ? "running" : "standby")));
+    const launchAt = Date.now();
+    setLaunchStartedAt(launchAt);
+    setStages(buildStages((idx) => (idx === 0 ? "running" : "standby")).map((st) => (st.status === "running" ? { ...st, observedStartedAt: launchAt } : st)));
 
     // Cosmetic progress only (the run endpoint is synchronous); cleared as soon as the
     // request settles and on unmount.
     stageTimers.current.push(
       window.setTimeout(() => {
-        setStages((prev) =>
-          prev.map((s, idx) =>
-            idx === 0 ? { ...s, status: "succeeded" } : idx === 1 ? { ...s, status: "running" } : s
-          )
-        );
+        const at = Date.now();
+        setStages((prev) => applyStageStatuses(prev, { 0: "succeeded", 1: "running" }, at));
       }, 800),
       window.setTimeout(() => {
-        setStages((prev) =>
-          prev.map((s, idx) =>
-            idx <= 1 ? { ...s, status: "succeeded" } : idx === 2 ? { ...s, status: "running" } : s
-          )
-        );
+        const at = Date.now();
+        setStages((prev) => applyStageStatuses(prev, { 0: "succeeded", 1: "succeeded", 2: "running" }, at));
       }, 1500)
     );
 
     const failLaunch = (message: string) => {
       clearStageTimers();
       // Every stage that had started is marked failed; untouched stages stay on standby.
-      setStages((prev) => prev.map((s) => (s.status === "standby" ? s : { ...s, status: "failed" })));
+      const failAt = Date.now();
+      setStages((prev) =>
+        prev.map((s) =>
+          s.status === "standby"
+            ? s
+            : { ...s, status: "failed" as const, observedEndedAt: failAt }
+        )
+      );
       setActiveTasks((prev) =>
         prev.map((t) => (t.id === "agent_swarm" ? { ...t, status: "failed", detail: message } : t))
       );
@@ -351,7 +362,7 @@ export default function Home() {
     };
 
     try {
-      const directivesBytes = typeof TextEncoder !== "undefined" ? new TextEncoder().encode(directives).length : directives.length;
+      const directivesBytes = directivesByteLength(directives);
       if (directivesBytes > 32768) {
         failLaunch(`Agent directives are ${directivesBytes.toLocaleString()} bytes, which exceeds the 32,768 bytes limit. Please shorten your directives.`);
         return;
@@ -394,7 +405,13 @@ export default function Home() {
 
       if (rep.status === "cancelled") {
         // Stopped on request: partial results are loaded, but this is neither a failure nor a finished gate run.
-        setStages((prev) => prev.map((s) => (s.status === "running" ? { ...s, status: "standby" } : s)));
+        setStages((prev) =>
+          prev.map((s) =>
+            s.status === "running"
+              ? { ...s, status: "standby" as const, observedStartedAt: undefined, observedEndedAt: undefined }
+              : s
+          )
+        );
         setActiveTasks((prev) =>
           prev.map((t) =>
             t.id === "agent_swarm" ? { ...t, status: "cancelled", detail: "Cancelled. Partial results only" } : t
@@ -405,7 +422,10 @@ export default function Home() {
         return;
       }
 
-      setStages((prev) => prev.map((s) => ({ ...s, status: "succeeded" })));
+      const doneAt = Date.now();
+      setStages((prev) =>
+        prev.map((s) => ({ ...s, status: "succeeded" as const, observedEndedAt: s.observedEndedAt ?? doneAt }))
+      );
       setActiveTasks((prev) =>
         prev.map((t) =>
           t.id === "agent_swarm"
@@ -794,7 +814,24 @@ export default function Home() {
 
           {/* Right: workspace. Pipeline, release gate, then the evidence tabs. */}
           <div className="flex flex-col gap-3 lg:col-span-7 lg:min-h-0 lg:overflow-y-auto">
-            <ToolCallList stages={stages} verdict={ledgerVerdict(evidenceLedger)} />
+            <ToolCallList
+              stages={stages}
+              verdict={ledgerVerdict(evidenceLedger)}
+              stats={{
+                discovery: discoveredData ? `${discoveredData.routes.length} routes` : undefined,
+                execute: testCases.length > 0 ? `${testCases.length} cases` : undefined,
+              }}
+            />
+            <RunBudgetsStrip
+              isRunning={isRunning}
+              maxSteps={maxSteps}
+              modelTier={modelTier}
+              thinking={thinking}
+              thinkingBudget={thinkingBudget}
+              directivesBytes={directivesByteLength(directives)}
+              startedAt={launchStartedAt}
+              caseCount={testCases.length}
+            />
 
             {evidenceLedger && (
               <ApprovalCard

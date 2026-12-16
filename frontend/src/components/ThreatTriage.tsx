@@ -4,6 +4,8 @@ import { useState } from "react";
 import { AlertTriangle, Search } from "lucide-react";
 import type { ThreatFinding, TriagedDefect, RawDefect, EvidenceLedger } from "@/types/agent";
 import { AutoRemediationCard } from "./AutoRemediationCard";
+import { ProvenanceLine } from "./ProvenanceLine";
+import type { CaseVerification } from "@/types/agent";
 
 export interface ThreatTriageProps {
   threats?: ThreatFinding[];
@@ -23,6 +25,8 @@ interface NormalizedFinding {
   remediation_patch?: string;
   remediation_explanation?: string;
   reproduction_script?: string;
+  caseId?: string | null;
+  verification?: CaseVerification | null;
 }
 
 function getSeverityBadge(severity: string) {
@@ -63,6 +67,8 @@ export function ThreatTriage({
         remediation_patch: t.remediation_patch,
         remediation_explanation: t.remediation_explanation,
         reproduction_script: t.reproduction_script,
+        caseId: t.case_id ?? null,
+        verification: t.verification ?? null,
       });
     });
   } else if (defects && defects.length > 0) {
@@ -80,6 +86,7 @@ export function ThreatTriage({
         remediation_patch: raw.remediation_patch || raw.remediation_patch_suggestion || raw.recommended_fix,
         remediation_explanation: raw.remediation_explanation,
         reproduction_script: raw.reproduction_script || raw.reproduction,
+        caseId: caseId ?? null,
       });
     });
   }
@@ -171,6 +178,8 @@ export function ThreatTriage({
                   {finding.affected_routes.length > 0 ? finding.affected_routes.join(", ") : "not reported"}
                 </span>
               </div>
+
+              <ProvenanceLine caseId={finding.caseId ?? null} verification={finding.verification ?? null} />
 
               {finding.evidence_snippet && (
                 <div className="p-3 rounded-[6px] bg-rh-bg border border-rh-line text-xs text-rh-text whitespace-pre-wrap max-h-32 overflow-y-auto">

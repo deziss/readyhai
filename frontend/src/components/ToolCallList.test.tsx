@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { PIPELINE_STAGES, ToolCallList, buildStages, type StageStatus } from "./ToolCallList";
+import { PIPELINE_STAGES, ToolCallList, applyStageStatuses, buildStages, type StageStatus } from "./ToolCallList";
 
 const stageButtons = () => screen.getAllByRole("button");
 const detail = () => screen.getByRole("region", { name: "Stage details" });
@@ -94,7 +94,7 @@ describe("ToolCallList stepper", () => {
   it("ends with the backend verdict once the gate stage is done", () => {
     const done = buildStages(() => "succeeded");
     const { rerender } = render(<ToolCallList stages={done} verdict="NO_GO" />);
-    expect(screen.getByText("All stages complete")).toBeTruthy();
+    expect(screen.getByText("All stations complete")).toBeTruthy();
     expect(screen.getByText(/^no go$/i)).toBeTruthy();
     fireEvent.click(stageButtons()[5]);
     expect(detail().textContent).toContain("Verdict: no go");
@@ -122,5 +122,54 @@ describe("ToolCallList stepper", () => {
     expect(screen.getByText("No verdict yet")).toBeTruthy();
     fireEvent.click(stageButtons()[5]);
     expect(detail().textContent).toContain("No verdict reported");
+  });
+});
+
+describe("station lane honesty", () => {
+  it("shows caller-provided station stats in the lane footer", () => {
+    const done = buildStages(() => "succeeded");
+    render(<ToolCallList stages={done} stats={{ discovery: "241 routes" }} />);
+    expect(screen.getByText(/241 routes/)).toBeTruthy();
+  });
+
+  it("does not invent stats for stations the caller knows nothing about", () => {
+    render(<ToolCallList stages={buildStages()} />);
+    const lanes = screen.getAllByRole("button");
+    for (const lane of lanes) {
+      const foot = lane.lastElementChild;
+      expect(foot?.textContent ?? "").toBe("");
+    }
+  });
+
+  it("shows lane times only from caller-supplied observation stamps", () => {
+    render(<ToolCallList stages={buildStages((i) => (i === 0 ? "running" : "standby"))} />);
+    expect(screen.queryByText(/console saw each station/)).toBeNull();
+
+    const stamped = buildStages((i) => (i === 0 ? "running" : "standby")).map((st) =>
+      st.id === "recon" ? { ...st, observedStartedAt: Date.parse("2026-12-16T10:00:00") } : st
+    );
+    render(<ToolCallList stages={stamped} />);
+    expect(screen.getAllByText(/since /).length).toBeGreaterThan(0);
+    expect(screen.getByText(/console saw each station/)).toBeTruthy();
+  });
+});
+
+describe("applyStageStatuses", () => {
+  it("stamps the caller's time only where the status actually changes", () => {
+    const prev = buildStages((i) => (i === 0 ? "running" : "standby")).map((st, i) =>
+      i === 0 ? { ...st, observedStartedAt: 1000 } : st
+    );
+    const next = applyStageStatuses(prev, { 0: "succeeded", 1: "running" }, 61_000);
+    expect(next[0].status).toBe("succeeded");
+    expect(next[0].observedStartedAt).toBe(1000);
+    expect(next[0].observedEndedAt).toBe(61_000);
+    expect(next[1].observedStartedAt).toBe(61_000);
+    expect(next[2].observedStartedAt).toBeUndefined();
+  });
+
+  it("is a no-op (same element references) when nothing moved", () => {
+    const prev = buildStages((i) => (i === 0 ? "succeeded" : "standby"));
+    const r = applyStageStatuses(prev, { 0: "succeeded", 5: "standby" }, 9999);
+    expect(r.every((s, i) => s === prev[i])).toBe(true);
   });
 });

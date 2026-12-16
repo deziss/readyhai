@@ -64,6 +64,8 @@ import { RunStatusBadge } from "./RunStatusBadge";
 import { StatefulChainFlow } from "./StatefulChainFlow";
 import { ConcurrencyBurstMeter } from "./ConcurrencyBurstMeter";
 import { AutoRemediationCard } from "./AutoRemediationCard";
+import { ProvenanceLine } from "./ProvenanceLine";
+import { TimeRangeFilter, useNowTick, withinTimeRange, type TimeRangeId } from "./TimeRangeFilter";
 
 /** How often the run list is refreshed while at least one run is still running. */
 const RUNNING_POLL_MS = 4000;
@@ -111,6 +113,8 @@ export function AgentHistoryView({ onLoadRunInStudio, onRetestCase, onBackToStud
   const [detailFailure, setDetailFailure] = useState<{ id: string; message: string } | null>(null);
   const tokenVersion = useApiTokenVersion();
   const [searchQuery, setSearchQuery] = useState("");
+  const [timeRange, setTimeRange] = useState<TimeRangeId>("all");
+  const nowMs = useNowTick();
   const [verdictFilter, setVerdictFilter] = useState<string>("ALL");
   const [activeTab, setActiveTab] = useState<"scenarios" | "routes" | "ledger" | "threats" | "steps">("scenarios");
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -304,6 +308,7 @@ export function AgentHistoryView({ onLoadRunInStudio, onRetestCase, onBackToStud
     return runs.filter((r) => {
       const verdict = ledgerVerdict(r.evidence_ledger) ?? normalizeVerdict(r.gate_verdict);
       if (verdictFilter !== "ALL" && verdict !== verdictFilter) return false;
+      if (!withinTimeRange(r.started_at, timeRange, nowMs)) return false;
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
         const matchTarget = (r.target ?? "").toLowerCase().includes(q);
@@ -312,10 +317,17 @@ export function AgentHistoryView({ onLoadRunInStudio, onRetestCase, onBackToStud
       }
       return true;
     });
-  }, [runs, verdictFilter, searchQuery]);
+  }, [runs, verdictFilter, timeRange, nowMs, searchQuery]);
 
   // Normalize test cases from executed results or planned cases (no invented status or latency)
   const allCases: TestCaseResult[] = useMemo(() => (selectedRun ? runCases(selectedRun) : []), [selectedRun]);
+
+  // Verifier replay records by case id, so each triaged defect can cite the replay that proved it.
+  const verificationByCase = useMemo(() => {
+    const m = new Map<string, NonNullable<TestCaseResult["verification"]>>();
+    for (const c of allCases) if (c.verification) m.set(c.id, c.verification);
+    return m;
+  }, [allCases]);
 
   const filteredCases = useMemo(() => {
     if (scenarioFilter === "ALL") return allCases;
@@ -417,6 +429,8 @@ export function AgentHistoryView({ onLoadRunInStudio, onRetestCase, onBackToStud
                 className={`${INPUT} pl-9`}
               />
             </div>
+
+            <TimeRangeFilter value={timeRange} onChange={setTimeRange} idPrefix="runs" />
 
             <div role="group" aria-label="Filter by verdict" className="flex items-center gap-1 bg-rh-bg p-1 rounded-[6px] border border-rh-line">
               {(["ALL", "GO", "CONDITIONAL_GO", "NO_GO", "NOT_EVALUATED"] as const).map((v) => (
@@ -1318,6 +1332,7 @@ export function AgentHistoryView({ onLoadRunInStudio, onRetestCase, onBackToStud
                           <span className="text-rh-muted text-xs font-mono">#{d.case_id || d.id}</span>
                         </div>
                         <h4 className="text-sm font-semibold text-rh-text">{d.title}</h4>
+                        <ProvenanceLine caseId={d.case_id || d.id} verification={verificationByCase.get(d.case_id || d.id || "") ?? null} />
                         {d.evidence_snippet && (
                           <div className="p-2.5 rounded-[6px] bg-rh-bg border border-rh-line text-rh-text whitespace-pre-wrap">
                             {d.evidence_snippet}

@@ -335,6 +335,7 @@ export function normalizeExecutedCase(c: RawCaseResult): TestCaseResult {
     remediation_patch: c.remediation_patch ?? c.evidence_detail?.remediation_patch,
     remediation_explanation: c.remediation_explanation ?? c.evidence_detail?.remediation_explanation,
     reproduction_script: c.reproduction_script ?? c.evidence_detail?.reproduction_script,
+    verification: c.verification ?? c.evidence_detail?.verification ?? null,
   };
 }
 
@@ -369,16 +370,27 @@ export function runCases(run: AgentRunRecord): TestCaseResult[] {
 
 export function runThreats(run: AgentRunRecord): ThreatFinding[] {
   if (run.triaged_defects && run.triaged_defects.length > 0) {
-    return run.triaged_defects.map((d: RawDefect) => ({
-      owasp_category: d.owasp_category || "unclassified",
-      severity: (d.severity || "unknown") as ThreatFinding["severity"],
-      title: d.title || "(untitled defect)",
-      affected_routes: d.affected_endpoints ?? (d.component ? [d.component] : []),
-      remediation: d.remediation_patch_suggestion ?? d.recommended_fix ?? "",
-      remediation_patch: d.remediation_patch ?? d.remediation_patch_suggestion ?? d.recommended_fix,
-      remediation_explanation: d.remediation_explanation,
-      reproduction_script: d.reproduction_script ?? d.reproduction,
-    }));
+    // Replay records live on executed results; index them so each defect cites its verifier.
+    const replayByCase = new Map<string, NonNullable<TestCaseResult["verification"]>>();
+    for (const raw of run.executed_results ?? []) {
+      const c = normalizeExecutedCase(raw);
+      if (c.verification) replayByCase.set(c.id, c.verification);
+    }
+    return run.triaged_defects.map((d: RawDefect) => {
+      const caseId = d.case_id ?? d.id ?? null;
+      return {
+        owasp_category: d.owasp_category || "unclassified",
+        severity: (d.severity || "unknown") as ThreatFinding["severity"],
+        title: d.title || "(untitled defect)",
+        affected_routes: d.affected_endpoints ?? (d.component ? [d.component] : []),
+        remediation: d.remediation_patch_suggestion ?? d.recommended_fix ?? "",
+        remediation_patch: d.remediation_patch ?? d.remediation_patch_suggestion ?? d.recommended_fix,
+        remediation_explanation: d.remediation_explanation,
+        reproduction_script: d.reproduction_script ?? d.reproduction,
+        case_id: caseId,
+        verification: caseId ? (replayByCase.get(caseId) ?? null) : null,
+      };
+    });
   }
   return run.threats ?? [];
 }

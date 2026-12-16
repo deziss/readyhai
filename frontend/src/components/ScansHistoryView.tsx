@@ -28,6 +28,7 @@ import {
   ListPlus,
 } from "lucide-react";
 import type { ScanSummary, ScanDetail } from "@/types/scans";
+import { TimeRangeFilter, useNowTick, withinTimeRange, type TimeRangeId } from "./TimeRangeFilter";
 import type { SectionTask } from "@/types/sectionQueue";
 import { apiRequest, notify, useApiTokenVersion } from "@/lib/api";
 import { copyTextSafely } from "@/lib/clipboard";
@@ -51,6 +52,8 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
   const tokenVersion = useApiTokenVersion();
   const [searchQuery, setSearchQuery] = useState("");
   const [verdictFilter, setVerdictFilter] = useState<"ALL" | "PASS" | "WARN" | "FAIL">("ALL");
+  const [timeRange, setTimeRange] = useState<TimeRangeId>("all");
+  const nowMs = useNowTick();
   const [kindFilter, setKindFilter] = useState<string>("ALL");
   const [activeTab, setActiveTab] = useState<"findings" | "checks" | "raw">("findings");
   const [severityFilter, setSeverityFilter] = useState<string>("ALL");
@@ -240,6 +243,7 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
     return scans.filter((s) => {
       if (verdictFilter !== "ALL" && s.verdict !== verdictFilter) return false;
       if (kindFilter !== "ALL" && s.kind !== kindFilter) return false;
+      if (!withinTimeRange(s.started, timeRange, nowMs)) return false;
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
         const matchTarget = s.target.toLowerCase().includes(q);
@@ -248,7 +252,7 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
       }
       return true;
     });
-  }, [scans, verdictFilter, kindFilter, searchQuery]);
+  }, [scans, verdictFilter, kindFilter, timeRange, nowMs, searchQuery]);
 
   const filteredFindings = useMemo(() => {
     if (!selectedScanDetail?.findings) return [];
@@ -417,7 +421,13 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
               ))}
             </div>
 
-            <div role="group" aria-label="Filter by scan type" className="flex items-center gap-1 text-xs text-rh-muted overflow-x-auto pb-0.5">
+            <TimeRangeFilter value={timeRange} onChange={setTimeRange} idPrefix="scans" />
+
+            <div
+              role="group"
+              aria-label="Filter by scan type"
+              className="flex items-center gap-1 text-xs text-rh-muted overflow-x-auto pb-0.5"
+            >
               <span className="pl-0.5">Type:</span>
               {(["ALL", "repo", "image", "host"] as const).map((k) => (
                 <button

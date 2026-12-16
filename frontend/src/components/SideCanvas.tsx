@@ -45,6 +45,7 @@ import { VerdictBadge } from "./VerdictBadge";
 import { NextStepsCard, PillarCard } from "./LedgerPanels";
 import { Scenarios } from "./Scenarios";
 import { AutoRemediationCard } from "./AutoRemediationCard";
+import { ProvenanceLine } from "./ProvenanceLine";
 import { UiUxAuditPanel } from "./UiUxAuditPanel";
 import type { CrossBrowserSummary, LighthouseReport, UiUxRating } from "@/types/scans";
 
@@ -585,6 +586,7 @@ export function SideCanvas({
                       {threat.affected_routes.length > 0 ? threat.affected_routes.join(", ") : "not reported"}
                     </span>
                   </div>
+                  <ProvenanceLine caseId={threat.case_id ?? null} verification={threat.verification ?? null} />
                   {(threat.remediation_patch || threat.remediation_explanation || threat.reproduction_script) ? (
                     <AutoRemediationCard
                       patch={threat.remediation_patch}

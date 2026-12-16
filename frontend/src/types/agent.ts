@@ -122,6 +122,8 @@ export interface TestCaseResult {
     penetrated_validation?: boolean;
     mutated_verdict?: string;
   } | null;
+  /** Verifier k-replay record when this failing case was replayed. */
+  verification?: CaseVerification | null;
 }
 
 export interface CaseExecutionResult {
@@ -171,6 +173,10 @@ export interface ThreatFinding {
   remediation_patch?: string;
   remediation_explanation?: string;
   reproduction_script?: string;
+  /** Probe (case) id that produced this finding, when the run records one. */
+  case_id?: string | null;
+  /** Verifier k-replay record for that probe, when the verifier replayed it. */
+  verification?: CaseVerification | null;
 }
 
 export interface TriagedDefect {
@@ -349,6 +355,21 @@ export interface RequesterIpResponse {
 }
 
 /** Raw executed-case row as the backend serialises it (field names vary by version). */
+/** k-replay verification the verifier attached to a failed case (evidence_detail.verification). */
+export interface CaseVerification {
+  /** confirmed | not_reproduced | flaky | unverified */
+  verdict: string;
+  /** Replay attempts the verifier planned (k). */
+  k?: number | null;
+  /** Replays that actually ran. */
+  completed?: number | null;
+  /** Replays that reproduced the failure. */
+  reproduced?: number | null;
+  original_status?: string;
+  final_status?: string;
+  note?: string;
+}
+
 export interface RawCaseResult {
   case_id?: string;
   id?: string;
@@ -383,7 +404,10 @@ export interface RawCaseResult {
     remediation_patch?: string;
     remediation_explanation?: string;
     reproduction_script?: string;
+    verification?: CaseVerification | null;
   } | null;
+  /** Some backends put verification at the top level. */
+  verification?: CaseVerification | null;
   stateful_steps?: StatefulStep[];
   stateful_chain?: StatefulStepExecution[];
   concurrency_burst?: number;

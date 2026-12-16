@@ -733,10 +733,14 @@ export function VulnsView() {
                             {verificationLabel(String(v.verification))}
                           </span>
                         )}
-                        {note?.reason && (
-                          <span className={`${vTone ? "block mt-0.5" : ""} max-w-[200px] text-rh-muted`}>
-                            {note.reason}
+                        {(v.verified_by || v.verified_at) && (
+                          <span className="tnum block max-w-[200px] text-rh-muted">
+                            {v.verified_by ? `template ${v.verified_by}` : "verified"}
+                            {v.verified_at ? ` · ${formatTs(v.verified_at)}` : ""}
                           </span>
+                        )}
+                        {note?.reason && (
+                          <span className="block max-w-[200px] text-rh-muted">{note.reason}</span>
                         )}
                       </td>
                       <td className="px-3 py-2">
