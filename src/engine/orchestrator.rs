@@ -180,6 +180,15 @@ pub fn scan(opts: &ScanOpts, run_id: &str) -> Result<Run> {
         }
         _ => {}
     }
+    // Refresh tool readiness in the background (a full re-probe can take tens of seconds with a
+    // live docker daemon — a scan must not pay for it up front). Fresh answers land in the TTL
+    // memo lazy readers consult, and non-Ready plugin packs arrive as pin warnings for this
+    // process's next drain. Skipped when tools are off: there is nothing to prove.
+    if !opts.no_tools {
+        std::thread::spawn(|| {
+            let _ = crate::tools::readiness::refresh_all(&crate::tools::readiness::ProbeEnv::from_process());
+        });
+    }
     for w in crate::tools::pin_warnings() {
         notes.push(w);
     }

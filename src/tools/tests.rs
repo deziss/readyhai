@@ -749,6 +749,7 @@ fn image_resolves_by_id_when_present() {
         digest: "sha256:aaa".into(),
         version: "x".into(),
         id: Some("sha256:bbb".into()),
+        ..Default::default()
     };
     let (r, pinned, by_id) = resolve_entry(&e, &|r| r == "sha256:bbb");
     assert_eq!((r.as_str(), pinned, by_id), ("sha256:bbb", true, true));
@@ -1516,4 +1517,876 @@ fn ensure_packs_present_images_skipped_and_profile_gate_holds() {
         "present image is never re-pulled"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ========================================================== readiness probes (B1)
+//
+// Fixtures are fake tools written into a temp dir and reached through `ProbeEnv::path_dirs`
+// with `process_path = false`, so a probe resolves ONLY against that dir: no test can see
+// another's binaries and no answer depends on what is installed on the machine. Nothing here
+// touches the network; the docker-mediated cases run a recorded stub, not the daemon.
+
+/// A `ProbeEnv` that reads nothing from the process (empty lock, no packs, no `PATH`).
+fn iso_env(dir: &std::path::Path) -> ProbeEnv {
+    ProbeEnv {
+        path_dirs: vec![dir.to_path_buf()],
+        lock_text: Some(String::new()),
+        plugin_packs: Vec::new(),
+        process_path: false,
+        extra_specs: Vec::new(),
+        timeout: Duration::from_millis(2000),
+        ttl: Duration::from_secs(60),
+        now: Instant::now,
+    }
+}
+
+/// Write an `#!/bin/sh` fixture and make it executable.
+#[cfg(unix)]
+fn fake_tool(dir: &std::path::Path, name: &str, body: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let p = dir.join(name);
+    std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    p
+}
+
+/// Env with `name --version` registered as a probe so it resolves through `path_dirs`.
+fn iso_env_with(dir: &std::path::Path, names: &[&str]) -> ProbeEnv {
+    let mut env = iso_env(dir);
+    env.extra_specs = names
+        .iter()
+        .map(|n| {
+            (
+                n.to_string(),
+                ProbeSpec::Exec {
+                    argv: vec![n.to_string(), "--version".into()],
+                    prefix: String::new(),
+                },
+            )
+        })
+        .collect();
+    env
+}
+
+fn exec_spec(name: &str) -> ProbeSpec {
+    ProbeSpec::Exec {
+        argv: vec![name.into(), "--version".into()],
+        prefix: String::new(),
+    }
+}
+
+/// Unique tool name: the probe memo is process-wide, so tests must not share keys.
+fn uniq_tool(tag: &str) -> String {
+    format!("rh_{tag}_{:x}", rand::random::<u32>())
+}
+
+/// An `ExitStatus` cannot be constructed; borrow one from a process that already ran.
+fn exit_status(ok: bool) -> std::process::ExitStatus {
+    Command::new("sh")
+        .args(["-c", if ok { "exit 0" } else { "exit 1" }])
+        .status()
+        .unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn fake_tool_that_prints_a_version_is_ready() {
+    let dir = scratch("ready-ok");
+    let name = uniq_tool("readyok");
+    fake_tool(&dir, &name, "echo 'faketool 1.2.3 (build abcd)'");
+    let env = iso_env_with(&dir, &[&name]);
+    let st = readiness::probe_spec(&name, &exec_spec(&name), &env);
+    assert_eq!(st.readiness, Readiness::Ready);
+    assert!(st.executable && st.found);
+    assert_eq!(st.version.as_deref(), Some("1.2.3"));
+    // The claim names the command, the time it took and the version it reported — and no more.
+    let r = st.probe_reason.clone().unwrap();
+    assert!(r.contains(&format!("ran `{name} --version` in ")), "{r}");
+    assert!(
+        r.contains("ms: it executed and reported version 1.2.3"),
+        "{r}"
+    );
+    assert!(st.elapsed_ms.is_some());
+    // Nothing in this layer may upgrade "reported a version" into "works".
+    for banned in ["works", "verified", "functional"] {
+        assert!(!r.contains(banned), "{r} claims {banned}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn fake_tool_exiting_nonzero_is_spawned_but_unparsable() {
+    let dir = scratch("ready-exit3");
+    let name = uniq_tool("exit3");
+    fake_tool(&dir, &name, "echo 'boom' >&2; exit 3");
+    let env = iso_env_with(&dir, &[&name]);
+    let st = readiness::probe_spec(&name, &exec_spec(&name), &env);
+    assert_eq!(st.readiness, Readiness::SpawnedButUnparsable);
+    assert!(!st.executable && st.found, "it ran, so it was found");
+    let r = st.probe_reason.clone().unwrap();
+    assert!(r.contains("exited 3"), "{r}");
+    assert!(r.contains("boom"), "the reason quotes stderr: {r}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn unparseable_version_output_is_spawned_but_unparsable() {
+    let dir = scratch("ready-junk");
+    let name = uniq_tool("junk");
+    // exit 0, but the banner carries no version: a word and a hash are not one.
+    fake_tool(&dir, &name, "echo 'faketool dev deadbeef'");
+    let env = iso_env_with(&dir, &[&name]);
+    let st = readiness::probe_spec(&name, &exec_spec(&name), &env);
+    assert_eq!(st.readiness, Readiness::SpawnedButUnparsable);
+    assert!(st.version.is_none());
+    assert!(
+        st.probe_reason
+            .as_deref()
+            .is_some_and(|r| r.contains("no version to parse")),
+        "{:?}",
+        st.probe_reason
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_sleeping_tool_is_unparsable_with_a_timeout_reason() {
+    let dir = scratch("ready-sleep");
+    let name = uniq_tool("sleep");
+    fake_tool(&dir, &name, "sleep 30");
+    let mut env = iso_env_with(&dir, &[&name]);
+    env.timeout = Duration::from_millis(300);
+    let t0 = Instant::now();
+    let st = readiness::probe_spec(&name, &exec_spec(&name), &env);
+    assert_eq!(st.readiness, Readiness::SpawnedButUnparsable);
+    let r = st.probe_reason.clone().unwrap();
+    assert!(r.contains("timed out after 300ms"), "{r}");
+    assert!(r.contains("without reporting a version"), "{r}");
+    // the cap is honoured, not rediscovered by waiting for the sleep
+    assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", t0.elapsed());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_missing_tool_is_missing_and_says_nothing_was_executed() {
+    let dir = scratch("ready-missing");
+    let name = uniq_tool("absent");
+    let env = iso_env(&dir);
+    let st = readiness::probe_spec(&name, &exec_spec(&name), &env);
+    assert_eq!(st.readiness, Readiness::Missing);
+    assert!(!st.executable && !st.found, "nothing was found to run");
+    let r = st.probe_reason.clone().unwrap();
+    assert!(r.contains("was never executed"), "{r}");
+    assert!(r.contains("nothing is proven"), "{r}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_tool_with_no_exec_bit_is_found_but_cannot_spawn() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("ready-000");
+    let name = uniq_tool("noperm");
+    let p = fake_tool(&dir, &name, "echo v1.2.3");
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let uid = libc_geteuid();
+    if uid == 0 {
+        // root ignores the mode bits: this state is unobservable here, so skip rather than
+        // report a classification the environment never produced.
+        let _ = std::fs::remove_dir_all(dir);
+        return;
+    }
+    let env = iso_env_with(&dir, &[&name]);
+    let st = readiness::probe_spec(&name, &exec_spec(&name), &env);
+    assert_eq!(st.readiness, Readiness::FoundButCannotSpawn);
+    assert!(
+        st.found,
+        "the file exists; refusing to run it is not the same as missing it"
+    );
+    let r = st.probe_reason.clone().unwrap();
+    assert!(r.contains("could not be started"), "{r}");
+    assert!(r.contains(&name), "the reason names the file it found: {r}");
+    assert_eq!(
+        st.probe_command.as_deref(),
+        Some(&*format!("{name} --version"))
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+unsafe extern "C" {
+    fn geteuid() -> u32;
+}
+
+fn libc_geteuid() -> u32 {
+    unsafe { geteuid() }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_binary_the_kernel_cannot_execute_is_found_but_cannot_spawn() {
+    // Real `execve` of garbage bytes with the exec bit set: ENOEXEC on Linux.
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("ready-enoexec");
+    let name = uniq_tool("garbage");
+    let p = dir.join(&name);
+    std::fs::write(&p, b"\x7fELF not actually an ELF file at all \x00\x01\x02").unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let env = iso_env_with(&dir, &[&name]);
+    let st = readiness::probe_spec(&name, &exec_spec(&name), &env);
+    if st.readiness == Readiness::Ready {
+        // Some platforms fall back to running unknown bytes as a script: the outcome is
+        // indistinguishable, so accept it instead of failing on platform behaviour.
+        let _ = std::fs::remove_dir_all(dir);
+        return;
+    }
+    assert_eq!(st.readiness, Readiness::FoundButCannotSpawn);
+    assert!(st.found);
+    assert!(
+        st.probe_reason
+            .as_deref()
+            .is_some_and(|r| r.contains("could not be started")),
+        "{:?}",
+        st.probe_reason
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn version_parsing_is_strict_and_prefix_checked() {
+    let p = readiness::parse_version;
+    assert_eq!(p("grype v0.121.3\n", "grype").as_deref(), Some("0.121.3"));
+    assert_eq!(
+        p("curl 8.5.0 (x86_64-pc) libcurl/8.5.0", "curl").as_deref(),
+        Some("8.5.0")
+    );
+    assert_eq!(p("Go version: go1.22.1\n", "").as_deref(), Some("1.22.1"));
+    assert_eq!(p("v1.2\n", "").as_deref(), Some("1.2"));
+    assert_eq!(
+        p("Nmap version 7.94 ( https://nmap.org )", "nmap").as_deref(),
+        Some("7.94")
+    );
+    assert_eq!(
+        p("{{.Server.Version}}\n27.1.1\n", "").as_deref(),
+        Some("27.1.1")
+    );
+    // A single number, a hash, an empty banner and a dangling dot are not versions.
+    assert_eq!(p("deadbeef", ""), None);
+    assert_eq!(p("version 3", ""), None);
+    assert_eq!(p("", ""), None);
+    assert_eq!(p("1.2.3.", ""), None);
+    assert_eq!(p("..", ""), None);
+    // A banner without the expected tool word is not this tool.
+    assert_eq!(p("other 1.2.3", "curl"), None);
+}
+
+fn s(names: &[&str]) -> Vec<String> {
+    names.iter().map(|x| x.to_string()).collect()
+}
+
+#[test]
+fn registry_holds_host_tools_locked_tools_and_plugin_packs() {
+    let reg = readiness::probe_registry(&s(&["grype", "hadolint", "unknownlock"]), &s(&["mycap"]));
+    let names: Vec<&str> = reg.iter().map(|(n, _)| n.as_str()).collect();
+    for want in [
+        "docker", "git", "curl", "openssl", "adb", "grype", "hadolint", "mycap",
+    ] {
+        assert!(names.contains(&want), "{want} missing from {names:?}");
+    }
+    // A locked tool with no curated version command is absent: none is invented for it.
+    assert!(!names.contains(&"unknownlock"), "{names:?}");
+    // `sh` is a host binary (is_host_tool says so) but is NOT probed: POSIX sh has no version
+    // flag, so the only honest reading of any `sh --version` probe would be "nothing proven".
+    assert!(!names.contains(&"sh"), "{names:?}");
+    assert!(readiness::is_host_tool("sh"));
+    let pack = reg.iter().find(|(n, _)| n == "mycap").unwrap();
+    assert_eq!(
+        pack.1,
+        ProbeSpec::PresenceOnly {
+            what: "plugin pack mycap".into()
+        }
+    );
+    assert!(reg.iter().find(|(n, _)| n == "git").unwrap().1.is_host());
+    assert!(!reg.iter().find(|(n, _)| n == "grype").unwrap().1.is_host());
+    assert!(!reg.iter().find(|(n, _)| n == "mycap").unwrap().1.is_host());
+}
+
+#[test]
+fn probe_flags_never_update_or_download_anything() {
+    // The non-negotiable: a presence probe must never install, update or fetch. Checked over
+    // every command the registry can build, and over the raw docker argv.
+    let reg = readiness::probe_registry(
+        &s(&[
+            "grype",
+            "syft",
+            "gitleaks",
+            "semgrep",
+            "hadolint",
+            "checkov",
+            "dockle",
+            "trivy",
+            "osv-scanner",
+            "nuclei",
+        ]),
+        &s(&["pack-a"]),
+    );
+    assert_eq!(reg.len(), 16, "5 host + 10 locked + 1 pack: {reg:?}");
+    for (name, spec) in &reg {
+        let cmd = spec.command();
+        // What the TOOL itself is asked to do. A version query must not carry an update flag:
+        // nuclei's `-ut`/ffuf's `-X` class of "and also refresh yourself" options is exactly
+        // what would turn a presence probe into a download.
+        let own = match spec {
+            ProbeSpec::Exec { argv, .. } => argv[1..].join(" "),
+            ProbeSpec::Image {
+                entrypoint, args, ..
+            } => format!(
+                "{} {}",
+                entrypoint.clone().unwrap_or_default(),
+                args.join(" ")
+            ),
+            ProbeSpec::PresenceOnly { .. } => String::new(),
+        };
+        for banned in [
+            "-update",
+            "-ut",
+            "-U",
+            "--update",
+            "--auto-update",
+            "update",
+            "install",
+            "upgrade",
+            "get",
+            "apt",
+            "apk",
+            "brew",
+            "pip",
+            "wget",
+            "curl ",
+            "fetch",
+        ] {
+            assert!(
+                !own.contains(banned),
+                "{name}: tool args `{own}` contain {banned:?}"
+            );
+        }
+        // The wrapper may only mention fetching in the negative: `--pull never` is the
+        // guarantee, so `pull` is allowed exactly that many times and nowhere else.
+        let pull_tokens = cmd
+            .split_whitespace()
+            .filter(|t| t.contains("pull"))
+            .count();
+        let pull_guards = cmd.matches("--pull never").count();
+        assert_eq!(
+            pull_tokens, pull_guards,
+            "{name}: `{cmd}` mentions fetching in some form other than `--pull never`"
+        );
+        for banned in ["update", "install", "upgrade", "apt", "apk", "brew"] {
+            assert!(!cmd.contains(banned), "{name}: `{cmd}` contains {banned:?}");
+        }
+        if let ProbeSpec::Image { .. } = spec {
+            assert!(cmd.contains("--pull never"), "{name}: `{cmd}` could pull");
+            assert!(
+                cmd.contains("--network none"),
+                "{name}: `{cmd}` could reach the network"
+            );
+        }
+    }
+    let argv = readiness::docker_run_argv(
+        "anchore/grype:v1@sha256:aa",
+        Some("grype"),
+        &s(&["--version"]),
+    );
+    let joined = argv.join(" ");
+    assert!(
+        joined.contains("--pull never") && joined.contains("--network none"),
+        "{joined}"
+    );
+    assert!(
+        !joined.contains("update") && !joined.contains("install"),
+        "{joined}"
+    );
+    assert!(
+        argv.windows(2).any(|w| w == ["--entrypoint", "grype"]),
+        "the checks.rs entrypoint override is passed through: {argv:?}"
+    );
+}
+
+#[test]
+fn an_unlisted_tool_is_missing_with_an_explanatory_reason() {
+    let env = ProbeEnv::isolated();
+    let st = readiness::probe_tool("nothing_named_this", &env);
+    assert_eq!(st.readiness, Readiness::Missing);
+    assert!(!st.executable && !st.found);
+    let r = st.probe_reason.unwrap();
+    assert!(r.contains("nothing to run"), "{r}");
+    assert_eq!(st.tool, "nothing_named_this");
+}
+
+#[test]
+fn an_image_tool_without_a_lock_entry_is_missing_not_guessed() {
+    let env = ProbeEnv::isolated(); // empty lock
+    let st = readiness::probe_tool("grype", &env);
+    assert_eq!(st.readiness, Readiness::Missing);
+    assert!(st.probe_reason.unwrap().contains("tools.lock.toml"));
+    // And the Image probe itself, registered directly, refuses to invent a reference.
+    let orphan = readiness::probe_spec(
+        "orphan",
+        &ProbeSpec::Image {
+            tool: "notinlock".into(),
+            entrypoint: None,
+            args: vec!["--version".into()],
+            prefix: String::new(),
+        },
+        &env,
+    );
+    assert_eq!(orphan.readiness, Readiness::Missing);
+    assert!(
+        orphan
+            .probe_reason
+            .as_deref()
+            .is_some_and(|r| r.contains("no image reference to run it from")),
+        "{:?}",
+        orphan.probe_reason
+    );
+}
+
+#[test]
+fn an_image_probe_with_no_docker_names_the_reference_it_could_not_run() {
+    let dir = scratch("ready-img-nodocker");
+    let mut env = iso_env(&dir); // no docker in this dir, and no PATH fallback
+    env.lock_text =
+        Some("[tools.grype]\nimage=\"anchore/grype:v0.121.3\"\ndigest=\"sha256:aa\"\n".into());
+    let st = readiness::probe_tool("grype", &env);
+    assert_eq!(st.readiness, Readiness::Missing);
+    assert_eq!(
+        st.probe_command.as_deref().unwrap(),
+        "docker run --rm --pull never --network none --memory 512m --pids-limit 128 --log-driver none -e HOME=/tmp --user 65534:65534 anchore/grype@sha256:aa --version"
+    );
+    // A lock row is a declaration, not a binary: with no `docker` to ask, nothing was
+    // located that could be executed, so `found` stays false. Doctor's own `present=` row
+    // is where the image question is answered.
+    assert!(!st.found, "{:?}", st.probe_reason);
+    let r = st.probe_reason.unwrap();
+    assert!(r.contains("was never executed"), "{r}");
+    assert!(
+        r.contains("anchore/grype@sha256:aa"),
+        "the reason names the ref: {r}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_image_probe_on_a_dead_daemon_is_missing_not_unparsable() {
+    // A recorded stub, never the daemon. Its answer says the daemon is unreachable, so the
+    // tool never started; claiming SpawnedButUnparsable would credit a run that did not happen.
+    let dir = scratch("ready-img-dead");
+    fake_tool(
+        &dir,
+        "docker",
+        "echo 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?' >&2; exit 1",
+    );
+    let mut env = iso_env(&dir);
+    env.lock_text = Some("[tools.grype]\nimage=\"anchore/grype:v0.121.3\"\n".into());
+    let st = readiness::probe_tool("grype", &env);
+    assert_eq!(st.readiness, Readiness::Missing);
+    let r = st.probe_reason.unwrap();
+    assert!(r.contains("did not run the tool"), "{r}");
+    assert!(r.contains("daemon is not reachable"), "{r}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_image_probe_with_a_local_image_and_stub_daemon_is_ready() {
+    let dir = scratch("ready-img-ok");
+    // Acts like `docker image inspect` (image present) then `docker run … --version`.
+    fake_tool(
+        &dir,
+        "docker",
+        "case \"$1\" in\n  image) echo 'sha256:1111';;\n  run) echo 'grype 0.121.3';;\n  *) exit 0;;\nesac",
+    );
+    let mut env = iso_env(&dir);
+    env.lock_text =
+        Some("[tools.grype]\nimage=\"anchore/grype:v0.121.3\"\ndigest=\"sha256:aa\"\n".into());
+    let st = readiness::probe_tool("grype", &env);
+    assert_eq!(st.readiness, Readiness::Ready, "{:?}", st.probe_reason);
+    assert_eq!(st.version.as_deref(), Some("0.121.3"));
+    let cmd = st.probe_command.clone().unwrap();
+    assert!(
+        cmd.contains("--pull never") && cmd.ends_with("anchore/grype@sha256:aa --version"),
+        "{cmd}"
+    );
+    assert!(
+        st.probe_reason.unwrap().starts_with("ran `docker run"),
+        "the reason quotes the command that ran"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_image_probe_with_an_unbootable_image_is_not_ready() {
+    // The stub has no `run` branch, so its container exits 7: honest SpawnedButUnparsable,
+    // which is the state a pulled-but-broken image (missing shared library) really lands in.
+    let dir = scratch("ready-img-bad");
+    fake_tool(
+        &dir,
+        "docker",
+        "case \"$1\" in\n  image) echo 'sha256:1111';;\n  run) echo 'error while loading shared libraries: libssl.so.3' >&2; exit 7;;\n  *) exit 0;;\nesac",
+    );
+    let mut env = iso_env(&dir);
+    env.lock_text = Some("[tools.grype]\nimage=\"a/grype:v1\"\n".into());
+    let st = readiness::probe_tool("grype", &env);
+    assert_eq!(st.readiness, Readiness::SpawnedButUnparsable);
+    assert!(st.probe_reason.unwrap().contains("exited 7"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_known_pack_is_never_reported_as_executable() {
+    // The old bug class, locked down: something was found, so the bool said yes. A pack is
+    // found and must still report not-executable, because nothing ran.
+    let mut env = ProbeEnv::isolated();
+    env.plugin_packs = vec!["mycap".into()];
+    let st = readiness::probe_tool("mycap", &env);
+    assert_eq!(st.readiness, Readiness::Missing);
+    assert!(!st.executable, "presence is not executability");
+    assert!(st.found, "the pack was found");
+    assert_eq!(
+        st.probe_command.as_deref(),
+        Some("nothing (presence only, never executed)")
+    );
+    assert!(st.version.is_none() && st.elapsed_ms.is_none());
+    assert!(!st.host, "a pack is not a host binary");
+}
+
+#[cfg(unix)]
+#[test]
+fn status_json_is_additive_and_round_trips() {
+    let dir = scratch("ready-json");
+    let name = uniq_tool("json");
+    fake_tool(&dir, &name, "echo v1.2.3");
+    let env = iso_env_with(&dir, &[&name]);
+    let st = readiness::probe_spec(&name, &exec_spec(&name), &env);
+    let v = serde_json::to_value(&st).unwrap();
+    assert_eq!(v["readiness"], "ready");
+    assert_eq!(v["executable"], true);
+    assert_eq!(v["found"], true);
+    assert_eq!(v["version"], "1.2.3");
+    let back: ToolStatus = serde_json::from_value(v).unwrap();
+    assert_eq!(back, st);
+    // Nothing-ran statuses omit version/elapsed entirely: no null where a value was expected.
+    let missing = readiness::probe_spec(&name, &exec_spec("nonesuch_xyz"), &env);
+    let mv = serde_json::to_value(&missing).unwrap();
+    assert!(
+        mv.get("version").is_none() && mv.get("elapsed_ms").is_none(),
+        "{mv}"
+    );
+    assert_eq!(mv["readiness"], "missing");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn status_json_shapes_the_surface_payload() {
+    let env = ProbeEnv::isolated();
+    let payload = readiness::status_json(&readiness::probe_all_in(&env));
+    let tools = payload["tools"].as_array().unwrap();
+    assert!(!tools.is_empty());
+    assert_eq!(payload["count"], tools.len());
+    assert_eq!(payload["ready"], 0, "nothing can run in an isolated env");
+    for t in tools {
+        assert!(
+            t.get("readiness").is_some() && t.get("executable").is_some(),
+            "{t}"
+        );
+    }
+}
+
+// ------------------------------------------------------------------ memo and TTL
+
+#[cfg(unix)]
+#[test]
+fn the_lazy_path_probes_once_per_ttl_and_a_direct_probe_bypasses_it() {
+    let dir = scratch("ready-memo");
+    let name = uniq_tool("memo");
+    // The fixture counts its own executions, so "how often did we run it" is observed from
+    // outside rather than assumed.
+    let marker = dir.join("count");
+    fake_tool(
+        &dir,
+        &name,
+        &format!(
+            "n=$(cat {f} 2>/dev/null || echo 0); echo $((n+1)) > {f}; echo v9.9.9",
+            f = marker.display()
+        ),
+    );
+    let env = iso_env_with(&dir, &[&name]);
+    let count = || {
+        std::fs::read_to_string(&marker)
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    };
+    // The memo is process-wide, so serialise with the suite's env lock while reading it.
+    let _g = crate::bundle::ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    readiness::invalidate(&name);
+
+    let first = readiness::tool_status(&name, &env);
+    assert_eq!(
+        first.readiness,
+        Readiness::Ready,
+        "{:?}",
+        first.probe_reason
+    );
+    assert_eq!(count(), "1");
+    for _ in 0..5 {
+        assert!(
+            readiness::tool_status(&name, &env).executable,
+            "inside the TTL"
+        );
+    }
+    assert_eq!(count(), "1", "a cache hit must not spawn the tool again");
+
+    // Past the TTL the next call re-probes.
+    let mut stale = iso_env_with(&dir, &[&name]);
+    stale.ttl = Duration::from_millis(0);
+    assert!(readiness::tool_status(&name, &stale).executable);
+    assert_eq!(count(), "2", "a stale entry is re-probed, not trusted");
+
+    // A direct probe and `refresh_all`/`probe_all_in` ignore the memo entirely.
+    let all = readiness::probe_all_in(&env);
+    assert!(
+        all.iter().any(|s| s.tool == name && s.executable),
+        "{name} not probed by probe_all_in"
+    );
+    assert_eq!(count(), "3", "a direct probe bypasses the memo");
+
+    readiness::remember(
+        &[readiness::probe_tool(&name, &env)],
+        &iso_env_with(&dir, &[&name]),
+    );
+    assert_eq!(
+        count(),
+        "4",
+        "remember() stores, it does not suppress a probe"
+    );
+    assert!(readiness::cached_tool_status(&name).is_some());
+    readiness::invalidate(&name);
+    assert!(
+        readiness::cached_tool_status(&name).is_none(),
+        "invalidate forgets, so the next call re-proves"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn refresh_all_warns_only_about_pack_tools_that_cannot_run() {
+    let _g = crate::bundle::ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = scratch("ready-warn");
+    let pack = uniq_tool("pack_only");
+    let host_ok = uniq_tool("host_ok");
+    let host_bad = uniq_tool("host_bad");
+    fake_tool(&dir, &host_ok, "echo v1.0.0");
+    let mut env = iso_env_with(&dir, &[&host_ok, &host_bad]);
+    env.plugin_packs = vec![pack.clone()];
+    let statuses = readiness::refresh_all(&env);
+    let warns: Vec<String> = pin_warnings()
+        .into_iter()
+        .filter(|w| w.contains(&pack) || w.contains(&host_ok) || w.contains(&host_bad))
+        .collect();
+    assert_eq!(warns.len(), 1, "only the pack may warn: {warns:?}");
+    assert!(warns[0].contains("is missing"), "{}", warns[0]);
+    assert!(
+        warns[0].contains("readyhai doctor"),
+        "and it says where to look: {}",
+        warns[0]
+    );
+    // Host binaries are doctor's business: a host tool that cannot run must not surface as a
+    // tool-pack warning, and one that ran must not either.
+    assert!(
+        statuses
+            .iter()
+            .any(|s| s.tool == host_ok && s.executable && s.host),
+        "the fixture is labelled a host tool"
+    );
+    assert!(
+        statuses
+            .iter()
+            .any(|s| s.tool == host_bad && !s.executable && s.host),
+        "the missing host tool is reported, just not warned about"
+    );
+    assert!(statuses.iter().any(|s| s.tool == pack && !s.executable));
+    // Every tool was answered with its own name and a self-consistent bool.
+    let mut names: Vec<&str> = statuses.iter().map(|s| s.tool.as_str()).collect();
+    let mut sorted = names.clone();
+    sorted.sort_unstable();
+    assert_eq!(names, sorted, "registry order");
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), statuses.len(), "one status per tool");
+    for st in &statuses {
+        assert_eq!(st.readiness.executable(), st.executable, "{}", st.tool);
+        assert_eq!(st.executable, st.readiness == Readiness::Ready);
+    }
+    readiness::invalidate_all();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// ------------------------------------------------------------------ wiring surfaces
+
+#[test]
+fn lock_annotation_leaves_unprobed_rows_alone() {
+    // Pure: no subprocess. A row the probe answered carries the proof; one it did not keeps
+    // None/None, which serialises as "not measured" rather than a false `false`.
+    let dir = scratch("ready-annotate");
+    let env = iso_env_with(&dir, &["grype"]);
+    let captured_ok = Captured {
+        status: Some(exit_status(true)),
+        stdout: b"grype 0.1.2".to_vec(),
+        stdout_tail: Vec::new(),
+        stderr: Vec::new(),
+        truncated: false,
+        timed_out: false,
+    };
+    let captured_bad = Captured {
+        status: Some(exit_status(false)),
+        stdout: Vec::new(),
+        stdout_tail: Vec::new(),
+        stderr: b"a library went missing".to_vec(),
+        truncated: false,
+        timed_out: false,
+    };
+    let spec = exec_spec("grype");
+    let mk = |c: &Captured, tool: &str| {
+        let mut st = readiness::classify(
+            &spec,
+            &spec.command(),
+            c,
+            env.timeout,
+            Duration::from_millis(4),
+        );
+        st.tool = tool.to_string();
+        st
+    };
+    let statuses = vec![mk(&captured_ok, "answered"), mk(&captured_bad, "grype")];
+    let entries = std::collections::BTreeMap::from([
+        (
+            "grype".to_string(),
+            LockEntry {
+                image: "anchore/grype:v1".into(),
+                ..Default::default()
+            },
+        ),
+        (
+            "answered".to_string(),
+            LockEntry {
+                image: "a/b:v2".into(),
+                ..Default::default()
+            },
+        ),
+        (
+            "ghost".to_string(),
+            LockEntry {
+                image: "a/b:v1".into(),
+                ..Default::default()
+            },
+        ),
+    ]);
+    let out = readiness::annotate_lock_entries(entries, &statuses);
+    assert_eq!(out["grype"].executable, Some(false));
+    assert_eq!(out["grype"].tool.as_deref(), Some("grype"));
+    assert!(
+        out["grype"]
+            .probe_reason
+            .as_deref()
+            .unwrap()
+            .contains("exited 1")
+    );
+    assert_eq!(out["answered"].executable, Some(true));
+    assert!(
+        out["answered"]
+            .probe_reason
+            .as_deref()
+            .unwrap()
+            .starts_with("ran `"),
+        "the annotation quotes the command"
+    );
+    // Untouched row: None, and the keys are not serialised at all.
+    assert_eq!(out["ghost"].executable, None);
+    assert_eq!(out["ghost"].probe_reason, None);
+    let j = serde_json::to_string(&out["ghost"]).unwrap();
+    assert!(
+        !j.contains("executable") && !j.contains("probe_reason"),
+        "{j}"
+    );
+    // A lock file written before these fields existed still parses: additive on read.
+    let old: LockEntry =
+        toml::from_str("image = \"a/b:v1\"\ndigest = \"sha256:a\"\nversion = \"v1\"\n").unwrap();
+    assert_eq!(old.tool, None);
+    assert_eq!(old.executable, None);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn probe_reasons_always_name_the_command_they_measured() {
+    let dir = scratch("ready-wording");
+    let name = uniq_tool("wording");
+    fake_tool(&dir, &name, "echo v1.2.3");
+    let env = iso_env_with(&dir, &[&name]);
+    let ready = readiness::probe_spec(&name, &exec_spec(&name), &env);
+    let r = ready.probe_reason.clone().unwrap();
+    assert!(r.contains(&format!("ran `{name} --version`")), "{r}");
+    assert!(
+        r.contains("in ") && r.contains("ms:"),
+        "a Ready reason quotes its timing: {r}"
+    );
+    let absent = readiness::probe_spec(&name, &exec_spec("no_such_tool_xyz"), &env);
+    assert!(
+        absent
+            .probe_reason
+            .as_deref()
+            .is_some_and(|t| t.contains("no_such_tool_xyz --version` was never executed")),
+        "the absent case names the command it could not run"
+    );
+    // doctor_lines marks a not-Ready tool with the `!` the rest of doctor uses.
+    let lines = readiness::doctor_lines(std::slice::from_ref(&absent));
+    assert_eq!(lines.len(), 1);
+    assert!(lines[0].starts_with('!'), "{}", lines[0]);
+    assert!(lines[0].contains("missing"), "{}", lines[0]);
+    let ok_lines = readiness::doctor_lines(&[ready]);
+    assert!(ok_lines[0].starts_with(' '), "{}", ok_lines[0]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn probe_env_constructors_read_what_they_claim() {
+    // isolated() must not read process state, or the tests above would depend on the machine.
+    let iso = ProbeEnv::isolated();
+    assert!(iso.lock().tools.is_empty());
+    assert!(iso.plugin_packs.is_empty());
+    assert!(iso.path_dirs.is_empty() && !iso.process_path);
+    assert!(!iso.timeout.is_zero());
+    // from_process() is the production shape: a registry, real lock text, and the real PATH.
+    let real = ProbeEnv::from_process();
+    assert!(real.process_path && real.path_dirs.is_empty());
+    assert!(!real.registry().is_empty());
+    // A caller-registered tool shadow the built-in entry of the same name.
+    let mut iso2 = ProbeEnv::isolated();
+    iso2.extra_specs = vec![("git".into(), exec_spec("git"))];
+    let git = iso2
+        .registry()
+        .into_iter()
+        .filter(|(n, _)| n == "git")
+        .collect::<Vec<_>>();
+    assert_eq!(git.len(), 1, "a registered name is not duplicated");
 }

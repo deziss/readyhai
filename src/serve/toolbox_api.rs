@@ -111,7 +111,10 @@ fn tool_json(
         "installing"
     } else if installed {
         "installed"
-    } else if task.map(|t| t.status == toolbox::TaskStatus::Failed).unwrap_or(false) {
+    } else if task
+        .map(|t| t.status == toolbox::TaskStatus::Failed)
+        .unwrap_or(false)
+    {
         // the newest task for this id failed and nothing is installed: a failed install
         "error"
     } else {
@@ -182,11 +185,7 @@ pub async fn api_toolbox_sources(State(app): State<Arc<App>>) -> Response {
 /// Shared enqueue face for install/uninstall/update-check: same JSON shape, `{task_id}`.
 fn enqueue_response(r: toolbox::TbResult<String>) -> Response {
     match r {
-        Ok(task_id) => (
-            StatusCode::ACCEPTED,
-            Json(json!({"task_id": task_id})),
-        )
-            .into_response(),
+        Ok(task_id) => (StatusCode::ACCEPTED, Json(json!({"task_id": task_id}))).into_response(),
         Err(e) => bad(e),
     }
 }
@@ -235,7 +234,9 @@ pub async fn api_toolbox_update_check(
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "*".into());
     if id != "*" && !toolbox::registry::valid_tool_id(&id) {
-        return bad(toolbox::ToolboxError::BadInput(format!("invalid tool id {id:?}")));
+        return bad(toolbox::ToolboxError::BadInput(format!(
+            "invalid tool id {id:?}"
+        )));
     }
     let job = move || enqueue_response(q.enqueue(toolbox::TaskOp::UpdateCheck, &id, None));
     offload(job).await.unwrap_or_else(|r| r)
@@ -268,15 +269,19 @@ pub async fn api_toolbox_source_add(
     };
     let url = body.url.trim().to_string();
     // Default id: last path segment of the repo URL, lowercased, dots → dashes.
-    let id = body.id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| {
-        url.trim_end_matches('/')
-            .trim_end_matches(".git")
-            .rsplit('/')
-            .next()
-            .unwrap_or("source")
-            .to_ascii_lowercase()
-            .replace('.', "-")
-    });
+    let id = body
+        .id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            url.trim_end_matches('/')
+                .trim_end_matches(".git")
+                .rsplit('/')
+                .next()
+                .unwrap_or("source")
+                .to_ascii_lowercase()
+                .replace('.', "-")
+        });
     let src = ToolSource {
         id,
         name: body.name.trim().to_string(),
@@ -318,7 +323,9 @@ pub async fn api_toolbox_source_delete(
     }
     let id = id.trim().to_string();
     if !toolbox::registry::valid_tool_id(&id) {
-        return bad(toolbox::ToolboxError::BadInput(format!("invalid source id {id:?}")));
+        return bad(toolbox::ToolboxError::BadInput(format!(
+            "invalid source id {id:?}"
+        )));
     }
     let root = app.toolbox.root().to_path_buf();
     let job = move || match toolbox::remove_custom_source(&root, &id) {
@@ -350,7 +357,10 @@ pub async fn api_toolbox_task(
         }
         None => err(
             StatusCode::NOT_FOUND,
-            format!("no such task (tasks are pruned to the newest {})", toolbox::queue::MAX_TASKS),
+            format!(
+                "no such task (tasks are pruned to the newest {})",
+                toolbox::queue::MAX_TASKS
+            ),
         ),
     };
     offload(job).await.unwrap_or_else(|r| r)
@@ -365,6 +375,21 @@ pub async fn api_agents_extensions() -> Response {
             .map(|e| serde_json::to_value(e).unwrap_or_else(|_| json!({})))
             .collect();
         Json(json!({"extensions": items})).into_response()
+    };
+    offload(job).await.unwrap_or_else(|r| r)
+}
+
+/// `GET /api/tools/readiness` — last-measured tool readiness (the TTL memo, no probing on
+/// the request path). A background re-probe is kicked off per read (one thread, answers land
+/// in the memo), so the next call shows fresh numbers; the first call may answer `{"tools":[]}`
+/// honestly rather than block for a full toolset probe.
+pub async fn api_tools_readiness() -> Response {
+    crate::tools::readiness::spawn_refresh_all();
+    let job = || {
+        Json(crate::tools::readiness::status_json(
+            &crate::tools::readiness::snapshot_statuses(),
+        ))
+        .into_response()
     };
     offload(job).await.unwrap_or_else(|r| r)
 }

@@ -113,6 +113,13 @@ pub fn doctor() -> Result<()> {
         );
     }
 
+    // Executed-and-reported-a-version proof, one row per registered tool.
+    for line in tools::readiness::doctor_lines(&tools::readiness::refresh_all(
+        &tools::readiness::ProbeEnv::from_process(),
+    )) {
+        println!("{line}");
+    }
+
     // Pure filesystem, no docker: what the plugin loader accepted and what it
     // silently dropped (same rules as plugin_checks, via plugin_diags).
     let pdir = tools::plugins_dir();

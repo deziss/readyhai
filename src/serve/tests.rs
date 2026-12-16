@@ -43,9 +43,14 @@ fn test_app() -> Arc<App> {
         active: Mutex::new(HashSet::new()),
         probes: Arc::new(Semaphore::new(MAX_CONCURRENT_PROBES)),
         section_queue: crate::serve::queue::SectionQueueManager::new(engine::data_dir()),
-        toolbox: crate::toolbox::TaskQueue::new(crate::toolbox::state::root_in(&engine::data_dir(), None)),
+        toolbox: crate::toolbox::TaskQueue::new(crate::toolbox::state::root_in(
+            &engine::data_dir(),
+            None,
+        )),
         governor: crate::engine::governor::shared(),
-        jobs: crate::serve::hub::JobStore::new(std::env::temp_dir().join(format!("rh-hub-{:08x}", rand::random::<u32>()))),
+        jobs: crate::serve::hub::JobStore::new(
+            std::env::temp_dir().join(format!("rh-hub-{:08x}", rand::random::<u32>())),
+        ),
     })
 }
 
@@ -178,6 +183,7 @@ const ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/exploits/templates"),
     ("POST", "/api/exploits/run"),
     ("GET", "/api/toolbox/tools"),
+    ("GET", "/api/tools/readiness"),
     ("GET", "/api/toolbox/sources"),
     ("POST", "/api/toolbox/install"),
     ("POST", "/api/toolbox/uninstall"),
@@ -833,9 +839,14 @@ fn rest_agent_repo_is_confined_to_the_allowed_roots_and_needs_a_plain_ref() {
         active: Mutex::new(HashSet::new()),
         probes: Arc::new(Semaphore::new(MAX_CONCURRENT_PROBES)),
         section_queue: crate::serve::queue::SectionQueueManager::new(engine::data_dir()),
-        toolbox: crate::toolbox::TaskQueue::new(crate::toolbox::state::root_in(&engine::data_dir(), None)),
+        toolbox: crate::toolbox::TaskQueue::new(crate::toolbox::state::root_in(
+            &engine::data_dir(),
+            None,
+        )),
         governor: crate::engine::governor::shared(),
-        jobs: crate::serve::hub::JobStore::new(std::env::temp_dir().join(format!("rh-hub-{:08x}", rand::random::<u32>()))),
+        jobs: crate::serve::hub::JobStore::new(
+            std::env::temp_dir().join(format!("rh-hub-{:08x}", rand::random::<u32>())),
+        ),
     };
     let svc = root.join("svc");
     let mut r =
@@ -1819,9 +1830,14 @@ fn rbac_roles_govern_the_api_and_the_toggle_restores_legacy_mode() {
         active: Mutex::new(HashSet::new()),
         probes: Arc::new(Semaphore::new(MAX_CONCURRENT_PROBES)),
         section_queue: crate::serve::queue::SectionQueueManager::new(engine::data_dir()),
-        toolbox: crate::toolbox::TaskQueue::new(crate::toolbox::state::root_in(&engine::data_dir(), None)),
+        toolbox: crate::toolbox::TaskQueue::new(crate::toolbox::state::root_in(
+            &engine::data_dir(),
+            None,
+        )),
         governor: crate::engine::governor::shared(),
-        jobs: crate::serve::hub::JobStore::new(std::env::temp_dir().join(format!("rh-hub-{:08x}", rand::random::<u32>()))),
+        jobs: crate::serve::hub::JobStore::new(
+            std::env::temp_dir().join(format!("rh-hub-{:08x}", rand::random::<u32>())),
+        ),
     });
     let (_rt, base) = test_server_with(app);
     let c = client();
@@ -2271,9 +2287,14 @@ fn vulns_api_triage_requires_admin_when_rbac_is_on() {
         active: Mutex::new(HashSet::new()),
         probes: Arc::new(Semaphore::new(MAX_CONCURRENT_PROBES)),
         section_queue: crate::serve::queue::SectionQueueManager::new(engine::data_dir()),
-        toolbox: crate::toolbox::TaskQueue::new(crate::toolbox::state::root_in(&engine::data_dir(), None)),
+        toolbox: crate::toolbox::TaskQueue::new(crate::toolbox::state::root_in(
+            &engine::data_dir(),
+            None,
+        )),
         governor: crate::engine::governor::shared(),
-        jobs: crate::serve::hub::JobStore::new(std::env::temp_dir().join(format!("rh-hub-{:08x}", rand::random::<u32>()))),
+        jobs: crate::serve::hub::JobStore::new(
+            std::env::temp_dir().join(format!("rh-hub-{:08x}", rand::random::<u32>())),
+        ),
     });
     let (_rt, base) = test_server_with(app);
     let c = client();
@@ -2565,10 +2586,7 @@ fn toolbox_api_contract_lists_enqueues_and_gates_sources() {
     let d = data_dir("toolbox-api");
     unsafe { std::env::remove_var("READYHAI_SETTINGS") };
     // A dedicated toolbox root for this test's app: no state from other tests.
-    let tb_root = std::env::temp_dir().join(format!(
-        "rh-tbapi-{:08x}",
-        rand::random::<u32>()
-    ));
+    let tb_root = std::env::temp_dir().join(format!("rh-tbapi-{:08x}", rand::random::<u32>()));
     std::fs::create_dir_all(&tb_root).unwrap();
     let (tx, _rx) = mpsc::channel(4);
     let app = Arc::new(App {
@@ -2587,7 +2605,9 @@ fn toolbox_api_contract_lists_enqueues_and_gates_sources() {
         section_queue: crate::serve::queue::SectionQueueManager::new(d.clone()),
         toolbox: crate::toolbox::TaskQueue::new(tb_root.clone()),
         governor: crate::engine::governor::shared(),
-        jobs: crate::serve::hub::JobStore::new(std::env::temp_dir().join(format!("rh-hub-{:08x}", rand::random::<u32>()))),
+        jobs: crate::serve::hub::JobStore::new(
+            std::env::temp_dir().join(format!("rh-hub-{:08x}", rand::random::<u32>())),
+        ),
     });
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -2644,15 +2664,23 @@ fn toolbox_api_contract_lists_enqueues_and_gates_sources() {
     let (code, s) = get("/api/toolbox/sources");
     assert_eq!(code, 200);
     assert_eq!(s["sources"].as_array().unwrap().len(), tools.len());
-    assert!(s["sources"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .all(|x| x["origin"] == "builtin"));
+    assert!(
+        s["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|x| x["origin"] == "builtin")
+    );
 
     // install of an unknown id and empty id: 404 / 400; no task queued.
-    assert_eq!(post("/api/toolbox/install", json!({"id": "no-such-tool"})).0, 404);
-    assert_eq!(post("/api/toolbox/install", json!({"id": "../escape"})).0, 400);
+    assert_eq!(
+        post("/api/toolbox/install", json!({"id": "no-such-tool"})).0,
+        404
+    );
+    assert_eq!(
+        post("/api/toolbox/install", json!({"id": "../escape"})).0,
+        400
+    );
 
     // install queues a task and the tool flips to "installing" (no worker in this test).
     let (code, t) = post("/api/toolbox/install", json!({"id": "pwntools"}));
@@ -2692,11 +2720,13 @@ fn toolbox_api_contract_lists_enqueues_and_gates_sources() {
     assert_eq!(added["origin"], "custom");
     assert_eq!(added["license"], "unknown");
     let (_, s2) = get("/api/toolbox/sources");
-    assert!(s2["sources"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|x| x["id"] == "mytool" && x["origin"] == "custom"));
+    assert!(
+        s2["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["id"] == "mytool" && x["origin"] == "custom")
+    );
     assert_eq!(
         post(
             "/api/toolbox/sources/add",
@@ -2734,7 +2764,13 @@ fn toolbox_api_contract_lists_enqueues_and_gates_sources() {
         .unwrap();
     assert_eq!(del.status().as_u16(), 200);
     let (_, s3) = get("/api/toolbox/sources");
-    assert!(!s3["sources"].as_array().unwrap().iter().any(|x| x["id"] == "mytool"));
+    assert!(
+        !s3["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["id"] == "mytool")
+    );
 
     // update-check on nothing installed: still queues a (* = all) task, 202.
     assert_eq!(post("/api/toolbox/update-check", json!({})).0, 202);
@@ -2797,12 +2833,13 @@ fn scan_batch_rest_accepts_in_scope_and_rejects_others() {
     assert_eq!(st["state"], "queued");
     assert_eq!(st["target"], "https://one.test/");
     let opts: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(run_dir.join("opts.json")).unwrap())
-            .unwrap();
+        serde_json::from_str(&std::fs::read_to_string(run_dir.join("opts.json")).unwrap()).unwrap();
     assert_eq!(opts["profile"], "standard", "batch-wide profile applied");
     let opts2: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(
-            d.join("runs").join(format!("{batch_id}-3")).join("opts.json"),
+            d.join("runs")
+                .join(format!("{batch_id}-3"))
+                .join("opts.json"),
         )
         .unwrap(),
     )
@@ -2848,7 +2885,9 @@ fn scan_batch_rest_accepts_in_scope_and_rejects_others() {
         .unwrap();
     assert_eq!(r.status().as_u16(), 400);
     let r = c
-        .get(format!("{base}/api/scans/batch/20990101-000000-000000000000ffff"))
+        .get(format!(
+            "{base}/api/scans/batch/20990101-000000-000000000000ffff"
+        ))
         .header("authorization", &auth)
         .send()
         .unwrap();
@@ -2880,7 +2919,8 @@ fn scan_batch_rest_validates_the_body() {
         .collect();
     let r = post(json!({"targets": many}));
     assert_eq!(r.status().as_u16(), 400, "over the 100-target cap");
-    let r = post(json!({"targets": [{"target": "https://a.test/"}, {"target": "https://a.test/"}]}));
+    let r =
+        post(json!({"targets": [{"target": "https://a.test/"}, {"target": "https://a.test/"}]}));
     assert_eq!(r.status().as_u16(), 400, "duplicate target refused");
     // A body that is not the spec shape at all.
     let r = post(json!({"nope": 1}));
@@ -2929,18 +2969,26 @@ fn hub_worker_contract_end_to_end() {
         "https://gpu.test",
         "trim at submit"
     );
-    let r = post("/api/jobs/batch", json!({"jobs": [
-        {"target": "https://open.test"},
-        {"target": "", "profile": "quick"}
-    ]}));
+    let r = post(
+        "/api/jobs/batch",
+        json!({"jobs": [
+            {"target": "https://open.test"},
+            {"target": "", "profile": "quick"}
+        ]}),
+    );
     assert_eq!(r.status().as_u16(), 202);
     let v = r.json::<serde_json::Value>().unwrap();
-    assert_eq!((v["accepted"].as_u64(), v["rejected"].as_u64()), (Some(1), Some(1)));
+    assert_eq!(
+        (v["accepted"].as_u64(), v["rejected"].as_u64()),
+        (Some(1), Some(1))
+    );
     let open_id = v["jobs"][0]["job"]["id"].as_str().unwrap().to_string();
 
     // Claim as a CPU worker: only the open job is eligible.
     let r = c
-        .get(format!("{base}/api/worker/claim?worker=w-cpu&labels=env=dev&wait=0"))
+        .get(format!(
+            "{base}/api/worker/claim?worker=w-cpu&labels=env=dev&wait=0"
+        ))
         .header("authorization", &auth)
         .send()
         .unwrap();
@@ -2948,7 +2996,10 @@ fn hub_worker_contract_end_to_end() {
     let claimed = r.json::<serde_json::Value>().unwrap();
     assert_eq!(claimed["id"], open_id);
     assert!(claimed["lease_expires_at"].is_string() && claimed["renew_after_secs"].is_number());
-    assert!(claimed.get("submitted_by").is_none(), "private fields stay on the hub");
+    assert!(
+        claimed.get("submitted_by").is_none(),
+        "private fields stay on the hub"
+    );
     // Nothing left for this worker; the GPU job waits for a gpu label.
     let r = c
         .get(format!("{base}/api/worker/claim?worker=w-cpu2&wait=0"))
@@ -2958,12 +3009,21 @@ fn hub_worker_contract_end_to_end() {
     assert_eq!(r.status().as_u16(), 204);
 
     // Wrong holder cannot renew or complete someone else's lease.
-    let r = post("/api/worker/jobs/renew", json!({"worker": "w-thief", "job_id": open_id}));
+    let r = post(
+        "/api/worker/jobs/renew",
+        json!({"worker": "w-thief", "job_id": open_id}),
+    );
     assert_eq!(r.status().as_u16(), 403);
-    let r = post("/api/worker/jobs/complete", json!({"worker": "w-thief", "job_id": open_id}));
+    let r = post(
+        "/api/worker/jobs/complete",
+        json!({"worker": "w-thief", "job_id": open_id}),
+    );
     assert_eq!(r.status().as_u16(), 403);
     // Holder renews, then completes honestly.
-    let r = post("/api/worker/jobs/renew", json!({"worker": "w-cpu", "job_id": open_id, "lease_secs": 3600}));
+    let r = post(
+        "/api/worker/jobs/renew",
+        json!({"worker": "w-cpu", "job_id": open_id, "lease_secs": 3600}),
+    );
     assert_eq!(r.status().as_u16(), 200);
     let r = post(
         "/api/worker/jobs/complete",
@@ -2971,19 +3031,30 @@ fn hub_worker_contract_end_to_end() {
     );
     assert_eq!(r.status().as_u16(), 200);
     let done = jobs_store.get(&open_id).unwrap();
-    assert_eq!((done.verdict.as_deref(), done.summary.as_deref()), (Some("WARN"), Some("7 finding(s)")));
+    assert_eq!(
+        (done.verdict.as_deref(), done.summary.as_deref()),
+        (Some("WARN"), Some("7 finding(s)"))
+    );
 
     // GPU job: fail with retry → back to pending; then the worker_cli client
     // claims it through its own code path (proves CLI ↔ hub wire agreement).
     let r = c
-        .get(format!("{base}/api/worker/claim?worker=w-gpu&labels=gpu=a100&wait=0"))
+        .get(format!(
+            "{base}/api/worker/claim?worker=w-gpu&labels=gpu=a100&wait=0"
+        ))
         .header("authorization", &auth)
         .send()
         .unwrap();
     assert_eq!(r.json::<serde_json::Value>().unwrap()["id"], gpu_id);
-    let r = post("/api/worker/jobs/fail", json!({"worker": "w-gpu", "job_id": gpu_id, "error": "chrome died"}));
+    let r = post(
+        "/api/worker/jobs/fail",
+        json!({"worker": "w-gpu", "job_id": gpu_id, "error": "chrome died"}),
+    );
     assert_eq!(r.status().as_u16(), 200);
-    assert_eq!(jobs_store.get(&gpu_id).unwrap().status, crate::serve::hub::JobStatus::Pending);
+    assert_eq!(
+        jobs_store.get(&gpu_id).unwrap().status,
+        crate::serve::hub::JobStatus::Pending
+    );
 
     let wconf = crate::worker_cli::WorkerConf {
         hub: base.clone(),

@@ -315,14 +315,39 @@ pub fn build_router(app: Arc<App>) -> Router {
         .route("/api/exploits/templates", get(api_exploits_templates))
         .route("/api/exploits/run", post(api_exploits_run))
         .route("/api/toolbox/tools", get(toolbox_api::api_toolbox_tools))
-        .route("/api/toolbox/sources", get(toolbox_api::api_toolbox_sources))
-        .route("/api/toolbox/install", post(toolbox_api::api_toolbox_install))
-        .route("/api/toolbox/uninstall", post(toolbox_api::api_toolbox_uninstall))
-        .route("/api/toolbox/update-check", post(toolbox_api::api_toolbox_update_check))
-        .route("/api/toolbox/sources/add", post(toolbox_api::api_toolbox_source_add))
-        .route("/api/toolbox/sources/{id}", axum::routing::delete(toolbox_api::api_toolbox_source_delete))
-        .route("/api/toolbox/tasks/{id}", get(toolbox_api::api_toolbox_task))
-        .route("/api/agents/extensions", get(toolbox_api::api_agents_extensions))
+        .route("/api/tools/readiness", get(toolbox_api::api_tools_readiness))
+        .route(
+            "/api/toolbox/sources",
+            get(toolbox_api::api_toolbox_sources),
+        )
+        .route(
+            "/api/toolbox/install",
+            post(toolbox_api::api_toolbox_install),
+        )
+        .route(
+            "/api/toolbox/uninstall",
+            post(toolbox_api::api_toolbox_uninstall),
+        )
+        .route(
+            "/api/toolbox/update-check",
+            post(toolbox_api::api_toolbox_update_check),
+        )
+        .route(
+            "/api/toolbox/sources/add",
+            post(toolbox_api::api_toolbox_source_add),
+        )
+        .route(
+            "/api/toolbox/sources/{id}",
+            axum::routing::delete(toolbox_api::api_toolbox_source_delete),
+        )
+        .route(
+            "/api/toolbox/tasks/{id}",
+            get(toolbox_api::api_toolbox_task),
+        )
+        .route(
+            "/api/agents/extensions",
+            get(toolbox_api::api_agents_extensions),
+        )
         .route(
             "/api/jobs",
             get(hub_api::api_jobs_list).post(hub_api::api_jobs_create),
@@ -333,9 +358,15 @@ pub fn build_router(app: Arc<App>) -> Router {
         // Pull-mode worker contract. These paths are `Action::Work` in the RBAC matrix
         // (`rbac::WORKER_PATHS`), i.e. reachable with a scoped `worker` key only.
         .route("/api/worker/claim", get(hub_api::api_worker_claim))
-        .route("/api/worker/jobs/claim", post(hub_api::api_worker_claim_post))
+        .route(
+            "/api/worker/jobs/claim",
+            post(hub_api::api_worker_claim_post),
+        )
         .route("/api/worker/jobs/renew", post(hub_api::api_worker_renew))
-        .route("/api/worker/jobs/complete", post(hub_api::api_worker_complete))
+        .route(
+            "/api/worker/jobs/complete",
+            post(hub_api::api_worker_complete),
+        )
         .route("/api/worker/jobs/fail", post(hub_api::api_worker_fail))
         .route("/api/worker/status", get(hub_api::api_worker_status))
         .route("/api/runtime/stats", get(api_runtime_stats))

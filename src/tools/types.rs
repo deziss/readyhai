@@ -81,6 +81,138 @@ pub struct LockEntry {
     /// Local image ID (`sha256:...`), recorded for offline bundles where RepoDigests don't survive `docker load`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    /// Tool id this row belongs to. Set when a row is reported outside the lock file (the
+    /// annotated `lock_entries_with_readiness` map); absent in `tools.lock.toml` itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    /// Did this tool's version command execute and print a parseable version?
+    /// `None` = never probed (not the same as `Some(false)`, which means it was probed and
+    /// did not run). Presence in the lock has never been evidence of this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executable: Option<bool>,
+    /// Exactly what the probe ran and what came back, e.g. "ran `grype --version` in 12ms:
+    /// it executed and reported version v0.121.3". `None` when never probed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe_reason: Option<String>,
+}
+
+/// How completely a tool's presence was proven. Ordered weakest to strongest; the point of
+/// the split is that the two middle states exist — a file can be found and still not start,
+/// and a process can start and still have nothing useful to say.
+///
+/// See [`crate::tools::readiness`] for what each state does and does not entitle anyone to
+/// claim. `Ready` means "executed and reported a parseable version": never "works".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Readiness {
+    /// Nothing was found to run: no binary on the search path, no lock entry, no plugin pack,
+    /// or an image that is not local (`--pull never` refuses to fetch it).
+    Missing,
+    /// Something was found, but asking the kernel to run it failed outright: no exec bit, an
+    /// executable format this platform rejects, a missing interpreter or shared library.
+    /// Proves the file exists and will not load, nothing more.
+    FoundButCannotSpawn,
+    /// The process started and then timed out, exited non-zero, or printed output with no
+    /// parseable version in it.
+    SpawnedButUnparsable,
+    /// The command executed, exited 0 and reported a version we could parse.
+    Ready,
+}
+
+impl Readiness {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Missing => "missing",
+            Self::FoundButCannotSpawn => "found_but_cannot_spawn",
+            Self::SpawnedButUnparsable => "spawned_but_unparsable",
+            Self::Ready => "ready",
+        }
+    }
+
+    /// The one state in which something actually ran and answered. Named for the question the
+    /// old bool answered, so callers read as "is this executable enough to have told us its
+    /// version" rather than "is it installed".
+    pub fn executable(&self) -> bool {
+        *self == Self::Ready
+    }
+}
+
+impl std::fmt::Display for Readiness {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// What a readiness probe proved about one tool. This is the struct the `executable` answer
+/// travels on; every field beyond `readiness`/`executable` explains the classification, and
+/// each `probe_reason` names the command it refers to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolStatus {
+    pub tool: String,
+    pub readiness: Readiness,
+    /// `readiness == Ready`. Left as a plain bool because it is the field that replaces the
+    /// old "found on PATH / present in the lock" shortcut; `readiness` carries the nuance.
+    pub executable: bool,
+    /// True when something was located (a binary, a lock image, a plugin pack). False means
+    /// there was nothing to run, so no claim about running it is possible.
+    pub found: bool,
+    /// Host binary (`git`, `docker`, `adb`, …) rather than a container/plugin tool. Host
+    /// binaries are reported by `readyhai doctor` and keep out of the run warnings.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub host: bool,
+    /// The command that was run, or the one that would have been run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe_command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe_reason: Option<String>,
+    /// Version parsed from the probe's own output, never the lock's `version` field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// Wall-clock length of the probe; absent when nothing ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elapsed_ms: Option<u64>,
+}
+
+impl ToolStatus {
+    pub(crate) fn new(
+        readiness: Readiness,
+        probe_command: &str,
+        probe_reason: Option<String>,
+        version: Option<String>,
+        elapsed_ms: Option<u64>,
+    ) -> Self {
+        ToolStatus {
+            tool: String::new(),
+            readiness,
+            executable: readiness.executable(),
+            found: readiness != Readiness::Missing,
+            host: false,
+            probe_command: Some(probe_command.to_string()),
+            probe_reason,
+            version,
+            elapsed_ms,
+        }
+    }
+
+    /// Something was located even though nothing ran (a plugin pack with no version command,
+    /// or a lock image whose reference is known but not local).
+    pub(crate) fn found_located(mut self) -> Self {
+        self.found = true;
+        self
+    }
+
+    /// The reason text, or the classification alone when a caller has nothing to add. Never
+    /// longer than a table cell: `probe_reason` is the full text, this is the summary.
+    pub fn short_reason(&self) -> String {
+        self.probe_reason
+            .clone()
+            .unwrap_or_else(|| match self.readiness {
+                Readiness::Ready => "executed and reported a version".into(),
+                Readiness::SpawnedButUnparsable => "started, no version parsed".into(),
+                Readiness::FoundButCannotSpawn => "found, could not be started".into(),
+                Readiness::Missing => "nothing found to run".into(),
+            })
+    }
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]

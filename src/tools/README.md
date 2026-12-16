@@ -12,6 +12,7 @@ Containerized scanner isolation, deterministic image digest pinning, output pars
 | [`pinning.rs`](pinning.rs) | Image resolution, lockfile & offline bundles | `lock_entries`, `local_image_id`, `image_for`, `tools_pull`, `tools_update` |
 | [`parsers.rs`](parsers.rs) | Scanner outputs (SARIF, JUnit, JSON) & scrubbing | `parse_grype`, `parse_gitleaks`, `parse_checkov`, `scrub_semgrep` |
 | [`checks.rs`](checks.rs) | Check definitions & plugin discovery | `checks()`, `plugin_checks()`, `junit_output`, `db_age_days` |
+| [`readiness.rs`](readiness.rs) | Proof a tool *runs*, not that it was found | `Readiness`, `ToolStatus`, `probe_tool`, `refresh_all`, `tool_status`, `status_json` |
 | [`mod.rs`](mod.rs) | Re-export facade | 100% backward-compatible public exports |
 | [`tests.rs`](tests.rs) | Unit tests & golden fixtures | Test suite |
 

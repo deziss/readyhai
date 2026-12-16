@@ -7,6 +7,7 @@ pub mod pinning;
 pub mod plugins;
 pub mod policy;
 pub mod process;
+pub mod readiness;
 pub mod sarif_junit;
 pub mod types;
 
@@ -45,11 +46,17 @@ pub use policy::validate_create_policy;
 #[allow(unused_imports)]
 pub use process::run_capped;
 #[allow(unused_imports)]
+pub use readiness::{
+    DEFAULT_PROBE_TIMEOUT, DEFAULT_TTL, ProbeEnv, ProbeSpec, cached_tool_status, doctor_lines,
+    invalidate, invalidate_all, lock_entries_with_readiness, parse_version, probe_all_in,
+    probe_registry, probe_tool, refresh_all, remember, status_json, tool_status,
+};
+#[allow(unused_imports)]
 pub use sarif_junit::{parse_junit, parse_sarif_report};
 #[allow(unused_imports)]
 pub use types::{
-    Captured, JunitCase, LockEntry, MountMode, OutTooLarge, TOOL_STDOUT_CAP, ToolRun, ToolSpec,
-    is_oversize, out_err, tool_failed,
+    Captured, JunitCase, LockEntry, MountMode, OutTooLarge, Readiness, TOOL_STDOUT_CAP, ToolRun,
+    ToolSpec, ToolStatus, is_oversize, out_err, tool_failed,
 };
 #[allow(unused_imports)]
 pub(crate) use types::{MAX_OUT_BYTES, gate, partial};
