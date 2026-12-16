@@ -520,7 +520,7 @@ export function AgentHistoryView({ onLoadRunInStudio, onRetestCase, onBackToStud
                 return (
                   <div
                     key={run.id}
-                    className={`border-l-2 transition-colors ${
+                    className={`rh-lazy-row rh-lazy-row--tall border-l-2 transition-colors ${
                       isSelected ? "bg-rh-raised border-l-rh-primary" : "border-l-transparent hover:bg-rh-raised"
                     }`}
                   >

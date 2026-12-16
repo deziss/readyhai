@@ -1133,3 +1133,40 @@ tr.rh-density-row > td {
 .rh-drawer--open {
   transform: translateX(0);
 }
+/* Long-list scroll cost (A3, 2026-12-16): a row far off-screen still costs layout and paint on
+ * every scroll frame of a long list. `content-visibility: auto` lets the browser skip that work
+ * until the row is near the viewport; `contain-intrinsic-size` keeps the scrollbar honest in the
+ * meantime, and its `auto` keyword remembers each row's real height after its first render, so the
+ * estimate below only shapes rows nobody has looked at yet. Sizes are measured, not guessed: 124px
+ * for a scan-session row and 168px for an agent-run row, both taken from the live app and identical
+ * at 390px and 1440px wide (they do not depend on column width), so the scrollbar does not jump.
+ *
+ * The selector is deliberately a count gate: `:nth-last-child(n+20)` (plus its following siblings)
+ * matches only when the list holds 20 rows or more, which is below the 50 rows the server will ever
+ * list. A list of a handful of rows therefore gets no class effect at all — no containment, no
+ * change to text rendering, no new stacking context — which is the honest form of "only for long
+ * lists": verified pixel-identical at 5 and 2 rows, and active from 20 rows up.
+ *
+ * auto, never `hidden`: skipped rows stay findable with Ctrl-F and stay focusable, and being
+ * focused or found makes a row relevant, so the browser renders it and scrolls it into view. Only
+ * rows inside their own scroll container take this; a sticky header never does, and a <tr> never
+ * does, because content-visibility has no effect on table-internal boxes (measured: a 30px <tr>
+ * stayed 30px at `auto 400px`, so the fleet table is intentionally left alone).
+ */
+.rh-lazy-row:nth-last-child(n+20),
+.rh-lazy-row:nth-last-child(n+20) ~ .rh-lazy-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 124px;
+}
+.rh-lazy-row--tall:nth-last-child(n+20),
+.rh-lazy-row:nth-last-child(n+20) ~ .rh-lazy-row--tall {
+  contain-intrinsic-size: auto 168px;
+}
+@media print {
+  /* Paper has no viewport, so no row may be off-screen-and-skipped in a printout. Same selector
+     as above: it has to be, or specificity would keep the rows skipped. */
+  .rh-lazy-row:nth-last-child(n+20),
+  .rh-lazy-row:nth-last-child(n+20) ~ .rh-lazy-row {
+    content-visibility: visible;
+  }
+}

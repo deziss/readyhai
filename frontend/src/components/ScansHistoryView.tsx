@@ -512,7 +512,7 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
                         setSelectedScanId(scan.id);
                       }
                     }}
-                    className={`px-3.5 py-3 cursor-pointer transition-colors border-l-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-rh-primary ${
+                    className={`rh-lazy-row px-3.5 py-3 cursor-pointer transition-colors border-l-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-rh-primary ${
                       isSelected ? "bg-rh-raised border-l-rh-primary" : "border-l-transparent hover:bg-rh-raised"
                     }`}
                   >
