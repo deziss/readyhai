@@ -273,6 +273,61 @@ export function cacheStatus(now = Date.now()): { keys: number; bytes: number; ol
 }
 
 /**
+ * Hook form of `cacheStatus` for components rendered on the server. Reading storage inside a
+ * render is a hydration mismatch waiting to happen: the server has no index and paints "empty",
+ * while a returning visitor's client finds six entries and paints different numbers in the same
+ * text nodes (React #418). This defers the first real read until after mount, so server HTML and
+ * the first client paint agree, and the facts arrive one commit later. `oldest` is the raw epoch
+ * ms of the oldest entry (age arithmetic stays with the caller's clock tick).
+ */
+export interface CacheStatusLive {
+  ready: boolean;
+  keys: number;
+  bytes: number;
+  oldestTs: number | null;
+}
+
+const CACHE_STATUS_UNKNOWN: CacheStatusLive = { ready: false, keys: 0, bytes: 0, oldestTs: null };
+let statusLive: CacheStatusLive = CACHE_STATUS_UNKNOWN;
+const statusListeners = new Set<() => void>();
+
+function refreshStatus(): void {
+  const entries = readIndex();
+  const next: CacheStatusLive = {
+    ready: true,
+    keys: entries.length,
+    bytes: entries.reduce((sum, e) => sum + e.bytes, 0),
+    oldestTs: entries.length ? Math.min(...entries.map((e) => e.ts)) : null,
+  };
+  const prev = statusLive;
+  if (prev.ready === next.ready && prev.keys === next.keys && prev.bytes === next.bytes && prev.oldestTs === next.oldestTs)
+    return;
+  statusLive = next;
+  statusListeners.forEach((l) => l());
+}
+
+function subscribeCacheStatus(cb: () => void): () => void {
+  // `refreshStatus` sits in the cache's own listener set, so every write or invalidation recomputes
+  // the facts right before React is notified; the caller's cb is only ever woken with fresh values.
+  statusListeners.add(cb);
+  listeners.add(refreshStatus);
+  return () => {
+    statusListeners.delete(cb);
+    listeners.delete(refreshStatus);
+  };
+}
+
+export function useCacheStatus(): CacheStatusLive {
+  // Defer the first read by a tick: no setState runs inside the effect body, and the snapshot the
+  // client hands out during hydration equals the server paint ("unknown" rendered as empty).
+  useEffect(() => {
+    const id = window.setTimeout(refreshStatus, 0);
+    return () => window.clearTimeout(id);
+  }, []);
+  return useSyncExternalStore(subscribeCacheStatus, () => statusLive, () => CACHE_STATUS_UNKNOWN);
+}
+
+/**
  * Cached fetch. Serves the cached value when it is younger than `ttl`, otherwise refetches; a failed
  * refetch falls back to the stale value rather than reporting an error the UI cannot act on.
  */
