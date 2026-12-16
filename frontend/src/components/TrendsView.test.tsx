@@ -222,4 +222,65 @@ describe("TrendsView", () => {
     expect(captions).toContain("only one comparable verdict in the window");
     expect(container.querySelector("ol[aria-label='Verdict history, oldest first']")).toBeNull();
   });
+
+  it("renders the empty fleet as a designed .rh-empty state, never a blank panel", async () => {
+    vi.mocked(apiRequest).mockImplementation(((url: string) => {
+      if (url === "/api/targets") {
+        return Promise.resolve({ ok: true, data: { targets: [], targets_n: 0 }, status: 200 });
+      }
+      return Promise.resolve({ ok: false, error: "not mocked", status: 0, unauthorized: false });
+    }) as unknown as typeof apiRequest);
+
+    const { container } = render(<TrendsView />);
+    await screen.findByText("No target has a run or scan yet.");
+
+    // The system empty primitive, titled + reasoned + actionable.
+    const empty = container.querySelector(".rh-empty");
+    expect(empty).toBeTruthy();
+    expect(empty?.querySelector(".rh-empty__title")?.textContent).toBe("No target has a run or scan yet.");
+    expect(empty?.querySelector(".rh-empty__detail")?.textContent).toContain("Run an agent scan");
+    expect(empty?.querySelector(".rh-empty__actions")).toBeTruthy();
+    // An empty fleet is not an error: nothing may claim failure here.
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("switches the time range through the chip group with aria-pressed state", async () => {
+    const { container } = render(<TrendsView />);
+    await screen.findByText("api.local");
+
+    const group = screen.getByRole("group", { name: "Trend window" });
+    const buttons = Array.from(group.querySelectorAll("button"));
+    expect(buttons.map((b) => b.textContent)).toEqual(["7d", "14d", "30d", "90d"]);
+    // One window is selected, and it is stated in the DOM, not only coloured.
+    expect(buttons.filter((b) => b.getAttribute("aria-pressed") === "true")).toHaveLength(1);
+    expect(buttons[1].getAttribute("aria-pressed")).toBe("true"); // default window is 14d
+    expect(buttons[1].className).toContain("bg-rh-primary/15");
+
+    fireEvent.click(buttons[2]);
+    expect(buttons[2].getAttribute("aria-pressed")).toBe("true");
+    expect(buttons[1].getAttribute("aria-pressed")).toBe("false");
+    // The group's styling hook (chip track) is present.
+    expect(container.querySelector("[aria-label='Trend window'] .rounded-full")).toBeTruthy();
+  });
+
+  it("keys the verdict-history chart with words, never colour alone", async () => {
+    const { container } = render(<TrendsView />);
+    await screen.findByText("api.local");
+    fireEvent.click(screen.getAllByRole("button", { name: "Trends" })[0]);
+    await screen.findByText(/Regressed: the newest verdict is worse/);
+
+    // Chart frame follows the panel pattern and carries the mono axis label.
+    const key = container.querySelector("ul[aria-label='Chart key']");
+    expect(key).toBeTruthy();
+    const words = key?.textContent ?? "";
+    for (const w of ["go", "warn", "fail", "scan only", "measured share"]) {
+      expect(words).toContain(w);
+    }
+    // The axis is mono + tabular and states the real span of the plotted window.
+    const axis = Array.from(container.querySelectorAll("span")).find((el) =>
+      el.textContent?.includes("→") && el.className.includes("font-mono")
+    );
+    expect(axis?.textContent).toContain("2026-12-01");
+    expect(axis?.textContent).toContain("14d");
+  });
 });

@@ -134,7 +134,7 @@ function queueSnapshot(queued: number) {
 
 describe("Network Lab subbar (REVAMP PHASE 5)", () => {
   it("shows the view title and an honest count of what has been measured", () => {
-    vi.mocked(apiRequest).mockImplementation(((url: string) =>
+    vi.mocked(apiRequest).mockImplementation((() =>
       Promise.resolve({ ok: false, error: "not mocked" })) as unknown as typeof apiRequest);
 
     const { container } = render(<NetworkLabView initialTarget="https://example.com" />);
@@ -188,5 +188,42 @@ describe("Network Lab subbar (REVAMP PHASE 5)", () => {
     });
     expect(pill.textContent).toContain("2");
     expect(pill.querySelector(".rh-dot--running")).not.toBeNull();
+  });
+});
+describe("Network Lab empty state", () => {
+  it("states honestly that nothing has been measured, in the system empty primitive", () => {
+    vi.mocked(apiRequest).mockImplementation((() =>
+      Promise.resolve({ ok: false, error: "not mocked" })) as unknown as typeof apiRequest);
+
+    const { container } = render(<NetworkLabView initialTarget="https://example.com" />);
+
+    // .rh-empty is the system's designed empty state: dashed frame, honest why, no fake numbers.
+    const empty = container.querySelector(".rh-empty");
+    expect(empty).toBeTruthy();
+    expect(empty?.querySelector(".rh-empty__title")?.textContent).toBe("Nothing has been measured yet.");
+    // It names the target in mono (URLs are measurement-adjacent: mono + tabular) and admits
+    // that all four probes are unrun, which is exactly the subbar's "0 of 4" claim.
+    const detail = empty?.querySelector(".rh-empty__detail")?.textContent ?? "";
+    expect(detail).toContain("https://example.com");
+    expect(detail).toContain("0 of the 4 probes");
+    // An empty lab is not an error: nothing may raise an alert here.
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("retires the empty statement once a measurement exists", async () => {
+    vi.mocked(apiRequest).mockImplementation(((url: string) => {
+      if (url === "/api/network/regress") {
+        return Promise.resolve({ ok: true, data: REGRESS_REPORT });
+      }
+      return Promise.resolve({ ok: false, error: "not mocked" });
+    }) as unknown as typeof apiRequest);
+
+    const { container } = render(<NetworkLabView initialTarget="https://example.com" />);
+    expect(container.querySelector(".rh-empty")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /Run regressive test/ }));
+    await screen.findByText("1 of 4 probes measured");
+    // Measured data replaced the statement; nothing claims "nothing measured" any more.
+    expect(container.querySelector(".rh-empty")).toBeNull();
   });
 });

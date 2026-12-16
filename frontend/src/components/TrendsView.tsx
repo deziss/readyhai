@@ -5,7 +5,7 @@ import { ArrowDownRight, ArrowUpRight, Minus, RefreshCw, TrendingUp } from "luci
 import { apiRequest, notify, useApiTokenVersion } from "@/lib/api";
 import { VerdictBadge } from "./VerdictBadge";
 import { ViewSubbar } from "./ViewSubbar";
-import { EmptyState, Panel, Skeleton } from "./ui";
+import { Panel, Skeleton } from "./ui";
 import { severityTone, TONE_LETTER, type Tone } from "@/lib/tone";
 import {
   asTargetList,
@@ -23,14 +23,28 @@ import {
 // Shared control styles, mirroring VulnsView / SettingsView.
 const FOCUS = "focus-visible:outline-2 focus-visible:outline-rh-primary";
 const BTN_SECONDARY = `inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[6px] bg-rh-raised hover:bg-rh-line text-rh-text text-xs font-medium transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS}`;
-/** Window switch: carries a word, so a 36px hit height plus generous horizontal padding is enough. */
-const WINDOW_BTN = `min-h-11 rounded-[6px] px-3 text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer sm:min-h-9 ${FOCUS}`;
+/**
+ * Time-range switch, in the comp's chip idiom (app.css `.chip`): 22px pill inside a 1px
+ * bordered group, selected pill tinted with the action token and `aria-pressed` stating it.
+ * 44px hit height stays at phone width.
+ */
+const WINDOW_BTN = `inline-flex min-h-11 items-center rounded-full px-3 text-xs font-semibold whitespace-nowrap tabular-nums transition-colors cursor-pointer sm:min-h-7 ${FOCUS}`;
+/** The switch's segmented container: the comp's `.chip` track (bg + hairline + 4px inset). */
+const WINDOW_GROUP = "flex flex-wrap items-center gap-1 rounded-[6px] border border-rh-line bg-rh-bg p-1";
 const MUTED_NOTE = "text-xs text-rh-muted";
 /** Table cells: horizontal rhythm comes from the panel padding token; row height from --rh-row-h. */
 const CELL = "px-3 py-0 text-left align-top";
-const TH = "px-3 py-2 text-left align-middle font-medium";
+/** Header row: comp `.th` is micro caps, tracked, muted — never body-weight sentence case. */
+const TH = "px-3 py-2 text-left align-middle text-micro font-semibold uppercase tracking-[0.07em] text-rh-muted";
 /** Mono tabular value inside a table cell (`.rh-kv__v` right-aligns, which only suits kv rows). */
 const NUM = "font-mono text-xs tabular-nums text-rh-text";
+/**
+ * Chart/detail frame = the panel pattern (comp `.panel` + `.panel__head`): surface, hairline,
+ * no shadow, a 36px head carrying title + context + right-side control, and a flush body.
+ */
+const FRAME = "min-w-0 overflow-hidden rounded-md border border-rh-line bg-rh-surface";
+const FRAME_HEAD =
+  "flex min-h-9 flex-wrap items-center gap-x-3 gap-y-1 border-b border-rh-line px-[var(--rh-pad-panel)] py-1.5";
 
 /** Comp 02 `.vchip` modifier for a tone. The tone always comes from `severityTone`. */
 type VchipMod = "pass" | "warn" | "fail" | "neutral";
@@ -174,21 +188,20 @@ export function TrendsView() {
         }
         actions={
           <>
-            <div
-              role="group"
-              aria-label="Trend window"
-              className="flex flex-wrap items-center gap-1 rounded-[6px] border border-rh-line bg-rh-bg p-1"
-            >
+            <span className="rh-eyebrow shrink-0" aria-hidden="true">
+              Window
+            </span>
+            <div role="group" aria-label="Trend window" className={WINDOW_GROUP}>
               {TREND_WINDOWS.map((d) => (
                 <button
                   key={d}
                   type="button"
                   onClick={() => setDays(d)}
                   aria-pressed={days === d}
-                  className={`${WINDOW_BTN} tnum ${
+                  className={`${WINDOW_BTN} ${
                     days === d
                       ? "bg-rh-primary/15 text-rh-primary"
-                      : "bg-transparent text-rh-muted hover:text-rh-text"
+                      : "bg-transparent text-rh-muted hover:bg-rh-raised hover:text-rh-text"
                   }`}
                 >
                   {d}d
@@ -208,9 +221,17 @@ export function TrendsView() {
 
       <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4 lg:p-6">
         {loadError && (
-          <p className="rh-rowmsg w-full max-w-full overflow-wrap-anywhere rounded-[6px] border border-rh-nogo/40 bg-rh-nogo/10 px-3 py-2" role="alert">
-            {loadError}
-          </p>
+          // Error is a designed state, not floating red text: framed block, an eyebrow naming
+          // the failure, then the reason the backend gave in failure ink.
+          <section className="min-w-0 rounded-md border border-rh-nogo/40 bg-rh-nogo/10 px-[var(--rh-pad-panel)] py-3">
+            <p className="rh-eyebrow mb-1">Fleet load failed</p>
+            <p
+              className="rh-rowmsg w-full max-w-full min-w-0 overflow-wrap-anywhere"
+              role="alert"
+            >
+              {loadError}
+            </p>
+          </section>
         )}
 
         {loading && targets.length === 0 ? (
@@ -222,11 +243,26 @@ export function TrendsView() {
           // error can never be misread as "an empty fleet".
           null
         ) : !loadError && sorted.length === 0 ? (
-          <Panel title="Fleet">
-            <EmptyState
-              title="No target has a run or scan yet."
-              detail="Run an agent scan or a readiness scan and its target appears here."
-            />
+          <Panel title="Fleet" note="Nothing measured yet">
+            {/* .rh-empty is the system's empty state: dashed frame like .rh-ne, an honest why,
+                and the next step. It is drawn here rather than via ui.tsx's EmptyState because
+                that wrapper does not carry the class (snippet filed for the integrator). */}
+            <div className="rh-empty">
+              <p className="rh-empty__title">No target has a run or scan yet.</p>
+              <p className="rh-empty__detail">
+                Run an agent scan or a readiness scan and its target appears here. Until then nothing is
+                listed: an empty fleet is stated, never guessed at.
+              </p>
+              <div className="rh-empty__actions">
+                <button type="button" onClick={refresh} className={BTN_SECONDARY} disabled={loading}>
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`}
+                    aria-hidden="true"
+                  />
+                  Check again
+                </button>
+              </div>
+            </div>
           </Panel>
         ) : (
           // Wide table: it scrolls inside its own panel, so a 390px page never scrolls sideways.
@@ -234,20 +270,24 @@ export function TrendsView() {
             <div className="overflow-x-auto">
               <table className="w-full min-w-[46rem] text-xs">
                 <thead>
-                  <tr className="border-b border-rh-line text-left text-rh-muted">
+                  {/* Header row: hairline + raised tint, the same "chrome, not data" fill the
+                      panel heads and note bands use, so it reads as the table's frame. */}
+                  <tr className="border-b border-rh-line bg-rh-raised/45 text-left text-rh-muted">
                     <th scope="col" className={`${TH} pl-[var(--rh-pad-panel)]`}>
                       Target
                     </th>
                     <th scope="col" className={TH}>
                       Verdict
                     </th>
-                    <th scope="col" className={TH}>
+                    {/* Measured numbers are right-aligned (comp `th.r`/`td.r`) so digits line up
+                        in columns instead of staircasing down the page. */}
+                    <th scope="col" className={`${TH} text-right`}>
                       Score
                     </th>
-                    <th scope="col" className={TH}>
+                    <th scope="col" className={`${TH} text-right`}>
                       Agent defects
                     </th>
-                    <th scope="col" className={TH}>
+                    <th scope="col" className={`${TH} text-right`}>
                       Findings
                     </th>
                     <th scope="col" className={TH}>
@@ -298,7 +338,9 @@ function TargetRow({
 
   return (
     <>
-      <tr className="rh-density-row border-b border-rh-line/60 last:border-b-0 hover:bg-rh-raised/50">
+      {/* Row = 8px rhythm inside a --rh-row-h track, hairline between, hover background step
+          from the system (`.rh-lift` on a <tr> is a background step only — see globals.css). */}
+      <tr className="rh-density-row rh-lift border-b border-rh-line/60 last:border-b-0">
         <td className={`${CELL} pl-[var(--rh-pad-panel)]`}>
           <span className="block min-w-0 max-w-[16rem] truncate font-medium text-rh-text" title={target.target}>
             {target.label}
@@ -330,7 +372,7 @@ function TargetRow({
             )}
           </span>
         </td>
-        <td className={CELL}>
+        <td className={`${CELL} text-right`}>
           {target.readiness_score === null ? (
             <NotMeasured caption="no scored ledger run" />
           ) : (
@@ -342,14 +384,14 @@ function TargetRow({
             </span>
           )}
         </td>
-        <td className={CELL}>
+        <td className={`${CELL} text-right`}>
           {target.defects === null ? (
             <NotMeasured caption="no agent run" />
           ) : (
             <span className={NUM}>{target.defects}</span>
           )}
         </td>
-        <td className={CELL}>
+        <td className={`${CELL} text-right`}>
           {target.engine_findings === null ? (
             <NotMeasured caption="no engine scan" />
           ) : (
@@ -361,7 +403,9 @@ function TargetRow({
             </span>
           )}
         </td>
-        <td className={`${CELL} whitespace-nowrap text-rh-muted`}>{seenText(target.last_seen)}</td>
+        <td className={`${CELL} whitespace-nowrap font-mono text-xs tabular-nums text-rh-muted`}>
+          {seenText(target.last_seen)}
+        </td>
         <td className={`${CELL} pr-[var(--rh-pad-panel)] text-right`}>
           <button
             type="button"
@@ -457,13 +501,28 @@ function TrendPanel({ targetKey, days }: { targetKey: string; days: number }) {
   }, [targetKey, days, tokenVersion]);
 
   if (loading) {
-    return <Skeleton rows={4} lines={1} />;
+    // Loading keeps the frame of the panel the data is coming into, so the detail row does
+    // not collapse and grow when the response arrives.
+    return (
+      <div className={FRAME}>
+        <div className={FRAME_HEAD}>
+          <span className="rh-skeleton h-3.5 w-36" />
+          <span className="rh-skeleton ml-auto h-3.5 w-20" />
+        </div>
+        <div className="p-[var(--rh-pad-panel)]">
+          <Skeleton rows={4} lines={1} />
+        </div>
+      </div>
+    );
   }
   if (error) {
     return (
-      <p className="rh-rowmsg max-w-full overflow-wrap-anywhere" role="alert">
-        {error}
-      </p>
+      <section className="min-w-0 rounded-md border border-rh-nogo/40 bg-rh-nogo/10 px-[var(--rh-pad-panel)] py-3">
+        <p className="rh-eyebrow mb-1">Trend load failed</p>
+        <p className="rh-rowmsg max-w-full min-w-0 overflow-wrap-anywhere" role="alert">
+          {error}
+        </p>
+      </section>
     );
   }
   if (!trends) return null;
@@ -558,43 +617,90 @@ function TrendPanel({ targetKey, days }: { targetKey: string; days: number }) {
         </div>
       </div>
 
-      <div className="min-w-0">
-        <p className="rh-eyebrow mb-1">Verdict history — oldest first</p>
-        {trends.points.length === 0 ? (
-          <div className="flex flex-col gap-2">
-            <NotMeasured
-              caption={trends.regressed_reason ?? "no runs or scans in this window"}
-            />
-            <p className={MUTED_NOTE}>
-              Widen the window (7 / 14 / 30 / 90 days) or run a scan against this target.
-            </p>
-          </div>
-        ) : (
-          <>
-            <div className="flex flex-wrap items-center gap-1.5">
-              {tally.pass > 0 && <TallyChip tone="go" count={tally.pass} label="go" />}
-              {tally.warn > 0 && <TallyChip tone="cond" count={tally.warn} label="warn" />}
-              {tally.fail > 0 && <TallyChip tone="nogo" count={tally.fail} label="fail" />}
-              {tally.other > 0 && (
-                <TallyChip tone="neutral" count={tally.other} label="no verdict" />
-              )}
+      {/* Chart column: same panel pattern as everything else — head with title + context chip,
+          flush body, legend with words (never colour alone), mono tabular axis. */}
+      <div className={FRAME}>
+        <div className={FRAME_HEAD}>
+          <p className="rh-eyebrow">Verdict history — oldest first</p>
+          <span className="ml-auto min-w-0 whitespace-nowrap font-mono text-micro tabular-nums text-rh-muted">
+            {axisLabel(trends.points, trends.window_days)}
+          </span>
+        </div>
+        <div className="p-[var(--rh-pad-panel)]">
+          {trends.points.length === 0 ? (
+            <div className="flex flex-col gap-2">
+              <NotMeasured
+                caption={trends.regressed_reason ?? "no runs or scans in this window"}
+              />
+              <p className={MUTED_NOTE}>
+                Widen the window (7 / 14 / 30 / 90 days) or run a scan against this target.
+              </p>
             </div>
-            <ol className="mt-2 flex max-h-40 flex-wrap gap-1.5 overflow-y-auto" aria-label="Verdict history, oldest first">
-              {trends.points.map((p, i) => (
-                <TrendChip key={`${p.ts}-${i}`} point={p} />
-              ))}
-            </ol>
-            <p className={`${MUTED_NOTE} mt-2`}>
-              {trends.points_n} event{trends.points_n === 1 ? "" : "s"} in {trends.window_days} days
-              (
-              {trends.comparable_points_n} with a comparable verdict). Absent days stayed absent —
-              gaps above are gaps, not flatlines.
-            </p>
-          </>
-        )}
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {tally.pass > 0 && <TallyChip tone="go" count={tally.pass} label="go" />}
+                {tally.warn > 0 && <TallyChip tone="cond" count={tally.warn} label="warn" />}
+                {tally.fail > 0 && <TallyChip tone="nogo" count={tally.fail} label="fail" />}
+                {tally.other > 0 && (
+                  <TallyChip tone="neutral" count={tally.other} label="no verdict" />
+                )}
+              </div>
+              <ol className="mt-2 flex max-h-40 flex-wrap gap-1.5 overflow-y-auto" aria-label="Verdict history, oldest first">
+                {trends.points.map((p, i) => (
+                  <TrendChip key={`${p.ts}-${i}`} point={p} />
+                ))}
+              </ol>
+              {/* Legend: the words name the colours, so nothing here reads on colour alone.
+                  Same .rh-dot--* vocabulary as everywhere else. */}
+              <ul
+                className="rh-rule mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 pt-2 text-micro text-rh-muted"
+                aria-label="Chart key"
+              >
+                <LegendItem tone="go" word="go" />
+                <LegendItem tone="cond" word="warn" />
+                <LegendItem tone="nogo" word="fail" />
+                <LegendItem tone="info" word="scan only" />
+                <li className="inline-flex min-w-0 items-center gap-1.5">
+                  <span className="rh-bar inline-block h-1 w-6" aria-hidden="true">
+                    <span className="rh-bar__fill block h-full w-1/2 rounded-full" />
+                  </span>
+                  <span>measured share</span>
+                </li>
+              </ul>
+              <p className={`${MUTED_NOTE} mt-2`}>
+                {trends.points_n} event{trends.points_n === 1 ? "" : "s"} in {trends.window_days} days
+                (
+                <span className="tnum">{trends.comparable_points_n}</span> with a comparable verdict).
+                Absent days stayed absent — gaps below are gaps, not flatlines.
+              </p>
+            </>
+          )}
+        </div>
       </div>
     </div>
   );
+}
+
+/** One legend entry: token dot + the word the dot stands for. Never colour alone. */
+function LegendItem({ tone, word }: { tone: "go" | "cond" | "nogo" | "info"; word: string }) {
+  return (
+    <li className="inline-flex min-w-0 items-center gap-1.5">
+      <span className={`rh-dot rh-dot--${tone}`} aria-hidden="true" />
+      <span className="min-w-0 truncate">{word}</span>
+    </li>
+  );
+}
+
+/**
+ * Chart axis as text: the window's date span and length, in mono + tabular figures. An empty
+ * window says so; the component never draws an axis over data it does not have.
+ */
+function axisLabel(points: TrendPoint[], windowDays: number): string {
+  if (points.length === 0) return `window ${windowDays}d · no events`;
+  const first = points[0].ts.slice(0, 10) || "—";
+  const last = lastEventDate(points) ?? "—";
+  return `${first} → ${last} · ${windowDays}d`;
 }
 
 /** Date (YYYY-MM-DD) of the newest event in the window; null when the window is empty. */
@@ -637,13 +743,21 @@ function TrendChip({ point }: { point: TrendPoint }) {
     .join(" · ");
   return (
     <li title={`${point.ts} · ${detail}`} className="min-w-0">
-      <span className="inline-flex max-w-full items-center gap-1.5 rounded-[6px] bg-rh-raised px-2 py-1">
-        <span className="text-xs text-rh-muted tabular-nums">{when}</span>
+      <span
+        title={`${point.ts} · ${detail}`}
+        className="inline-flex max-w-full items-center gap-1.5 rounded-[6px] border border-rh-line bg-rh-bg px-2 py-1"
+      >
+        {/* Date and score are measurements: mono + tabular so points read as columns. The source
+            is a word (.rh-type), never a colour. "no score" carries the gap in words. */}
+        <span className="font-mono text-xs tabular-nums text-rh-muted">{when}</span>
+        <span className={`rh-type shrink-0 ${point.source === "agent" ? "rh-type--neutral" : "rh-type--info"}`}>
+          {point.source === "agent" ? "agent" : "scan"}
+        </span>
         <VerdictBadge verdict={point.verdict} />
         {point.score !== null ? (
-          <span className="text-xs text-rh-text tabular-nums">{scoreText(point.score)}</span>
+          <span className="font-mono text-xs tabular-nums text-rh-text">{scoreText(point.score)}</span>
         ) : (
-          <span className="text-xs text-rh-faint" title="This event had no score">
+          <span className="whitespace-nowrap text-xs text-rh-muted" title="This event had no score">
             no score
           </span>
         )}

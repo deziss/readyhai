@@ -74,7 +74,9 @@ export function NetworkLabView({
   const [isCustomIterations, setIsCustomIterations] = useState(false);
   const [throttleProfile, setThrottleProfile] = useState("unthrottled");
   const [customLatency] = useState(120);
-  const [separateSessions, setSeparateSessions] = useState(true);
+  // Never toggled from the UI (the lab always asks for separate sessions); the setter was
+  // dead code, so the state is a constant, same idiom as `customLatency` above.
+  const [separateSessions] = useState(true);
   const [delayBetweenMs, setDelayBetweenMs] = useState(25);
   const [customHeaders, setCustomHeaders] = useState("");
   const [showAdvancedHeaders, setShowAdvancedHeaders] = useState(false);
@@ -565,44 +567,81 @@ export function NetworkLabView({
         >
           <div className="max-w-6xl mx-auto space-y-4 lg:space-y-6">
             {labError && (
-              <p
-                role="alert"
-                className="rh-rowmsg w-full max-w-full min-w-0 overflow-wrap-anywhere rounded-sm border border-rh-nogo/40 bg-rh-nogo/10 px-3 py-2"
-              >
-                {labError}
-              </p>
+              <section className="w-full max-w-full min-w-0 rounded-md border border-rh-nogo/40 bg-rh-nogo/10 px-[var(--rh-pad-panel)] py-3">
+                {/* The failure names itself before it explains itself: a muted eyebrow for the
+                    kind of message, then the reason the backend gave in failure ink. */}
+                <p className="rh-eyebrow mb-1">Network Lab request failed</p>
+                <p
+                  role="alert"
+                  className="rh-rowmsg w-full max-w-full min-w-0 overflow-wrap-anywhere"
+                >
+                  {labError}
+                </p>
+              </section>
             )}
 
-            {/* Queue actions for the active tab + cURL. */}
+            {/* Queue actions for the active tab + cURL: the comp's panel-note band — a context
+                line on the left, the controls it belongs to on the right, one hairline frame. */}
             {activeTab !== "pr_gate" && (
-              <div className={`flex flex-col gap-2 rounded-[10px] border border-rh-line bg-rh-surface ${LAB_PAD_X} py-2 text-xs sm:flex-row sm:flex-wrap sm:items-center sm:justify-between`}>
-                <span className="min-w-0 text-rh-muted">
-                  Queue this configuration to run sequentially in Network Lab without blocking.
-                </span>
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    id={`btn-queue-${activeTab}`}
-                    type="button"
-                    disabled={isQueueingNetwork}
-                    onClick={() => void handleQueueNetworkTask()}
-                    className="inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-[6px] border border-rh-line bg-rh-bg px-3 py-1.5 text-xs font-semibold text-rh-text hover:bg-rh-raised disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-0"
-                  >
-                    <ListPlus className="h-3.5 w-3.5 text-rh-primary" aria-hidden="true" />
-                    <span>Add to queue</span>
-                  </button>
-                  <button
-                    id="btn-queue-curl"
-                    type="button"
-                    disabled={isQueueingNetwork}
-                    onClick={() => void handleQueueNetworkTask("network_curl")}
-                    className="inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-[6px] border border-rh-line bg-rh-bg px-3 py-1.5 text-xs font-medium text-rh-text hover:bg-rh-raised disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-0"
-                  >
-                    <ListPlus className="h-3.5 w-3.5 text-rh-primary" aria-hidden="true" />
-                    <span>Queue cURL probe</span>
-                  </button>
+              <div className={`rounded-[10px] border border-rh-line bg-rh-raised/45 ${LAB_PAD_X} py-2 text-xs`}>
+                <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+                  {isQueueingNetwork ? (
+                    // A request is in flight: the note is replaced by a skeleton of exactly its
+                    // shape, so the band does not jump when the enqueue answer arrives. The
+                    // disabled buttons already state the wait; no new live region is added.
+                    <span className="rh-skeleton h-3.5 w-56 max-w-full" aria-hidden="true" />
+                  ) : (
+                    <span className="min-w-0 text-rh-muted">
+                      <span className="rh-eyebrow mr-2 align-middle">Queue</span>
+                      Run this configuration sequentially in Network Lab without blocking.
+                    </span>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      id={`btn-queue-${activeTab}`}
+                      type="button"
+                      disabled={isQueueingNetwork}
+                      onClick={() => void handleQueueNetworkTask()}
+                      className="inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-[6px] border border-rh-line bg-rh-bg px-3 py-1.5 text-xs font-semibold text-rh-text transition-colors hover:bg-rh-raised disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-0"
+                    >
+                      <ListPlus className="h-3.5 w-3.5 text-rh-primary" aria-hidden="true" />
+                      <span>Add to queue</span>
+                    </button>
+                    <button
+                      id="btn-queue-curl"
+                      type="button"
+                      disabled={isQueueingNetwork}
+                      onClick={() => void handleQueueNetworkTask("network_curl")}
+                      className="inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-[6px] border border-rh-line bg-rh-bg px-3 py-1.5 text-xs font-medium text-rh-text transition-colors hover:bg-rh-raised disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-0"
+                    >
+                      <ListPlus className="h-3.5 w-3.5 text-rh-primary" aria-hidden="true" />
+                      <span>Queue cURL probe</span>
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
+
+            {/* Nothing measured anywhere and nothing in flight: one honest empty statement for
+                the whole lab, in the system's .rh-empty (dashed frame like .rh-ne). It carries no
+                new affordance — the probes are still started from their own panels — and it leaves
+                as soon as any probe is running or has returned a measurement. */}
+            {liveProbeCount === 0 &&
+              !isRegressRunning &&
+              !isDeepAuditRunning &&
+              !isMultiRegionRunning &&
+              !isCurlRunning &&
+              !labError && (
+                <div className="rh-empty">
+                  <p className="rh-empty__title">Nothing has been measured yet.</p>
+                  <p className="rh-empty__detail">
+                    No result is held for{" "}
+                    <span className="break-all font-mono text-rh-text">{target || "no target set"}</span>{" "}
+                    — 0 of the 4 probes (regressive, 6-pillar audit, 4-region mesh, cURL) has run.
+                    Every value below is therefore shown as not evaluated, never as a zero.
+                  </p>
+                </div>
+              )}
 
             {/* TAB 1: REGRESS */}
             {activeTab === "regress" && (
