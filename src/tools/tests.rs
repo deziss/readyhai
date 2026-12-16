@@ -1616,6 +1616,22 @@ fn fake_tool_that_prints_a_version_is_ready() {
 
 #[cfg(unix)]
 #[test]
+fn version_printed_only_on_stderr_is_ready() {
+    // nuclei is the live case: `nuclei -version` exits 0 and prints
+    // `[INF] Nuclei Engine Version: vX.Y.Z` on stderr, stdout stays empty. A binary that
+    // reports its version on either stream works, so this must be Ready, not "unparsable".
+    let dir = scratch("ready-stderr");
+    let name = uniq_tool("errver");
+    fake_tool(&dir, &name, "echo '[INF] Faketool Engine Version: v9.8.7' >&2");
+    let env = iso_env_with(&dir, &[&name]);
+    let st = readiness::probe_spec(&name, &exec_spec(&name), &env);
+    assert_eq!(st.readiness, Readiness::Ready);
+    assert_eq!(st.version.as_deref(), Some("9.8.7"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
 fn fake_tool_exiting_nonzero_is_spawned_but_unparsable() {
     let dir = scratch("ready-exit3");
     let name = uniq_tool("exit3");

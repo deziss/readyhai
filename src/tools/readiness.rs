@@ -525,8 +525,12 @@ pub(crate) fn classify(
             Some(ms),
         );
     }
+    // Version banners live on stdout for most tools, but some print them on stderr (nuclei's
+    // `[INF] Nuclei Engine Version: …` is one, verified live against the pinned image). Parse
+    // stdout first, then stderr; a version on either stream means the binary works.
     let out = c.stdout_lossy();
-    match parse_version(&out, spec.prefix()) {
+    let sample = if out.trim().is_empty() { stderr.trim() } else { out.trim() };
+    match parse_version(&out, spec.prefix()).or_else(|| parse_version(&stderr, spec.prefix())) {
         Some(v) => ToolStatus::new(
             Readiness::Ready,
             cmd,
@@ -541,7 +545,7 @@ pub(crate) fn classify(
             cmd,
             Some(format!(
                 "ran `{cmd}` in {ms}ms, it exited 0, but its output carried no version to parse ({})",
-                first_line(out.trim(), 120)
+                first_line(sample, 120)
             )),
             None,
             Some(ms),
