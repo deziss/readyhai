@@ -421,3 +421,336 @@
 .rh-rule {
   border-top: 1px solid var(--color-rh-line);
 }
+
+/* ===========================================================================
+ * REVAMP PHASE 1 (FINALIST spec, 2026-12-14): shared motion contract, tabular
+ * figures, the run-timeline strip and the key legend.
+ *
+ * Appended only — nothing above this line was reordered or rewritten. Colours
+ * use existing tokens (--color-rh-*) and nothing else, so every rule here
+ * follows the theme, accent and cb_safe verdict switches for free.
+ *
+ * Reduced motion: the two kill-switches at the end of the base sheet force
+ * `animation-duration` / `transition-duration` to 0.01ms !important, which
+ * already neutralises the animations and transitions below. They do NOT
+ * neutralise the *end states* of transform-based rules, so the small extra
+ * block at the bottom of this section resets those two properties. That is the
+ * only place this section duplicates a switch, and only because duration is not
+ * the whole story for transforms.
+ * =========================================================================== */
+
+/*
+ * Tabular figures as a class, for numbers the base sheet cannot reach with
+ * `.tabular-nums`/`time`/`[data-numeric]`: apply it on the element that renders
+ * the digits themselves — hero/headline stats, panel notes holding a count, and
+ * any cell whose number is measured rather than read (durations, latencies).
+ */
+.tnum {
+  font-variant-numeric: tabular-nums;
+}
+
+/*
+ * View entrance: the content of a view that just became visible fades and rises
+ * 4px, once. Latching it on the element (rather than a key change) is what keeps
+ * a poll from replaying it.
+ */
+@keyframes rh-view-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.rh-view-enter {
+  animation: rh-view-enter 200ms ease-out both;
+}
+
+/*
+ * The interactive row/card: a 1px lift plus a background step on hover, an
+ * audible-feeling press on :active. 120ms because feedback has to arrive inside
+ * the 150ms window where it still reads as a response rather than an animation.
+ */
+.rh-lift {
+  transition:
+    transform 120ms ease-out,
+    background-color 120ms ease-out,
+    border-color 120ms ease-out;
+}
+.rh-lift:hover {
+  background-color: var(--color-rh-hover);
+  transform: translateY(-1px);
+}
+.rh-lift:active {
+  transform: scale(0.985);
+}
+/* A table row cannot lift on its own: transform on <tr> is ignored by some
+   engines, so rows take the background step only. */
+tr.rh-lift:hover {
+  background-color: var(--color-rh-hover);
+  transform: none;
+}
+
+/*
+ * Status change: the row that changed flashes the raised surface once and returns
+ * to its own background. Trigger it by toggling the class (or the data-attribute)
+ * when a row's verdict or lifecycle changes; never leave it latched, and never
+ * loop it — one 600ms pass is the whole effect.
+ */
+@keyframes rh-flash-row {
+  from {
+    background-color: var(--color-rh-raised);
+  }
+  to {
+    background-color: transparent;
+  }
+}
+
+.rh-flash-row,
+[data-rh-flash] {
+  /* No fill mode on purpose: with `both`/`forwards` the final `transparent` would keep winning
+     over the row's own background after the one pass, permanently clearing it. */
+  animation: rh-flash-row 600ms ease-out 1;
+}
+
+/*
+ * Pure-CSS tooltip for anything that carries `data-tip` — the run-timeline bars,
+ * where there is no room for a label. Shows on hover and on keyboard focus so the
+ * explanation is available without a pointer. Text only: no arrow, no shadow
+ * beyond the popover one, and `pre-line` so a bar can pass a two-line tip.
+ *
+ * `.rh-tooltip` marks the same thing for hosts that prefer a class to an attribute;
+ * it is only the positioning hook, `data-tip` still supplies the text.
+ *
+ * Ordering note: the relative positioning here is what anchors the tip, so a rule
+ * that needs an absolutely-positioned tooltip host (the timeline bars) must set
+ * `position` itself and come later in the sheet — as `.rh-timeline-bar` does.
+ */
+[data-tip],
+.rh-tooltip {
+  position: relative;
+}
+[data-tip]::after {
+  content: attr(data-tip);
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  z-index: 30;
+  display: none;
+  max-width: min(280px, 60vw);
+  padding: 4px 8px;
+  border: 1px solid var(--color-rh-line-strong);
+  border-radius: var(--radius-sm);
+  background-color: var(--color-rh-raised);
+  color: var(--color-rh-text);
+  box-shadow: var(--rh-shadow);
+  font-family: var(--font-mono);
+  font-size: var(--text-micro);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+  white-space: pre-line;
+  text-align: left;
+  pointer-events: none;
+}
+[data-tip]:hover::after,
+[data-tip]:focus-visible::after {
+  display: block;
+}
+/* Bars near the right edge would push the tooltip off-screen; anchor those to the
+   right instead. Hosts set data-tip-align="end" for the last bars of the strip. */
+[data-tip][data-tip-align="end"]::after {
+  left: auto;
+  right: 0;
+}
+
+/* ---------------------------------------------------------------------------
+ * Run-timeline strip (from comp 07): last N hours, one bar per run.
+ * --------------------------------------------------------------------------- */
+.rh-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.rh-timeline-strip {
+  position: relative;
+  height: 64px;
+  box-sizing: border-box;
+  overflow: visible;
+  border: 1px solid var(--color-rh-line);
+  border-radius: var(--radius-sm);
+  background-color: var(--color-rh-surface);
+  /* Faint 2-hour grid so the strip reads as a measurement, not a decoration. */
+  background-image: repeating-linear-gradient(
+    to right,
+    var(--color-rh-line) 0 1px,
+    transparent 1px calc(100% / 4)
+  );
+}
+
+/*
+ * The plot area. Bars and the hairline are placed inside it, so a percentage from
+ * `buildTimelineLayout` maps onto the measured width and nothing sits on the border.
+ * Its height (64px strip - 2px border - 12px inset = 50px) is exactly what
+ * LANE_CAPACITY lanes of LANE_HEIGHT_PX plus one BAR_HEIGHT_PX bar need; change one
+ * of those constants and change this inset with it.
+ */
+.rh-timeline-plot {
+  position: absolute;
+  inset: 6px;
+}
+
+/*
+ * One run. Width comes from duration, colour from verdict, and the word (not the
+ * colour) carries the meaning: see the label in `data-tip` and the accessible
+ * name on the button.
+ */
+.rh-timeline-bar {
+  position: absolute;
+  display: block;
+  height: 10px;
+  min-width: 3px;
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background-color: var(--color-rh-line-strong);
+  cursor: pointer;
+  transition:
+    transform 120ms ease-out,
+    filter 120ms ease-out;
+}
+.rh-timeline-bar:hover,
+.rh-timeline-bar:focus-visible {
+  transform: translateY(-1px);
+  filter: brightness(1.18);
+}
+.rh-timeline-bar:active {
+  transform: scale(0.985);
+}
+/* Without a click handler the bar stays informational, so it is not a button. */
+.rh-timeline-bar[data-inert="1"] {
+  cursor: default;
+}
+
+.rh-timeline-bar--pass {
+  background-color: var(--color-rh-go);
+}
+.rh-timeline-bar--warn {
+  background-color: var(--color-rh-cond);
+  /* WARN keeps the hatch: colour is never the only signal. */
+  background-image: repeating-linear-gradient(
+    135deg,
+    color-mix(in oklab, var(--color-rh-cond) 55%, transparent) 0 3px,
+    transparent 3px 6px
+  );
+}
+.rh-timeline-bar--fail {
+  background-color: var(--color-rh-nogo);
+}
+/* Unknown is deliberately neither green nor red: it is the absence of a verdict. */
+.rh-timeline-bar--unknown {
+  background-color: var(--color-rh-line-strong);
+  background-image: repeating-linear-gradient(
+    135deg,
+    color-mix(in oklab, var(--color-rh-surface) 45%, transparent) 0 2px,
+    transparent 2px 5px
+  );
+}
+
+.rh-timeline-now {
+  position: absolute;
+  top: -4px;
+  bottom: -4px;
+  width: 1px;
+  background-color: var(--color-rh-primary);
+  pointer-events: none;
+}
+
+.rh-timeline-ticks {
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--font-mono);
+  font-size: var(--text-micro);
+  font-variant-numeric: tabular-nums;
+  color: var(--color-rh-faint);
+}
+
+.rh-timeline-note {
+  font-size: var(--text-micro);
+  color: var(--color-rh-muted);
+}
+
+/* Runs that cannot be drawn are counted in words, never drawn as a fake baseline. */
+.rh-timeline-empty {
+  display: flex;
+  align-items: center;
+  min-height: 64px;
+  padding: 8px;
+  box-sizing: border-box;
+  border: 1px dashed var(--color-rh-line-strong);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs);
+  color: var(--color-rh-muted);
+}
+
+/* ---------------------------------------------------------------------------
+ * Key legend: the thin footer strip on data views (>=1280px hosts decide).
+ * --------------------------------------------------------------------------- */
+.rh-keys {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 4px 0;
+  border-top: 1px solid var(--color-rh-line);
+  font-size: var(--text-micro);
+  color: var(--color-rh-muted);
+}
+
+.rh-keys-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.rh-keys-key {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.4em;
+  padding: 0 4px;
+  border: 1px solid var(--color-rh-line-strong);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  background-color: var(--color-rh-raised);
+  color: var(--color-rh-text);
+  font-family: var(--font-mono);
+  font-size: var(--text-micro);
+  line-height: 1.6;
+}
+
+/*
+ * Reduced motion, transforms only. The base kill-switches cap durations, which
+ * covers the animations and transitions above; they say nothing about the
+ * end-state offset a hover or press leaves behind, so those are removed here.
+ */
+@media (prefers-reduced-motion: reduce) {
+  .rh-lift:hover,
+  .rh-lift:active,
+  .rh-timeline-bar:hover,
+  .rh-timeline-bar:focus-visible,
+  .rh-timeline-bar:active {
+    transform: none;
+  }
+}
+[data-motion="off"] .rh-lift:hover,
+[data-motion="off"] .rh-lift:active,
+[data-motion="off"] .rh-timeline-bar:hover,
+[data-motion="off"] .rh-timeline-bar:focus-visible,
+[data-motion="off"] .rh-timeline-bar:active {
+  transform: none;
+}

@@ -19,14 +19,17 @@ import {
   gateLight,
   gateSummary,
   ledgerSummary,
+  targetLabel,
   targetsFrom,
   type GateLight,
   type TargetRow,
 } from "@/lib/dashboard";
-import { runId } from "@/lib/runs";
+import { runId, ledgerVerdict, normalizeVerdict } from "@/lib/runs";
 import type { AgentRunRecord } from "@/types/agent";
 import type { ScanSummary } from "@/types/scans";
 import type { VulnsResponse } from "./VulnsView";
+import { RunTimeline, type TimelineRun } from "./RunTimeline";
+import { KeyLegend } from "./KeyLegend";
 import { AgeStamp, EmptyState, Fact, FactList, Panel, Skeleton, formatAge, useNow, useReveal } from "./ui";
 
 /**
@@ -39,6 +42,44 @@ const BTN =
   "inline-flex items-center gap-1.5 rounded-[6px] border border-rh-line bg-rh-raised px-2.5 py-1 text-xs font-medium text-rh-text transition-colors hover:bg-rh-line focus-visible:outline-2 focus-visible:outline-rh-primary disabled:cursor-not-allowed disabled:opacity-50";
 
 type Focus = "gate" | "targets" | "evidence";
+
+/**
+ * The runs the timeline needs, built only from what the /api/agent/runs report actually carries.
+ *
+ * A report has `started_at` always and `finished_at` once it is done, plus the verdict in the ledger
+ * or the flat fields. A run that is still executing therefore has no duration and is drawn as a
+ * minimum-width bar that says so; a verdict nobody reported stays "unknown" instead of becoming a
+ * green bar. Nothing here invents a length or a colour.
+ */
+function timelineRunsFrom(records: readonly AgentRunRecord[]): TimelineRun[] {
+  return records
+    .map((run) => {
+      // `finished_at` is on the run report the list endpoint returns; the shared record type omits it.
+      const raw = run as Record<string, unknown>;
+      const startedAt = typeof run.started_at === "string" ? run.started_at : "";
+      const finishedAt = typeof raw.finished_at === "string" ? (raw.finished_at as string) : "";
+      const start = Date.parse(startedAt);
+      const end = Date.parse(finishedAt);
+      const durationSec =
+        Number.isFinite(start) && Number.isFinite(end) && end >= start ? (end - start) / 1000 : -1;
+      const verdict = ledgerVerdict(run.evidence_ledger) ?? normalizeVerdict(run.gate_verdict) ?? normalizeVerdict(run.verdict);
+      return {
+        id: runId(run) ?? startedAt ?? "run",
+        verdict:
+          verdict === "GO"
+            ? ("pass" as const)
+            : verdict === "CONDITIONAL_GO" || verdict === "WARN"
+              ? ("warn" as const)
+              : verdict === "NO_GO" || verdict === "FAIL"
+                ? ("fail" as const)
+                : ("unknown" as const),
+        startedAt,
+        durationSec,
+        section: targetLabel(run.target),
+      };
+    })
+    .filter((r) => r.startedAt.trim() !== "");
+}
 
 interface Props {
   /** @deprecated Dashboard is read-only; section navigation uses onOpenView. */
@@ -63,14 +104,18 @@ export default function DashboardView({ onSelectRun, onSelectScan, onOpenView }:
     pollMs,
   });
 
+  // Runs are unwrapped once and shared: the target rollup and the timeline strip read the same list.
+  const runRecords = useMemo(() => asList<AgentRunRecord>(runs.data, "runs"), [runs.data]);
+  const timelineRuns = useMemo(() => timelineRunsFrom(runRecords), [runRecords]);
+
   const rows = useMemo(
     () =>
       targetsFrom({
-        runs: asList<AgentRunRecord>(runs.data, "runs"),
+        runs: runRecords,
         scans: asList<ScanSummary>(scans.data, "scans"),
         vulns: vulns.data?.vulns ?? [],
       }),
-    [runs.data, scans.data, vulns.data]
+    [runRecords, scans.data, vulns.data]
   );
   const summary = useMemo(() => gateSummary(rows), [rows]);
   const reveal = useReveal(!runs.loading && !scans.loading);
@@ -84,7 +129,13 @@ export default function DashboardView({ onSelectRun, onSelectScan, onOpenView }:
   const failed = !runs.data && runs.error !== null;
 
   return (
-    <div className={`mx-auto flex w-full max-w-[1400px] flex-col gap-[var(--rh-gap)] ${reveal}`}>
+    /*
+     * One entrance for the view. It sits on a new outer element rather than on the element `reveal`
+     * drives, because both are a single `animation` shorthand and the same node can only run one:
+     * the wrapper fades the view in, the inner block keeps its first-data rise.
+     */
+    <div className="rh-view-enter mx-auto flex w-full max-w-[1400px] flex-col gap-[var(--rh-gap)]">
+      <div className={`flex min-w-0 flex-col gap-[var(--rh-gap)] ${reveal}`}>
       <Panel
         title="Release gate"
         note={summary.latest?.label}
@@ -150,6 +201,25 @@ export default function DashboardView({ onSelectRun, onSelectScan, onOpenView }:
         )}
       </Panel>
 
+      {/*
+       * The strip only appears once the runs endpoint has answered: with no answer there is nothing
+       * to plot, and an empty strip next to "no data" would read as "no runs", which is a lie.
+       */}
+      {!loading && !failed ? (
+        <Panel
+          title="Run timeline"
+          note={<span className="tnum">last 8 hours</span>}
+          hint="One bar per run: position is its start, width is how long it took, colour is its verdict with the word in the tooltip. Runs with no reported finish are drawn at minimum width and say so."
+          /* Flush on purpose: the padded body scrolls, which would clip a bar's tooltip against the
+             panel edge. The strip sets its own padding instead. */
+          flush
+        >
+          <div className="p-[var(--rh-pad-panel)]">
+            <RunTimeline runs={timelineRuns} now={now} onSelect={onSelectRun} />
+          </div>
+        </Panel>
+      ) : null}
+
       <div
         className={`grid gap-[var(--rh-gap)] ${
           prefs.reduceColumns ? "" : "lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]"
@@ -157,7 +227,7 @@ export default function DashboardView({ onSelectRun, onSelectScan, onOpenView }:
       >
         <Panel
           title="Targets"
-          note={`${summary.targetsWithRuns} of ${summary.targetsTotal} with a run`}
+          note={<span className="tnum">{`${summary.targetsWithRuns} of ${summary.targetsTotal} with a run`}</span>}
           flush
           className={focus === "targets" ? "ring-1 ring-rh-primary/30" : ""}
         >
@@ -195,7 +265,7 @@ export default function DashboardView({ onSelectRun, onSelectScan, onOpenView }:
 
       <Panel
         title="Open findings"
-        note={vulns.data ? `${vulns.data.count} open` : undefined}
+        note={vulns.data ? <span className="tnum">{`${vulns.data.count} open`}</span> : undefined}
         hint="Verified means exploitation was demonstrated. Unverified means a rule matched and nobody has run an exploit template against it."
         actions={
           onOpenView ? (
@@ -240,7 +310,10 @@ export default function DashboardView({ onSelectRun, onSelectScan, onOpenView }:
               <li key={row.key} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-1.5">
                 <GateDot light={gateLight(row)} />
                 <span className="min-w-0 flex-1 truncate text-ui text-rh-text">{row.label}</span>
-                <span className="text-xs text-rh-muted">{row.verdict?.toLowerCase().replace("_", " ")}</span>
+                {/* A row whose verdict disappeared says so in words; it never renders as blank. */}
+                <span className="text-xs text-rh-muted">
+                  {row.verdict ? row.verdict.toLowerCase().replace("_", " ") : "not evaluated"}
+                </span>
                 {prefs.showFreshness && row.runTs ? (
                   <span className="text-micro text-rh-faint tabular-nums">{formatAge(now - row.runTs)}</span>
                 ) : null}
@@ -254,6 +327,12 @@ export default function DashboardView({ onSelectRun, onSelectScan, onOpenView }:
           </ul>
         </Panel>
       ) : null}
+      </div>
+
+      {/* Wider screens have room for the strip; below xl it would cost a row of vertical space. */}
+      <div className="mx-auto hidden w-full max-w-[1400px] xl:flex">
+        <KeyLegend className="w-full" />
+      </div>
     </div>
   );
 }
@@ -328,7 +407,7 @@ function GateBlock({
 
         <div className="min-w-0">
           <p className="truncate text-ui font-semibold text-rh-text">{row.label}</p>
-          <p className="text-xs text-rh-muted">
+          <p className="tnum text-xs text-rh-muted">
             {row.finishedRunTs
               ? `Run finished its pass ${formatAge(now - row.finishedRunTs)}`
               : "Run has no reported start time"}
