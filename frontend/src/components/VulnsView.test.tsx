@@ -210,6 +210,11 @@ function rowFor(fingerprint: string): HTMLTableRowElement {
   return tr;
 }
 
+/** Click a filter pill (the selects became comp filter chips with stable ids). */
+function clickFilterChip(kind: "status" | "severity", value: string): void {
+  fireEvent.click(document.getElementById(`vulns-filter-${kind}-${value}`) as HTMLElement);
+}
+
 afterEach(() => {
   vi.unstubAllGlobals();
 });
@@ -223,7 +228,9 @@ describe("VulnsView", () => {
     expect(screen.getByText("[FAIL] Reflected SQL injection in /search")).toBeTruthy();
 
     const row = rowFor("aa11aa11bb22bb22");
-    expect(within(row).getByText("Medium").textContent).toBe("Medium");
+    // Word chip: the word is the accessible body; the letter mark sits in the
+    // aria-hidden decorative span in front of it (colour + letter + shape trio).
+    expect(within(row).getByText("Medium").textContent).toBe("~Medium");
     expect(within(row).getByText("3")).toBeTruthy();
     expect(within(row).getByText("Open")).toBeTruthy();
     expect(within(row).getByText("missing-csp")).toBeTruthy();
@@ -255,7 +262,7 @@ describe("VulnsView", () => {
     render(<VulnsView />);
     await screen.findByText("[WARN] Missing Content-Security-Policy header");
     // "all" so the row stays visible after it stops being open
-    fireEvent.change(screen.getByLabelText("Filter by status"), { target: { value: "all" } });
+    clickFilterChip("status", "all");
     await screen.findByText("[WARN] Missing Content-Security-Policy header");
 
     fireEvent.click(screen.getByLabelText("Accept finding aa11aa11bb22bb22"));
@@ -275,7 +282,7 @@ describe("VulnsView", () => {
     const calls = stubBackend();
     render(<VulnsView />);
     await screen.findByText("[WARN] Missing Content-Security-Policy header");
-    fireEvent.change(screen.getByLabelText("Filter by status"), { target: { value: "all" } });
+    clickFilterChip("status", "all");
     await screen.findByLabelText("Forget finding ee55ee55ff66ff66");
 
     fireEvent.click(screen.getByLabelText("Forget finding ee55ee55ff66ff66"));
@@ -313,14 +320,14 @@ describe("VulnsView", () => {
     await screen.findByText("[WARN] Missing Content-Security-Policy header");
 
     // status=accepted: only the accepted row remains
-    fireEvent.change(screen.getByLabelText("Filter by status"), { target: { value: "accepted" } });
+    clickFilterChip("status", "accepted");
     expect(await screen.findByText(/TLS 1\.0 still enabled/)).toBeTruthy();
     expect(screen.queryByText(/Missing Content-Security-Policy/)).toBeNull();
     expect(screen.queryByText(/Reflected SQL injection/)).toBeNull();
 
     // status=all + severity=high: only the injection row
-    fireEvent.change(screen.getByLabelText("Filter by status"), { target: { value: "all" } });
-    fireEvent.change(screen.getByLabelText("Filter by severity"), { target: { value: "high" } });
+    clickFilterChip("status", "all");
+    clickFilterChip("severity", "high");
     await waitFor(() => {
       expect(screen.queryByText(/Missing Content-Security-Policy/)).toBeNull();
       expect(screen.queryByText(/TLS 1.0/)).toBeNull();
@@ -344,8 +351,8 @@ describe("VulnsView", () => {
     // default status filter is open, so the initial GET carries it
     expect(calls.some((c) => c.method === "GET" && c.url === "/api/vulns?status=open")).toBe(true);
 
-    fireEvent.change(screen.getByLabelText("Filter by status"), { target: { value: "all" } });
-    fireEvent.change(screen.getByLabelText("Filter by severity"), { target: { value: "high" } });
+    clickFilterChip("status", "all");
+    clickFilterChip("severity", "high");
     await waitFor(() =>
       expect(calls.some((c) => c.method === "GET" && c.url.includes("severity=high"))).toBe(true)
     );
@@ -357,6 +364,64 @@ describe("VulnsView", () => {
     expect(await screen.findByText(/No vulnerabilities recorded yet/)).toBeTruthy();
     // exact string: the footer note also mentions the CLI, so avoid a regex match on it
     expect(screen.getByText("readyhai vulns list")).toBeTruthy();
+    // .rh-empty is the system's designed empty state: dashed frame, title, honest detail.
+    const empty = document.querySelector(".rh-empty");
+    expect(empty).toBeTruthy();
+    expect(empty?.querySelector(".rh-empty__title")?.textContent).toBe(
+      "No vulnerabilities recorded yet"
+    );
+    expect(empty?.querySelector(".rh-empty__detail")?.textContent).toContain(
+      "readyhai vulns list"
+    );
+  });
+
+  it("shows the filter empty state with .rh-empty and a clear action", async () => {
+    stubBackend({ list: serializeLikeServer({ count: 3, vulns: PAYLOAD.vulns }) });
+    render(<VulnsView />);
+    await screen.findByText("[WARN] Missing Content-Security-Policy header");
+    fireEvent.change(screen.getByLabelText("Filter by target"), {
+      target: { value: "nope.invalid" },
+    });
+
+    const empty = await waitFor(() => {
+      const el = document.querySelector(".rh-empty");
+      expect(el).toBeTruthy();
+      return el as Element;
+    });
+    expect(empty.querySelector(".rh-empty__title")?.textContent).toBe(
+      "No findings match the current filters."
+    );
+    // The way out is offered inside the empty state itself.
+    expect(empty.querySelector(".rh-empty__actions")).toBeTruthy();
+    fireEvent.click(within(empty as HTMLElement).getByRole("button", { name: "Clear filters" }));
+    await screen.findByText("[WARN] Missing Content-Security-Policy header");
+  });
+
+  it("pairs every verdict chip with colour, letter mark and shape class (word never alone)", async () => {
+    stubBackend();
+    render(<VulnsView />);
+    await screen.findByText("[WARN] Missing Content-Security-Policy header");
+
+    // Severity: medium=cond, high=nogo through the shared severityTone mapper. The chip's
+    // accessible body is the WORD; the letter sits in an aria-hidden span, and the shape
+    // class rides the chip so it reads in greyscale too.
+    const medium = within(rowFor("aa11aa11bb22bb22")).getByText("Medium");
+    expect(medium.className).toContain("rh-chip-shape--cond");
+    expect(medium.className).toContain("bg-rh-cond");
+    expect(medium.querySelector('[aria-hidden="true"]')?.textContent).toBe("~");
+
+    const high = within(rowFor("cc33cc33dd44dd44")).getByText("High");
+    expect(high.className).toContain("rh-chip-shape--nogo");
+    expect(high.querySelector('[aria-hidden="true"]')?.textContent).toBe("×");
+
+    // Triage status speaks the same vocabulary: open=cond.
+    const open = within(rowFor("aa11aa11bb22bb22")).getByText("Open");
+    expect(open.className).toContain("rh-chip-shape--cond");
+    expect(open.querySelector('[aria-hidden="true"]')?.textContent).toBe("~");
+
+    // Never-verified keeps its own colourless word pill (no tone on purpose).
+    const never = within(rowFor("aa11aa11bb22bb22")).getByText("never verified");
+    expect(never.className).toContain("rh-queued");
   });
 
   it("renders the fetch failure state", async () => {
@@ -402,7 +467,7 @@ describe("VulnsView", () => {
     await screen.findByText("[WARN] TLS 1.0 still enabled");
 
     const badge = screen.getByTestId("verification-v1v1v1v1a2a2a2a2");
-    expect(badge.textContent).toBe("verified");
+    expect(badge.textContent).toBe("✓verified");
     expect(badge.getAttribute("title")).toContain("http.tls-legacy-check");
     // unverified rows carry no badge at all
     expect(screen.queryByTestId("verification-u1u1u1u1b2b2b2b2")).toBeNull();
@@ -771,7 +836,7 @@ describe("VulnsView", () => {
   it("a mouse click moves the roving tab stop to the clicked cell without changing behaviour", async () => {
     const calls = await renderGrid();
     // status=all so the row is still listed after it stops being open (as in the tests above).
-    fireEvent.change(screen.getByLabelText("Filter by status"), { target: { value: "all" } });
+    clickFilterChip("status", "all");
     await screen.findByLabelText("Accept finding ee55ee55ff66ff66");
     await waitFor(() => expect(gridCells().length).toBe(3 * 12));
     // Parked on the accepted row (index 2) to prove the pointer really moved the stop.
@@ -838,18 +903,20 @@ describe("VulnsView", () => {
 
   it("ArrowLeft/ArrowRight step over the columns hidden below the lg breakpoint", async () => {
     // jsdom applies no Tailwind, so hide the narrow-hidden columns the way the `hidden
-    // lg:table-cell` utility does, and check the grid walks around them.
+    // lg:table-cell` utility does, and check the grid walks around them. (The hidden set
+    // is rule, first_seen, last_seen, occurrences — layout indices 6-9 after the comp
+    // reorder that moved severity/status/verification leftmost.)
     await renderGrid();
-    for (const col of [4, 5, 6, 7]) {
+    for (const col of [6, 7, 8, 9]) {
       for (const row of [0, 1]) cellAt(row, col).style.display = "none";
     }
-    expect(window.getComputedStyle(cellAt(0, 5)).display).toBe("none");
+    expect(window.getComputedStyle(cellAt(0, 7)).display).toBe("none");
 
-    cellAt(0, 3).focus(); // Target, the last visible cell before the gap
+    cellAt(0, 5).focus(); // Target, the last visible cell before the gap
     fireEvent.keyDown(document.activeElement as HTMLElement, { key: "ArrowRight" });
-    expect(document.activeElement).toBe(cellAt(0, 8));
+    expect(document.activeElement).toBe(cellAt(0, 10));
     fireEvent.keyDown(document.activeElement as HTMLElement, { key: "ArrowLeft" });
-    expect(document.activeElement).toBe(cellAt(0, 3));
+    expect(document.activeElement).toBe(cellAt(0, 5));
   });
 
   it("keeps one tab stop when the rows shrink under a filter", async () => {
@@ -857,7 +924,7 @@ describe("VulnsView", () => {
     // Park the tab stop on the last row, then filter that row away.
     cellAt(1, 11).focus();
     fireEvent.keyDown(document.activeElement as HTMLElement, { key: "ArrowDown" });
-    fireEvent.change(screen.getByLabelText("Filter by severity"), { target: { value: "medium" } });
+    clickFilterChip("severity", "medium");
     await screen.findByText("[WARN] Missing Content-Security-Policy header");
     await waitFor(() => expect(gridCells().length).toBe(12));
     // The stopped row no longer exists: focus state clamps back onto the only row, so the

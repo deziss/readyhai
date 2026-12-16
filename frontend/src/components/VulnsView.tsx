@@ -6,7 +6,7 @@ import type {
   FocusEvent as ReactFocusEvent,
   MouseEvent as ReactMouseEvent,
 } from "react";
-import { Ban, ChevronDown, ChevronRight, FlaskConical, ListPlus, Loader2, RefreshCw, ShieldCheck } from "lucide-react";
+import { Ban, ChevronDown, ChevronRight, FlaskConical, ListPlus, Loader2, RefreshCw, Search, ShieldCheck } from "lucide-react";
 import { apiRequest, notify, useApiTokenVersion } from "@/lib/api";
 import {
   activateGridCell,
@@ -25,9 +25,9 @@ import {
 import type { GridPoint, GridShape } from "@/lib/grid-focus";
 import { useSectionQueue } from "@/lib/sectionQueue";
 import { SectionTaskQueuePanel } from "./SectionTaskQueuePanel";
-import { toneChipClasses } from "@/lib/tone";
+import { ToneChip, severityTone, type Tone } from "@/lib/tone";
 import { ViewSubbar } from "./ViewSubbar";
-import { EmptyState, Panel, Skeleton } from "./ui";
+import { Panel, Skeleton } from "./ui";
 
 // Shared control styles, mirroring SettingsView / AgentHistoryView.
 const FOCUS = "focus-visible:outline-2 focus-visible:outline-rh-primary";
@@ -35,15 +35,21 @@ const INPUT =
   "min-h-11 px-3 py-1.5 rounded-[6px] bg-rh-bg border border-rh-line text-xs text-rh-text placeholder:text-rh-muted focus:outline-none focus-visible:border-rh-primary focus-visible:ring-1 focus-visible:ring-rh-primary sm:min-h-9";
 const BTN_SECONDARY = `inline-flex min-h-9 items-center gap-1.5 px-2.5 py-1.5 rounded-[6px] bg-rh-raised hover:bg-rh-line text-rh-text text-xs font-medium transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS}`;
 const BTN_GHOST = `inline-flex min-h-9 items-center gap-1.5 px-2 py-1 rounded-[6px] border border-rh-line text-rh-muted hover:text-rh-text hover:bg-rh-raised text-xs font-medium transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS}`;
+/** The ONE primary action per view region (comp 02 button hierarchy): Queue Verification. */
+const BTN_PRIMARY = `inline-flex min-h-9 items-center gap-1.5 px-3 py-1.5 rounded-[6px] bg-rh-primary hover:bg-rh-primary-hover text-rh-on-primary text-xs font-semibold transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS}`;
 /** Icon-only controls in the table: 44x44 hit area even when the glyph is 12px. */
 const BTN_ICON = `inline-flex min-h-11 min-w-11 items-center justify-center rounded-[6px] border border-rh-line text-rh-muted hover:text-rh-text hover:bg-rh-raised text-xs font-medium transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS}`;
-const CHIP = "px-2 py-0.5 text-xs font-semibold whitespace-nowrap";
+/** Filter pill (comp 02 toolbox `.fchip`): pill, count in faint tabular, active = primary tint. */
+const FCHIP = `inline-flex min-h-[26px] items-center gap-1 rounded-full border border-rh-line bg-rh-bg px-2 text-xs text-rh-muted transition-colors cursor-pointer hover:bg-rh-hover hover:text-rh-text ${FOCUS}`;
+const FCHIP_ON = "border-rh-primary/50 bg-rh-primary/12 text-rh-text font-semibold hover:bg-rh-primary/12 hover:text-rh-text";
+/** Panel-head count chip (comp `.panel__head` count idiom). */
+const COUNT_CHIP = "rh-chip-shape--neutral rounded-sm bg-rh-raised px-1.5 py-px text-micro font-medium tabular-nums text-rh-muted";
 const MUTED_NOTE = "text-xs text-rh-muted";
 /** Toolbar/body rhythm: the panel padding token (density-aware) at phone width, 24px from lg up,
  *  where there is room to line the content up with the subbar's own px-6. */
 const PAD_X = "px-[var(--rh-pad-panel)] lg:px-6";
-/** Table cells: horizontal rhythm from the panel token; row height from --rh-row-h. */
-const TH = "px-3 py-2 text-left align-middle font-medium";
+/** Table header cells: comp micro-caps column labels on a faint raised band. */
+const TH = "bg-rh-raised/45 px-3 py-2 text-left align-middle text-micro font-semibold uppercase tracking-[0.07em] text-rh-muted whitespace-nowrap";
 
 /** Debounce for the free-text target filter before it is sent as a query param. */
 const TARGET_DEBOUNCE_MS = 300;
@@ -57,18 +63,23 @@ const TARGET_DEBOUNCE_MS = 300;
  * breakpoint (the narrow-only columns are `hidden lg:table-cell`), so one column model
  * serves 390px and the wide table: no split grid, and no cell can be focus-trapped in a
  * column that is display:none. Positions are the source of truth for arrow keys.
+ *
+ * Comp 02 3-second rule: the verdict-relevant columns (severity, triage status,
+ * verification) sit leftmost, directly after the select cell; the reading context
+ * (title/target) follows and the measured columns (dates, counts) come after that.
+ * Only the presentation order moved; the roving math reads these indices as before.
  */
 const GRID_COLS = [
   "select",
   "severity",
+  "status",
+  "verification",
   "title",
   "target",
   "rule",
   "first_seen",
   "last_seen",
   "occurrences",
-  "status",
-  "verification",
   "actions",
   "detail",
 ] as const;
@@ -94,22 +105,29 @@ const GRID_COL_LABEL: Record<string, string> = {
   detail: "Detail",
 };
 
-/** Cell classes, by column index (order of GRID_COLS). The 4 narrow-only columns keep
- *  `hidden lg:table-cell`; the DOM is identical at every width, only CSS differs. */
-const GRID_CELL_BASE: string[] = [
-  "pl-[var(--rh-pad-panel)] pr-3 py-0 text-left",
-  "px-3 py-0",
-  "px-3 py-0",
-  "px-3 py-0",
-  "hidden px-3 py-0 font-mono text-rh-muted lg:table-cell",
-  "hidden px-3 py-0 whitespace-nowrap text-rh-muted tabular-nums lg:table-cell",
-  "hidden px-3 py-0 whitespace-nowrap text-rh-muted tabular-nums lg:table-cell",
-  "hidden px-3 py-0 text-rh-text tabular-nums lg:table-cell",
-  "px-3 py-0",
-  "px-3 py-0",
-  "px-3 py-0",
-  "py-0 pl-1 pr-[var(--rh-pad-panel)] text-right",
-];
+/**
+ * Cell classes keyed by column NAME, then resolved into column order below. Keying by name
+ * keeps the classes attached to the right column when the display order changes; the
+ * 4 narrow-only columns keep `hidden lg:table-cell`, so the DOM is identical at every
+ * width and only CSS differs. Numeric columns carry `.tnum` (comp: counts/dates read as
+ * columns); rule, timestamps and counts are mono or tabular per the comp's data language.
+ */
+const GRID_CELL_BASE_BY_NAME: Record<(typeof GRID_COLS)[number], string> = {
+  select: "pl-[var(--rh-pad-panel)] pr-3 py-0 text-left",
+  severity: "px-3 py-0",
+  status: "px-3 py-0",
+  verification: "px-3 py-0",
+  title: "px-3 py-0",
+  target: "px-3 py-0",
+  rule: "hidden px-3 py-0 font-mono text-rh-muted lg:table-cell",
+  first_seen: "hidden px-3 py-0 font-mono whitespace-nowrap text-rh-muted tnum lg:table-cell",
+  last_seen: "hidden px-3 py-0 font-mono whitespace-nowrap text-rh-muted tnum lg:table-cell",
+  occurrences: "hidden px-3 py-0 text-right font-mono text-rh-text tnum lg:table-cell",
+  actions: "px-3 py-0",
+  detail: "py-0 pl-1 pr-[var(--rh-pad-panel)] text-right",
+};
+/** Cell classes, by column index (order of GRID_COLS). */
+const GRID_CELL_BASE: string[] = GRID_COLS.map((c) => GRID_CELL_BASE_BY_NAME[c]);
 /** Accessible column name per cell, by column index (order of GRID_COLS). */
 const GRID_CELL_LABEL: string[] = GRID_COLS.map((c) => GRID_COL_LABEL[c]);
 
@@ -248,32 +266,28 @@ function sentence(v: string): string {
   return v ? v.charAt(0).toUpperCase() + v.slice(1) : v;
 }
 
-/** Severity chip tones, matching the report view idiom (ScansHistoryView). */
-function severityTone(severity: string): string {
-  const s = (severity || "").toLowerCase();
-  if (s === "critical") return toneChipClasses("nogo");
-  if (s === "high" || s === "medium") return toneChipClasses("cond");
-  if (s === "low") return toneChipClasses("info");
-  return toneChipClasses("neutral");
-}
-
-function statusTone(status: string): string {
+/**
+ * Severity chips go through the shared `severityTone` mapper (critical/high → nogo,
+ * medium → cond, low → info): one vocabulary for the whole product, so a Critical row
+ * cannot be coloured softer than a Fail elsewhere.
+ */
+function statusTone(status: string): Tone {
   const s = (status || "").toLowerCase();
-  if (s === "open") return toneChipClasses("cond");
-  if (s === "accepted") return toneChipClasses("go");
-  return toneChipClasses("neutral");
+  if (s === "open") return "cond";
+  if (s === "accepted") return "go";
+  return "neutral";
 }
 
 /**
  * Verification chip tones. "unverified" has no tone: an unstamped row shows no
  * badge at all, so only the meaningful verdicts take up space in the table.
  */
-function verificationTone(verification: string): string | null {
+function verificationTone(verification: string): Tone | null {
   const s = (verification || "").toLowerCase();
-  if (s === "verified") return toneChipClasses("go");
-  if (s === "not_reproducible") return toneChipClasses("nogo");
-  if (s === "inconclusive") return toneChipClasses("cond");
-  if (s === "skipped") return toneChipClasses("neutral");
+  if (s === "verified") return "go";
+  if (s === "not_reproducible") return "nogo";
+  if (s === "inconclusive") return "cond";
+  if (s === "skipped") return "neutral";
   return null;
 }
 
@@ -342,7 +356,10 @@ export function VulnsView() {
   /** Fingerprint of the row whose POST /api/exploits/run is in flight. */
   const [verifyingFingerprint, setVerifyingFingerprint] = useState<string | null>(null);
   /** Last verdict reason/evidence per fingerprint (tooltip on the badge/Verify). */
-  const [verifyNotes, setVerifyNotes] = useState<Record<string, { reason: string; evidence: string; template: string }>>({});
+  // Notes from the last verify run, per fingerprint. The setter is intentionally absent:
+  // notes are refreshed by the load() refetch that the queue callback triggers, and no
+  // code path writes them in place (keeping the setter only tripped the lint gate).
+  const [verifyNotes] = useState<Record<string, { reason: string; evidence: string; template: string }>>({});
   const [selectedFingerprints, setSelectedFingerprints] = useState<string[]>([]);
   const [isQueueingVerify, setIsQueueingVerify] = useState(false);
   /** Fingerprint whose detail row (comp 02 kv detail) is open. One at a time. */
@@ -469,6 +486,18 @@ export function VulnsView() {
       if (s === "open") c.open += 1;
       else if (s === "accepted") c.accepted += 1;
       else if (s === "forgotten") c.forgotten += 1;
+    }
+    return c;
+  }, [vulns]);
+
+  /** Severity split over the loaded list — the counts shown on the filter pills. */
+  const severityCounts = useMemo(() => {
+    const c = { low: 0, medium: 0, high: 0 };
+    for (const v of vulns) {
+      const s = String(v.severity).toLowerCase();
+      if (s === "low") c.low += 1;
+      else if (s === "medium") c.medium += 1;
+      else if (s === "high") c.high += 1;
     }
     return c;
   }, [vulns]);
@@ -749,13 +778,13 @@ export function VulnsView() {
               type="button"
               onClick={() => void handleQueueVerification()}
               disabled={busy || isQueueingVerify}
-              className={BTN_SECONDARY}
+              className={BTN_PRIMARY}
               title="Queue visible or selected open vulnerabilities for sequential exploit verification"
             >
               {isQueueingVerify ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
               ) : (
-                <ListPlus className="w-3.5 h-3.5 text-rh-primary" aria-hidden="true" />
+                <ListPlus className="w-3.5 h-3.5" aria-hidden="true" />
               )}
               Queue Verification
             </button>
@@ -763,7 +792,7 @@ export function VulnsView() {
               type="button"
               onClick={refresh}
               disabled={busy}
-              className={BTN_SECONDARY}
+              className={BTN_GHOST}
               title="Reload findings from GET /api/vulns"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} aria-hidden="true" />
@@ -794,61 +823,75 @@ export function VulnsView() {
         </div>
       )}
 
-      {/* Filters: one column at 390px, a row from sm up. Same ids and handlers as before. */}
-      <div className={`shrink-0 pt-3 ${PAD_X} flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-end`}>
-        <div className="flex min-w-0 flex-col gap-1">
-          <label htmlFor="vulns-filter-status" className="text-xs font-medium text-rh-text">
-            Status
-          </label>
-          <select
-            id="vulns-filter-status"
-            aria-label="Filter by status"
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
-            className={`${INPUT} cursor-pointer sm:w-36`}
-          >
-            {STATUS_OPTIONS.map((v) => (
-              <option key={v} value={v}>
-                {v === "all" ? "All" : sentence(v)}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div className="flex min-w-0 flex-col gap-1">
-          <label htmlFor="vulns-filter-severity" className="text-xs font-medium text-rh-text">
-            Severity
-          </label>
-          <select
-            id="vulns-filter-severity"
-            aria-label="Filter by severity"
-            value={severityFilter}
-            onChange={(e) => setSeverityFilter(e.target.value as SeverityFilter)}
-            className={`${INPUT} cursor-pointer sm:w-36`}
-          >
-            {SEVERITY_OPTIONS.map((v) => (
-              <option key={v} value={v}>
-                {v === "all" ? "All" : sentence(v)}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div className="flex min-w-0 flex-col gap-1">
-          <label htmlFor="vulns-filter-target" className="text-xs font-medium text-rh-text">
-            Target
-          </label>
+      {/* Filters (comp 02 toolbox header): one search field + pill-chip rows with counts.
+          Same three filter dimensions, ids and state as before — only the controls changed
+          from selects to toggling pills. Each group keeps its accessible name so existing
+          queries ("Filter by status" …) still find it. */}
+      <div className={`shrink-0 pt-3 ${PAD_X} flex flex-col gap-2 lg:flex-row lg:flex-wrap lg:items-center`}>
+        <div className="relative min-w-0">
+          <Search
+            className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-rh-muted"
+            aria-hidden="true"
+          />
           <input
             id="vulns-filter-target"
-            type="text"
+            type="search"
             aria-label="Filter by target"
             value={targetText}
             onChange={(e) => setTargetText(e.target.value)}
             placeholder="contains, e.g. api.example.com"
             spellCheck={false}
-            className={`${INPUT} w-full font-mono sm:w-64`}
+            className={`${INPUT} w-full pl-8 font-mono sm:w-72`}
           />
         </div>
+        <div
+          role="group"
+          aria-label="Filter by status"
+          className="flex min-w-0 flex-wrap items-center gap-1.5"
+        >
+          {STATUS_OPTIONS.map((v) => {
+            const on = statusFilter === v;
+            const count = v === "all" ? vulns.length : counts[v];
+            return (
+              <button
+                key={v}
+                id={`vulns-filter-status-${v}`}
+                type="button"
+                aria-pressed={on}
+                onClick={() => setStatusFilter(v)}
+                className={`${FCHIP} ${on ? FCHIP_ON : ""}`}
+              >
+                {v === "all" ? "All" : sentence(v)}
+                <span className="tnum opacity-70">{count}</span>
+              </button>
+            );
+          })}
+        </div>
+        <div
+          role="group"
+          aria-label="Filter by severity"
+          className="flex min-w-0 flex-wrap items-center gap-1.5"
+        >
+          {SEVERITY_OPTIONS.map((v) => {
+            const on = severityFilter === v;
+            const count = v === "all" ? vulns.length : severityCounts[v];
+            return (
+              <button
+                key={v}
+                id={`vulns-filter-severity-${v}`}
+                type="button"
+                aria-pressed={on}
+                onClick={() => setSeverityFilter(v)}
+                className={`${FCHIP} ${on ? FCHIP_ON : ""}`}
+              >
+                {v === "all" ? "All" : sentence(v)}
+                <span className="tnum opacity-70">{count}</span>
+              </button>
+            );
+          })}
+        </div>
         {filtersActive && (
-          <button type="button" onClick={clearFilters} className={`${BTN_SECONDARY} self-start sm:self-auto`}>
+          <button type="button" onClick={clearFilters} className={`${BTN_GHOST} self-start sm:self-auto`}>
             Clear filters
           </button>
         )}
@@ -895,43 +938,47 @@ export function VulnsView() {
           </Panel>
         ) : vulns.length === 0 ? (
           <Panel title="Findings">
-            <EmptyState
-              title="No vulnerabilities recorded yet"
-              detail={
-                <>
-                  Findings from WARN/FAIL checks land here automatically after your first deep scan.
-                  Inspect or triage them from the CLI too:{" "}
-                  <span className="font-mono text-rh-text">readyhai vulns list</span> ·{" "}
-                  <span className="font-mono text-rh-text">
-                    readyhai vulns accept &lt;fingerprint&gt;
-                  </span>
-                </>
-              }
-            />
+            {/* .rh-empty: the designed empty state (dashed frame, honest why, CLI path). */}
+            <div className="rh-empty">
+              <p className="rh-empty__title">No vulnerabilities recorded yet</p>
+              <p className="rh-empty__detail">
+                Findings from WARN/FAIL checks land here automatically after your first deep scan.
+                Inspect or triage them from the CLI too:{" "}
+                <span className="font-mono text-rh-text">readyhai vulns list</span> ·{" "}
+                <span className="font-mono text-rh-text">
+                  readyhai vulns accept &lt;fingerprint&gt;
+                </span>
+              </p>
+            </div>
           </Panel>
         ) : rows.length === 0 ? (
           <Panel title="Findings">
-            <EmptyState
-              title="No findings match the current filters."
-              detail={
-                <>
-                  {counts.open} open · {counts.accepted} accepted · {counts.forgotten} forgotten in
-                  total.
-                </>
-              }
-              action={
+            <div className="rh-empty">
+              <p className="rh-empty__title">No findings match the current filters.</p>
+              <p className="rh-empty__detail">
+                {counts.open} open · {counts.accepted} accepted · {counts.forgotten} forgotten in
+                total.
+              </p>
+              <div className="rh-empty__actions">
                 <button type="button" onClick={clearFilters} className={BTN_SECONDARY}>
                   Clear filters
                 </button>
-              }
-            />
+              </div>
+            </div>
           </Panel>
         ) : (
           // Wide table: it scrolls inside its own panel (overflow-x-auto + a min-w on the table),
           // so a 390px page never gains a horizontal scrollbar of its own.
           <Panel
             title="Findings"
-            note="Open a row for the fields hidden at narrow widths"
+            note={
+              <>
+                Open a row for the fields hidden at narrow widths
+                <span className={`${COUNT_CHIP} ml-2`} aria-hidden="true">
+                  {rows.length}
+                </span>
+              </>
+            }
             flush
           >
             <div className="overflow-x-auto">
@@ -959,8 +1006,16 @@ export function VulnsView() {
                     <th role="columnheader" scope="col" className={`${TH} w-8 pl-[var(--rh-pad-panel)]`}>
                       <span className="sr-only">Select</span>
                     </th>
+                    {/* Verdict-relevant columns come first (comp 02 3-second rule): severity,
+                        triage status, verification, then the reading context. */}
                     <th role="columnheader" scope="col" className={TH}>
                       Severity
+                    </th>
+                    <th role="columnheader" scope="col" className={TH}>
+                      Status
+                    </th>
+                    <th role="columnheader" scope="col" className={TH}>
+                      Verification
                     </th>
                     <th role="columnheader" scope="col" className={TH}>
                       Title
@@ -977,14 +1032,8 @@ export function VulnsView() {
                     <th role="columnheader" scope="col" className={`${TH} hidden lg:table-cell`}>
                       Last seen
                     </th>
-                    <th role="columnheader" scope="col" className={`${TH} hidden lg:table-cell`}>
+                    <th role="columnheader" scope="col" className={`${TH} hidden text-right lg:table-cell`}>
                       Occurrences
-                    </th>
-                    <th role="columnheader" scope="col" className={TH}>
-                      Status
-                    </th>
-                    <th role="columnheader" scope="col" className={TH}>
-                      Verification
                     </th>
                     <th role="columnheader" scope="col" className={TH}>
                       Actions
@@ -1056,7 +1105,7 @@ export function VulnsView() {
                           )}, status ${sentence(String(v.status).toLowerCase())}, finding ${
                             rowIndex + 1
                           } of ${rows.length}.`}
-                          className="rh-density-row border-b border-rh-line/50 align-top last:border-0"
+                          className="rh-density-row border-b border-rh-line/50 align-top transition-colors last:border-0 hover:bg-rh-hover/50"
                         >
                           <td {...cellProps(0)}>
                             {/* The label wrapper makes the whole 44px square a tap target; the
@@ -1073,69 +1122,27 @@ export function VulnsView() {
                             </label>
                           </td>
                           <td {...cellProps(1)}>
-                            <span className={`${CHIP} ${severityTone(String(v.severity))}`}>
+                            {/* Verdict chip: colour + letter + shape + WORD (phase-3 trio),
+                                via the shared severityTone tone vocabulary. */}
+                            <ToneChip tone={severityTone(String(v.severity))}>
                               {sentence(String(v.severity).toLowerCase()) || "Unknown"}
-                            </span>
+                            </ToneChip>
                           </td>
                           <td {...cellProps(2)}>
-                            {/* min-w-0 + truncate: a long title may never blow out its column. */}
-                            <span
-                              className="block max-w-[22rem] min-w-0 truncate font-medium text-rh-text"
-                              title={v.title || v.rule || "Untitled finding"}
-                            >
-                              {v.title || v.rule || "Untitled finding"}
-                            </span>
-                            {v.message && (
-                              <span
-                                className="block max-w-[22rem] min-w-0 truncate text-rh-muted"
-                                title={v.message}
-                              >
-                                {v.message}
-                              </span>
-                            )}
-                            {v.kind && (
-                              <span className="rh-eyebrow block min-w-0 truncate">
-                                {v.kind}
-                              </span>
-                            )}
+                            <ToneChip tone={statusTone(String(v.status))}>
+                              {sentence(String(v.status).toLowerCase()) || "Unknown"}
+                            </ToneChip>
                           </td>
                           <td {...cellProps(3)}>
-                            <span
-                              className="block max-w-[14rem] min-w-0 truncate font-mono text-rh-text"
-                              title={v.target || "—"}
-                            >
-                              {v.target || "—"}
-                            </span>
-                            {v.resource && (
-                              <span
-                                className="block max-w-[14rem] min-w-0 truncate font-mono text-rh-muted"
-                                title={v.resource}
-                              >
-                                {v.resource}
-                              </span>
-                            )}
-                          </td>
-                          <td {...cellProps(4)}>
-                            <span className="block max-w-[14rem] min-w-0 truncate" title={v.rule}>
-                              {v.rule || "—"}
-                            </span>
-                          </td>
-                          <td {...cellProps(5)}>{formatTs(v.first_seen)}</td>
-                          <td {...cellProps(6)}>{formatTs(v.last_seen)}</td>
-                          <td {...cellProps(7)}>{v.occurrences}</td>
-                          <td {...cellProps(8)}>
-                            <span className={`${CHIP} ${statusTone(String(v.status))}`}>
-                              {sentence(String(v.status).toLowerCase()) || "Unknown"}
-                            </span>
-                          </td>
-                          <td {...cellProps(9)}>
                             {vTone ? (
                               <span
-                                className={`${CHIP} ${vTone}`}
-                                title={chipTip}
+                                className="inline-flex max-w-full"
                                 data-testid={`verification-${v.fingerprint}`}
+                                title={chipTip}
                               >
-                                {verificationLabel(String(v.verification))}
+                                <ToneChip tone={vTone} className="max-w-full">
+                                  {verificationLabel(String(v.verification))}
+                                </ToneChip>
                               </span>
                             ) : (
                               /* An unstamped row shows a dashed, colourless "never verified" pill
@@ -1168,6 +1175,57 @@ export function VulnsView() {
                               </span>
                             )}
                           </td>
+                          <td {...cellProps(4)}>
+                            {/* min-w-0 + truncate: a long title may never blow out its column. */}
+                            <span
+                              className="block max-w-[22rem] min-w-0 truncate font-medium text-rh-text"
+                              title={v.title || v.rule || "Untitled finding"}
+                            >
+                              {v.title || v.rule || "Untitled finding"}
+                            </span>
+                            {v.message && (
+                              <span
+                                className="block max-w-[22rem] min-w-0 truncate text-rh-muted"
+                                title={v.message}
+                              >
+                                {v.message}
+                              </span>
+                            )}
+                            {v.kind && (
+                              /* Source/kind is a categorised word, not a verdict: it rides the
+                                 neutral .rh-type pill, never a tone colour. */
+                              <span
+                                className="rh-type rh-type--neutral mt-0.5 block max-w-full min-w-0 truncate"
+                                title={`${v.kind} (source kind)`}
+                              >
+                                {v.kind}
+                              </span>
+                            )}
+                          </td>
+                          <td {...cellProps(5)}>
+                            <span
+                              className="block max-w-[14rem] min-w-0 truncate font-mono text-rh-text"
+                              title={v.target || "—"}
+                            >
+                              {v.target || "—"}
+                            </span>
+                            {v.resource && (
+                              <span
+                                className="block max-w-[14rem] min-w-0 truncate font-mono text-rh-muted"
+                                title={v.resource}
+                              >
+                                {v.resource}
+                              </span>
+                            )}
+                          </td>
+                          <td {...cellProps(6)}>
+                            <span className="block max-w-[14rem] min-w-0 truncate" title={v.rule}>
+                              {v.rule || "—"}
+                            </span>
+                          </td>
+                          <td {...cellProps(7)}>{formatTs(v.first_seen)}</td>
+                          <td {...cellProps(8)}>{formatTs(v.last_seen)}</td>
+                          <td {...cellProps(9)}>{v.occurrences}</td>
                           <td {...cellProps(10)}>
                             <div className="flex flex-wrap items-center gap-1.5">
                               {template && (
