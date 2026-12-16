@@ -33,19 +33,31 @@ export const KEY_LEGEND_ITEMS: KeyLegendItem[] = [
   { keys: ["Esc"], action: "close", detail: "Close the open drawer, dialog or menu" },
 ];
 
+/**
+ * The palette row is platform-dependent (⌘ on macOS, Ctrl elsewhere), so it is not part of the
+ * static list: a host that knows the visitor's platform asks for it and passes it in `extra`.
+ * Hosts that do not know render the static list, which stays truthful without guessing.
+ */
+export function paletteLegendItem(modifier: string): KeyLegendItem {
+  return { keys: [modifier, "K"], action: "commands", detail: "Open the command palette" };
+}
+
 interface KeyLegendProps {
   items?: KeyLegendItem[];
   className?: string;
   /** Leading label. Defaults to the one word that says what the strip is. */
   label?: string;
+  /** Additional rows, appended after the defaults (used for the platform-specific palette key). */
+  extra?: KeyLegendItem[];
 }
 
-export function KeyLegend({ items = KEY_LEGEND_ITEMS, className = "", label = "Keys" }: KeyLegendProps) {
-  if (items.length === 0) return null;
+export function KeyLegend({ items = KEY_LEGEND_ITEMS, className = "", label = "Keys", extra }: KeyLegendProps) {
+  const all = extra && extra.length ? [...items, ...extra] : items;
+  if (all.length === 0) return null;
   return (
     <footer className={`rh-keys ${className}`.trim()} aria-label="Keyboard shortcuts">
       <span className="rh-keys-item text-rh-faint">{label}</span>
-      {items.map((item) => (
+      {all.map((item) => (
         <span key={`${item.keys.join("+")}-${item.action}`} className="rh-keys-item" title={item.detail}>
           {item.keys.map((key) => (
             <kbd key={key} className="rh-keys-key">
