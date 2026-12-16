@@ -67,9 +67,23 @@ import { AutoRemediationCard } from "./AutoRemediationCard";
 import { ProvenanceLine } from "./ProvenanceLine";
 import { TimeRangeFilter, useNowTick, withinTimeRange, type TimeRangeId } from "./TimeRangeFilter";
 import { ViewSubbar } from "./ViewSubbar";
+import { formatAge } from "./ui";
 
 /** How often the run list is refreshed while at least one run is still running. */
 const RUNNING_POLL_MS = 4000;
+
+/** Epoch ms for a backend timestamp, or null when it is missing or unparseable. */
+function isoMs(iso: string | undefined | null): number | null {
+  if (!iso) return null;
+  const t = Date.parse(iso);
+  return Number.isFinite(t) ? t : null;
+}
+
+/** Absolute local time for a `title` tooltip; the honest word when the stamp is missing. */
+function absoluteWord(iso: string | undefined | null): string {
+  const t = isoMs(iso);
+  return t === null ? "no timestamp recorded" : new Date(t).toLocaleString();
+}
 
 const FOCUS = "focus-visible:outline-2 focus-visible:outline-rh-primary";
 const INPUT =
@@ -339,6 +353,13 @@ export function AgentHistoryView({ onLoadRunInStudio, onRetestCase, onBackToStud
     });
   }, [runs, verdictFilter, timeRange, nowMs, searchQuery]);
 
+  // Head-chip counter: how many of the visible runs the backend still reports as active. Derived
+  // from the same `isRunActive` the rows use, so the head can never disagree with a row.
+  const activeRunCount = useMemo(
+    () => filteredRuns.filter((r) => isRunActive(r)).length,
+    [filteredRuns]
+  );
+
   // Normalize test cases from executed results or planned cases (no invented status or latency)
   const allCases: TestCaseResult[] = useMemo(() => (selectedRun ? runCases(selectedRun) : []), [selectedRun]);
 
@@ -446,6 +467,23 @@ export function AgentHistoryView({ onLoadRunInStudio, onRetestCase, onBackToStud
       <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
         {/* Left pane: run list */}
         <div className="h-[45%] max-h-[45%] lg:h-auto lg:max-h-none lg:w-96 border-b lg:border-b-0 lg:border-r border-rh-line bg-rh-surface flex flex-col shrink-0 min-h-0 min-w-0">
+          {/* Panel head (comp `.panel__head`): title + count chip; the controls live below it. */}
+          <div className="flex items-center gap-2 border-b border-rh-line px-3 h-9 shrink-0">
+            <h2 className="text-ui font-semibold text-rh-text truncate">Runs</h2>
+            <span
+              className="rh-type tnum"
+              title={`${filteredRuns.length} of ${runs.length} runs shown`}
+            >
+              {filteredRuns.length}/{runs.length}
+            </span>
+            {activeRunCount > 0 ? (
+              <span className="inline-flex items-center gap-1.5 text-micro text-rh-muted tnum ml-auto">
+                <span className="rh-dot rh-dot--running" aria-hidden="true" />
+                {activeRunCount} running
+              </span>
+            ) : null}
+          </div>
+
           <div className="p-3 border-b border-rh-line space-y-2.5 shrink-0">
             <div className="relative">
               <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-rh-muted" aria-hidden="true" />
@@ -483,29 +521,49 @@ export function AgentHistoryView({ onLoadRunInStudio, onRetestCase, onBackToStud
           {/* Scrolling run list */}
           <div className="flex-1 overflow-y-auto divide-y divide-rh-line min-h-0">
             {isLoading && runs.length === 0 ? (
-              <div className="p-6 text-center text-xs text-rh-muted space-y-2">
-                <RefreshCw className="w-5 h-5 animate-spin mx-auto text-rh-muted" aria-hidden="true" />
-                <p>Loading agent runs...</p>
+              // Designed loading state: skeleton rows shaped like the real rows, not a spinner.
+              <div className="p-3 space-y-3" role="status" aria-label="Loading agent runs">
+                <span className="sr-only">Loading agent runs...</span>
+                {[0, 1, 2, 3].map((i) => (
+                  <div key={i} className="space-y-1.5">
+                    <div className="flex items-center gap-2">
+                      <span className="rh-skeleton block h-3 w-[58%]" />
+                      <span className="rh-skeleton ml-auto h-4 w-16 shrink-0 rounded-full" />
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="rh-skeleton block h-2.5 w-[34%]" />
+                      <span className="rh-skeleton ml-auto h-3 w-12 shrink-0" />
+                    </div>
+                    <span className="rh-skeleton block h-2.5 w-[72%]" />
+                  </div>
+                ))}
               </div>
             ) : listError ? (
-              <div className="p-6 text-center text-xs text-rh-nogo space-y-1" role="alert">
-                <p className="font-semibold">Could not load agent runs</p>
-                <p className="text-xs break-words">{listError}</p>
-                <p className="text-rh-muted">Check that the backend is reachable, then press Refresh.</p>
+              <div className="p-3" role="alert">
+                <div className="rh-empty">
+                  <p className="rh-rowmsg font-semibold">Could not load agent runs</p>
+                  <p className="rh-empty__detail break-words">{listError}</p>
+                  <p className="rh-empty__detail">Check that the backend is reachable, then press Refresh.</p>
+                </div>
               </div>
             ) : filteredRuns.length === 0 ? (
-              <div className="p-6 text-center text-xs text-rh-muted">
-                <p className="font-semibold text-rh-text">{runs.length === 0 ? "No agent runs yet" : "No runs match these filters"}</p>
-                <p className="mt-1 text-xs">
-                  {runs.length === 0
-                    ? "Start a swarm in Agent Studio and it will appear here."
-                    : "Clear the search box or choose All to see every run."}
-                </p>
+              <div className="p-3">
+                <div className="rh-empty">
+                  <p className="rh-empty__title">{runs.length === 0 ? "No agent runs yet" : "No runs match these filters"}</p>
+                  <p className="rh-empty__detail">
+                    {runs.length === 0
+                      ? "Start a swarm in Agent Studio and it will appear here."
+                      : "Clear the search box or choose All to see every run."}
+                  </p>
+                </div>
               </div>
             ) : (
               filteredRuns.map((run) => {
                 const isSelected = selectedRunId === run.id;
-                const dateStr = run.started_at ? new Date(run.started_at).toLocaleString() : "Unknown";
+                // Human age from the shared `now` tick; the absolute stamp goes in the title. The
+                // record carries no finish timestamp, so no duration is claimed for a finished run.
+                const startedMs = isoMs(run.started_at);
+                const startedAge = startedMs === null ? "unknown" : formatAge(nowMs - startedMs);
                 // Backend-reported values only; a run without them shows "not evaluated".
                 const gate = ledgerVerdict(run.evidence_ledger) ?? normalizeVerdict(run.gate_verdict);
                 const rawReadiness = ledgerScore(run.evidence_ledger) ?? numOrNull(run.readiness_score);
@@ -521,26 +579,32 @@ export function AgentHistoryView({ onLoadRunInStudio, onRetestCase, onBackToStud
                   <div
                     key={run.id}
                     className={`rh-lazy-row rh-lazy-row--tall border-l-2 transition-colors ${
-                      isSelected ? "bg-rh-raised border-l-rh-primary" : "border-l-transparent hover:bg-rh-raised"
+                      (run.error ?? "").trim() || runLifecycle(run) === "failed"
+                        ? "bg-rh-nogo/10 border-l-rh-nogo"
+                        : active
+                          ? "bg-rh-primary/10 border-l-rh-primary"
+                          : isSelected
+                            ? "bg-rh-raised border-l-rh-primary"
+                            : "border-l-transparent hover:bg-rh-raised"
                     }`}
                   >
                     <button
                       type="button"
                       onClick={() => setSelectedRunId(run.id ?? null)}
                       aria-current={isSelected ? "true" : undefined}
-                      className={`block w-full text-left px-3.5 pt-3 pb-2 cursor-pointer focus-visible:-outline-offset-2 ${FOCUS}`}
+                      className={`block w-full text-left pl-3 pr-2 pt-2.5 pb-1.5 cursor-pointer focus-visible:-outline-offset-2 ${FOCUS}`}
                     >
                       <span className="flex items-start justify-between gap-2">
                         <span className="block min-w-0 flex-1">
                           <span className="flex items-center gap-1.5">
                             <Radar className="w-3.5 h-3.5 text-rh-muted shrink-0" aria-hidden="true" />
-                            <span className="block text-xs font-semibold text-rh-text font-mono truncate" title={run.target}>
+                            <span className="block text-ui font-semibold text-rh-text font-mono truncate" title={run.target}>
                               {run.target}
                             </span>
                           </span>
-                          <span className="flex items-center gap-2 mt-1.5">
-                            <span className="text-xs text-rh-muted font-mono">#{(run.id ?? "").slice(-8)}</span>
-                            <span className="text-xs px-1.5 py-0.5 rounded-[6px] bg-rh-bg text-rh-muted">
+                          <span className="flex items-center gap-1.5 mt-1 min-w-0">
+                            <span className="text-micro text-rh-muted font-mono tnum">#{(run.id ?? "").slice(-8)}</span>
+                            <span className="rh-type" title="Run profile">
                               {run.profile || "profile unknown"}
                             </span>
                           </span>
@@ -575,19 +639,29 @@ export function AgentHistoryView({ onLoadRunInStudio, onRetestCase, onBackToStud
                         failed: <code>{run.error?.trim()}</code>
                       </p>
                     ) : null}
-                    <div className="mx-3.5 mb-3 pt-2 border-t border-rh-line flex flex-col gap-2 text-xs text-rh-muted">
+                    <div className="pl-3 pr-2 mb-2 pt-1.5 border-t border-rh-line flex flex-col gap-1.5 text-xs text-rh-muted">
+                      {/* Fact line: mono tabular values, each with its absolute/why in `title`. */}
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
                         <RunStatusMarker status={run.status} />
-                        <span className="flex items-center gap-1 tabular-nums">
-                          <Clock className="w-3.5 h-3.5" aria-hidden="true" />
-                          {dateStr}
+                        <span className="inline-flex items-center gap-1 font-mono text-xs tnum">
+                          <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          <span title={`Started ${absoluteWord(run.started_at)}; no finish timestamp is recorded`}>
+                            {startedAge}
+                          </span>
                         </span>
-                        <span className="tabular-nums">{routesCount} routes · {casesCount} tests</span>
+                        <span
+                          className="font-mono text-xs tnum"
+                          title={`${routesCount} routes discovered · ${casesCount} cases in the plan`}
+                        >
+                          {routesCount} routes · {casesCount} tests
+                        </span>
                         {run.requester_ip && (
-                          <span className="font-mono hidden md:inline">{run.requester_ip}</span>
+                          <span className="font-mono text-xs hidden md:inline" title="Requester egress IP">
+                            {run.requester_ip}
+                          </span>
                         )}
                         {defectsCount > 0 && (
-                          <span className="px-1.5 py-0.5 rounded-[6px] bg-rh-cond/15 text-rh-cond text-xs font-semibold tabular-nums">
+                          <span className="rh-type rh-type--cond tnum" title="Triaged defects">
                             {defectsCount} defects
                           </span>
                         )}
@@ -641,24 +715,39 @@ export function AgentHistoryView({ onLoadRunInStudio, onRetestCase, onBackToStud
         <div className="flex-1 flex flex-col bg-rh-bg min-h-0 min-w-0 overflow-y-auto">
           {!selectedRunId ? (
             <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-rh-muted">
-              <Bot className="w-12 h-12 text-rh-muted mb-3 stroke-[1.5]" aria-hidden="true" />
-              <h3 className="text-base font-semibold text-rh-text">Select a run to inspect it</h3>
-              <p className="text-xs text-rh-muted max-w-sm mt-1">
-                Pick a run on the left to see its test scenarios, reproduction cURL commands, discovered routes and the evidence ledger you sign off.
-              </p>
+              <div className="rh-empty max-w-lg w-full">
+                <Bot className="w-10 h-10 stroke-[1.5]" aria-hidden="true" />
+                <h3 className="rh-empty__title">Select a run to inspect it</h3>
+                <p className="rh-empty__detail">
+                  Pick a run on the left to see its test scenarios, reproduction cURL commands, discovered routes and
+                  the evidence ledger you sign off.
+                </p>
+              </div>
+            </div>
+          ) : !selectedRun && detailError ? (
+            <div className="p-6 max-w-6xl w-full mx-auto" role="alert">
+              <div className="rh-empty">
+                <p className="rh-rowmsg font-semibold">Could not load this run</p>
+                <p className="rh-empty__detail break-words">{detailError}</p>
+                <p className="rh-empty__detail">Pick another run, or press Refresh to try again.</p>
+              </div>
             </div>
           ) : !selectedRun ? (
-            <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-xs">
-              {detailError ? (
-                <div className="max-w-md space-y-1" role="alert">
-                  <p className="text-rh-nogo break-words">{detailError}</p>
-                  <p className="text-rh-muted">Pick another run, or press Refresh to try again.</p>
-                </div>
-              ) : (
-                <p className="text-rh-muted flex items-center gap-2">
-                  <RefreshCw className="w-4 h-4 animate-spin" aria-hidden="true" /> Loading run details...
-                </p>
-              )}
+            // Designed loading state for the inspector: skeleton blocks, not a centred spinner.
+            <div className="p-6 max-w-6xl w-full mx-auto space-y-3" role="status" aria-label="Loading run details">
+              <span className="sr-only">Loading run details...</span>
+              <div className="flex gap-2">
+                <span className="rh-skeleton h-5 w-24 rounded-full" />
+                <span className="rh-skeleton h-5 w-28 rounded-full" />
+              </div>
+              <span className="rh-skeleton block h-5 w-[52%]" />
+              <span className="rh-skeleton block h-3 w-[38%]" />
+              <span className="rh-skeleton block h-16 w-full" />
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
+                {[0, 1, 2, 3].map((i) => (
+                  <span key={i} className="rh-skeleton block h-20" />
+                ))}
+              </div>
             </div>
           ) : (
             <div className="p-6 space-y-5 max-w-6xl w-full mx-auto">
@@ -669,12 +758,8 @@ export function AgentHistoryView({ onLoadRunInStudio, onRetestCase, onBackToStud
                     <div className="flex items-center gap-2 flex-wrap">
                       <RunStatusBadge status={selectedRun.status} />
                       {!selectedActive && <VerdictBadge verdict={selectedVerdict} />}
-                      <span className="text-xs px-2 py-0.5 rounded-[6px] bg-rh-raised text-rh-muted font-medium">
-                        4-agent QA swarm
-                      </span>
-                      <span className="text-xs px-2 py-0.5 rounded-[6px] bg-rh-raised text-rh-muted font-medium">
-                        Profile: {selectedRun.profile || "unknown"}
-                      </span>
+                      <span className="rh-type">4-agent QA swarm</span>
+                      <span className="rh-type">Profile {selectedRun.profile || "unknown"}</span>
                     </div>
 
                     <h3 className="text-lg font-semibold text-rh-text break-all flex items-center gap-2 font-mono">
@@ -690,25 +775,39 @@ export function AgentHistoryView({ onLoadRunInStudio, onRetestCase, onBackToStud
                       </button>
                     </h3>
 
-                    <div className="flex items-center gap-x-4 gap-y-1 text-xs text-rh-muted flex-wrap">
-                      <span className="flex items-center gap-1">
-                        Run ID
-                        <span className="font-mono text-rh-text break-all">{selectedRun.id}</span>
-                        <button
-                          type="button"
-                          onClick={() => handleCopy(selectedId, "id")}
-                          className={`text-rh-muted hover:text-rh-text cursor-pointer p-1 rounded-[6px] ${FOCUS}`}
-                          title="Copy run ID"
-                          aria-label="Copy run ID"
-                        >
-                          {copiedId === "id" ? <Check className="w-3.5 h-3.5 text-rh-go" aria-hidden="true" /> : <Copy className="w-3.5 h-3.5" aria-hidden="true" />}
-                        </button>
-                      </span>
-                      <span className="tabular-nums">Started {selectedRun.started_at ? new Date(selectedRun.started_at).toLocaleString() : "-"}</span>
-                      <span className="flex items-center gap-1.5">
-                        <Cpu className="w-3.5 h-3.5" aria-hidden="true" />
-                        {selectedRun.model || "model not reported"} · {selectedRun.provider || "provider not reported"}
-                      </span>
+                    <div className="max-w-xl">
+                      <div className="rh-kv">
+                        <span className="rh-kv__k shrink-0">Run ID</span>
+                        <span className="rh-kv__v flex items-center gap-1 justify-end">
+                          <span className="break-all">{selectedRun.id}</span>
+                          <button
+                            type="button"
+                            onClick={() => handleCopy(selectedId, "id")}
+                            className={`text-rh-muted hover:text-rh-text cursor-pointer p-1 rounded-[6px] shrink-0 ${FOCUS}`}
+                            title="Copy run ID"
+                            aria-label="Copy run ID"
+                          >
+                            {copiedId === "id" ? <Check className="w-3.5 h-3.5 text-rh-go" aria-hidden="true" /> : <Copy className="w-3.5 h-3.5" aria-hidden="true" />}
+                          </button>
+                        </span>
+                      </div>
+                      <div className="rh-kv">
+                        <span className="rh-kv__k shrink-0">Started</span>
+                        <span className="rh-kv__v" title={absoluteWord(selectedRun.started_at)}>
+                          {selectedRun.started_at
+                            ? `${absoluteWord(selectedRun.started_at)} · ${formatAge(nowMs - (isoMs(selectedRun.started_at) ?? nowMs))}`
+                            : "not recorded"}
+                        </span>
+                      </div>
+                      <div className="rh-kv">
+                        <span className="rh-kv__k shrink-0">Model</span>
+                        <span className="rh-kv__v">
+                          <span className="inline-flex items-center gap-1.5 justify-end">
+                            <Cpu className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            {selectedRun.model || "model not reported"} · {selectedRun.provider || "provider not reported"}
+                          </span>
+                        </span>
+                      </div>
                     </div>
                   </div>
                   {selectedActive && (

@@ -7,8 +7,6 @@ import {
   Plus,
   ShieldCheck,
   AlertTriangle,
-  XCircle,
-  CheckCircle2,
   FileCode2,
   Download,
   ExternalLink,
@@ -20,7 +18,6 @@ import {
   Maximize2,
   X,
   FileText,
-  Clock,
   Layers,
   GitBranch,
   Box,
@@ -31,6 +28,7 @@ import type { ScanSummary, ScanDetail } from "@/types/scans";
 import { TimeRangeFilter, useNowTick, withinTimeRange, type TimeRangeId } from "./TimeRangeFilter";
 import { TONE_LETTER, severityTone, toneChipClasses } from "@/lib/tone";
 import { ViewSubbar } from "./ViewSubbar";
+import { formatAge } from "./ui";
 import type { SectionTask } from "@/types/sectionQueue";
 import { apiRequest, notify, useApiTokenVersion } from "@/lib/api";
 import { copyTextSafely } from "@/lib/clipboard";
@@ -42,6 +40,53 @@ interface ScansHistoryViewProps {
   onSelectTarget?: (target: string) => void;
 }
 
+/**
+ * Display order for the sessions list. Only `recent` (the backend's own order: newest run id first)
+ * and orders over fields the list response already carries; no sort reads a field the API did not
+ * send, so a sort can never invent a value.
+ */
+type ListSortId = "recent" | "oldest" | "findings" | "verdict";
+
+const LIST_SORTS: ReadonlyArray<{ id: ListSortId; label: string }> = [
+  { id: "recent", label: "Newest" },
+  { id: "oldest", label: "Oldest" },
+  { id: "findings", label: "Most findings" },
+  { id: "verdict", label: "Verdict" },
+];
+
+/** Verdict rank for the "Verdict" sort: worst first, unknown last. Display-only ordering. */
+const VERDICT_RANK: Record<string, number> = { FAIL: 0, WARN: 1, PASS: 2 };
+
+/** Epoch ms for a backend timestamp, or null when it is missing or unparseable. */
+function isoMs(iso: string | undefined | null): number | null {
+  if (!iso) return null;
+  const t = Date.parse(iso);
+  return Number.isFinite(t) ? t : null;
+}
+
+/** Elapsed wall time of a finished run, in ms; null until the backend reports `finished`. */
+function elapsedMs(started: string | undefined, finished: string | undefined): number | null {
+  const a = isoMs(started);
+  const b = isoMs(finished);
+  if (a === null || b === null || b < a) return null;
+  return b - a;
+}
+
+/** 4px-rhythm duration word: `12m 22s`, `2.4s`, `—` when a bound is unknown (never a fake 0). */
+function durationWord(ms: number | null): string {
+  if (ms === null) return "—";
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m ${String(s % 60).padStart(2, "0")}s`;
+  return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
+}
+
+/** Absolute local time for a `title` tooltip; the honest word when the stamp is missing. */
+function absoluteWord(iso: string | undefined | null): string {
+  const t = isoMs(iso);
+  return t === null ? "no timestamp recorded" : new Date(t).toLocaleString();
+}
 export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
   const [scans, setScans] = useState<ScanSummary[]>([]);
   const [selectedScanId, setSelectedScanId] = useState<string | null>(null);
@@ -57,6 +102,9 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
   const [timeRange, setTimeRange] = useState<TimeRangeId>("all");
   const nowMs = useNowTick();
   const [kindFilter, setKindFilter] = useState<string>("ALL");
+  // Display order only, over fields the list response already carries. "recent" leaves the array in
+  // the order the backend sent it (newest run id first), which is what the view did before.
+  const [listSort, setListSort] = useState<ListSortId>("recent");
   const [activeTab, setActiveTab] = useState<"findings" | "checks" | "raw">("findings");
   const [severityFilter, setSeverityFilter] = useState<string>("ALL");
   const [categoryFilter, setCategoryFilter] = useState<string>("ALL");
@@ -242,7 +290,7 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
   };
 
   const filteredScans = useMemo(() => {
-    return scans.filter((s) => {
+    const matched = scans.filter((s) => {
       if (verdictFilter !== "ALL" && s.verdict !== verdictFilter) return false;
       if (kindFilter !== "ALL" && s.kind !== kindFilter) return false;
       if (!withinTimeRange(s.started, timeRange, nowMs)) return false;
@@ -254,7 +302,26 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
       }
       return true;
     });
-  }, [scans, verdictFilter, kindFilter, timeRange, nowMs, searchQuery]);
+
+    // Ordering is display-only. "Newest" is a no-op: the list endpoint already returns the newest
+    // run first, so the default view keeps the backend's order exactly as it did before.
+    if (listSort !== "recent") {
+      const rank = (verdict: string) => VERDICT_RANK[String(verdict).toUpperCase()] ?? 9;
+      matched.sort((a, b) => {
+        switch (listSort) {
+          case "oldest":
+            return (isoMs(a.started) ?? 0) - (isoMs(b.started) ?? 0);
+          case "findings":
+            return (b.findings_count ?? 0) - (a.findings_count ?? 0);
+          case "verdict":
+            return rank(a.verdict) - rank(b.verdict) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+          default:
+            return 0;
+        }
+      });
+    }
+    return matched;
+  }, [scans, verdictFilter, kindFilter, timeRange, nowMs, searchQuery, listSort]);
 
   const filteredFindings = useMemo(() => {
     if (!selectedScanDetail?.findings) return [];
@@ -285,36 +352,6 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
     }
     return Array.from(set);
   }, [selectedScanDetail]);
-
-  const getVerdictBadge = (verdict: string) => {
-    const chip = "inline-flex items-center gap-1 px-2 py-0.5 text-xs font-semibold whitespace-nowrap";
-    switch (verdict) {
-      case "PASS":
-        return (
-          <span className={`${chip} ${toneChipClasses("go")}`}>
-            <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" /> Pass
-          </span>
-        );
-      case "WARN":
-        return (
-          <span className={`${chip} ${toneChipClasses("cond")}`}>
-            <AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" /> Warn
-          </span>
-        );
-      case "FAIL":
-        return (
-          <span className={`${chip} ${toneChipClasses("nogo")}`}>
-            <XCircle className="w-3.5 h-3.5" aria-hidden="true" /> Fail
-          </span>
-        );
-      default:
-        return (
-          <span className={`${chip} ${toneChipClasses("neutral")}`}>
-            {verdict ? verdict.charAt(0).toUpperCase() + verdict.slice(1).toLowerCase() : "Unknown"}
-          </span>
-        );
-    }
-  };
 
   const getSeverityBadge = (severity?: string) => {
     const s = (severity || "low").toLowerCase();
@@ -394,17 +431,26 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
       <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
         {/* Sessions list */}
         <div className="h-[45%] max-h-[45%] lg:h-auto lg:max-h-none lg:w-80 xl:w-96 border-b lg:border-b-0 lg:border-r border-rh-line bg-rh-surface flex flex-col shrink-0 min-h-0 min-w-0">
-          <div className="p-3 border-b border-rh-line space-y-2.5 shrink-0">
+          {/* Panel head (comp `.panel__head`): title + count chip + spacer + the one control. */}
+          <div className="flex items-center gap-2 border-b border-rh-line px-3 h-9 shrink-0">
+            <h2 className="text-ui font-semibold text-rh-text truncate">Sessions</h2>
+            <span className="rh-type tnum" title={`${filteredScans.length} of ${scans.length} sessions shown`}>
+              {filteredScans.length}/{scans.length}
+            </span>
+            <div className="flex-1" />
             <button
               type="button"
               id="btn-quick-new-scan"
               onClick={() => setShowScanModal(true)}
-              className={`w-full py-1.5 px-3 rounded-[6px] bg-rh-raised hover:bg-rh-line text-rh-text text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer ${focusRing}`}
+              className={`inline-flex min-h-11 items-center gap-1.5 rounded-[6px] bg-rh-raised hover:bg-rh-line text-rh-text text-xs font-semibold px-2.5 transition-colors cursor-pointer sm:min-h-7 ${focusRing}`}
+              title="Start a repository scan"
             >
               <Plus className="w-3.5 h-3.5" aria-hidden="true" />
               <span>New repository scan</span>
             </button>
+          </div>
 
+          <div className="p-3 border-b border-rh-line space-y-2 shrink-0">
             <div className="relative">
               <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-rh-muted" aria-hidden="true" />
               <input
@@ -428,7 +474,7 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
                   key={v}
                   onClick={() => setVerdictFilter(v)}
                   aria-pressed={verdictFilter === v}
-                  className={`flex-1 py-1 text-xs rounded-[6px] transition-colors text-center cursor-pointer ${focusRing} ${
+                  className={`flex-1 min-h-11 text-xs rounded-[6px] transition-colors text-center cursor-pointer sm:min-h-0 sm:py-1 ${focusRing} ${
                     verdictFilter === v
                       ? "bg-rh-raised text-rh-text font-semibold"
                       : "text-rh-muted hover:text-rh-text hover:bg-rh-raised"
@@ -441,62 +487,128 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
 
             <TimeRangeFilter value={timeRange} onChange={setTimeRange} idPrefix="scans" />
 
-            <div
-              role="group"
-              aria-label="Filter by scan type"
-              className="flex items-center gap-1 text-xs text-rh-muted overflow-x-auto pb-0.5"
-            >
-              <span className="pl-0.5">Type:</span>
-              {(["ALL", "repo", "image", "host"] as const).map((k) => (
-                <button
-                  type="button"
-                  key={k}
-                  onClick={() => setKindFilter(k)}
-                  aria-pressed={kindFilter === k}
-                  className={`px-2 py-1 rounded-[6px] text-xs cursor-pointer transition-colors ${focusRing} ${
-                    kindFilter === k
-                      ? "bg-rh-raised text-rh-text font-semibold"
-                      : "hover:bg-rh-raised text-rh-muted"
-                  }`}
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+              <div
+                role="group"
+                aria-label="Filter by scan type"
+                className="flex items-center gap-1 text-xs text-rh-muted overflow-x-auto"
+              >
+                <span className="pl-0.5">Type:</span>
+                {(["ALL", "repo", "image", "host"] as const).map((k) => (
+                  <button
+                    type="button"
+                    key={k}
+                    onClick={() => setKindFilter(k)}
+                    aria-pressed={kindFilter === k}
+                    className={`px-2 min-h-11 rounded-[6px] text-xs cursor-pointer transition-colors sm:min-h-0 sm:py-1 ${focusRing} ${
+                      kindFilter === k
+                        ? "bg-rh-raised text-rh-text font-semibold"
+                        : "hover:bg-rh-raised text-rh-muted"
+                    }`}
+                  >
+                    {k === "ALL" ? "All" : sentence(k)}
+                  </button>
+                ))}
+              </div>
+
+              {/* Display order over fields the list already carries; see LIST_SORTS. */}
+              <label className="flex items-center gap-1.5 text-xs text-rh-muted ml-auto">
+                <span>Order</span>
+                <select
+                  aria-label="Order scan sessions"
+                  value={listSort}
+                  onChange={(e) => setListSort(e.target.value as ListSortId)}
+                  className={`bg-rh-bg border border-rh-line rounded-[6px] px-2 py-1 text-xs text-rh-text cursor-pointer ${focusRing}`}
                 >
-                  {k === "ALL" ? "All" : sentence(k)}
-                </button>
-              ))}
+                  {LIST_SORTS.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
             </div>
+
           </div>
 
           <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-rh-line">
+            {/* Micro header row (comp `th`): the same columns the body rows use, in the same order,
+                inside the scroll container and sticky so it stays aligned with them. */}
+            {!isLoadingList && !listError && filteredScans.length > 0 ? (
+              <div className="sticky top-0 z-10 hidden sm:flex items-center gap-2 border-l-2 border-l-transparent bg-rh-surface pl-3 pr-2 py-2 text-micro font-semibold uppercase tracking-[0.07em] text-rh-muted">
+                <span className="flex-1 min-w-0">Session</span>
+                <span className="w-[70px] shrink-0 text-right">Verdict</span>
+                <span className="w-[44px] shrink-0 text-right" title="Findings recorded by this run">
+                  Find
+                </span>
+                <span className="w-[58px] shrink-0 text-right" title="Elapsed wall time from start to finish">
+                  Dur.
+                </span>
+                <span className="w-[60px] shrink-0 text-right" title="When the run finished">
+                  Done
+                </span>
+                <span className="w-11 shrink-0" aria-hidden="true" />
+              </div>
+            ) : null}
+
             {isLoadingList && scans.length === 0 ? (
-              <div className="p-6 text-center text-xs text-rh-muted space-y-2">
-                <RefreshCw className="w-5 h-5 animate-spin mx-auto text-rh-muted" aria-hidden="true" />
-                <p>Loading scan sessions...</p>
+              // Designed loading state: skeleton rows in the same columns as the real body, not a spinner.
+              <div className="p-3 space-y-2.5" role="status" aria-label="Loading scan sessions">
+                <span className="sr-only">Loading scan sessions...</span>
+                {[0, 1, 2, 3, 4].map((i) => (
+                  <div key={i} className="flex items-center gap-2">
+                    <div className="flex-1 min-w-0 space-y-1.5">
+                      <span className="rh-skeleton block h-3 w-[62%]" />
+                      <span className="rh-skeleton block h-2.5 w-[38%]" />
+                    </div>
+                    <span className="rh-skeleton h-4 w-[60px] shrink-0 rounded-full" />
+                    <span className="rh-skeleton h-3 w-[44px] shrink-0" />
+                    <span className="rh-skeleton h-3 w-[48px] shrink-0" />
+                  </div>
+                ))}
               </div>
             ) : listError ? (
-              <div className="p-6 text-center text-xs space-y-1" role="alert">
-                <p className="font-semibold text-rh-nogo">Could not load scans</p>
-                <p className="text-rh-muted break-words">{listError}</p>
-                <p className="text-rh-muted">Select Refresh to try again.</p>
+              // Same shape as a failed row (failure ink + code), but it owns the empty list.
+              <div className="p-3" role="alert">
+                <div className="rh-empty">
+                  <p className="rh-rowmsg font-semibold">Could not load scans</p>
+                  <p className="rh-empty__detail break-words text-rh-muted">{listError}</p>
+                  <p className="rh-empty__detail">Select Refresh to try again.</p>
+                </div>
               </div>
             ) : filteredScans.length === 0 ? (
-              <div className="p-6 text-center text-xs text-rh-muted">
-                {scans.length === 0 ? (
-                  <>
-                    <p className="font-semibold text-rh-text">No scan sessions yet</p>
-                    <p className="mt-1">Select Scan repository to run your first static analysis.</p>
-                  </>
-                ) : (
-                  <>
-                    <p className="font-semibold text-rh-text">No scans match these filters</p>
-                    <p className="mt-1">Clear the search text or set the verdict and type filters back to All.</p>
-                  </>
-                )}
+              <div className="p-3">
+                <div className="rh-empty">
+                  <p className="rh-empty__title">{scans.length === 0 ? "No scan sessions yet" : "No scans match these filters"}</p>
+                  <p className="rh-empty__detail">
+                    {scans.length === 0
+                      ? "Select Scan repository to run your first static analysis."
+                      : "Clear the search text or set the verdict and type filters back to All."}
+                  </p>
+                  {scans.length === 0 ? (
+                    <span className="rh-empty__actions">
+                      <button
+                        type="button"
+                        onClick={() => setShowScanModal(true)}
+                        className={`inline-flex min-h-11 items-center gap-1.5 rounded-[6px] bg-rh-primary hover:bg-rh-primary-hover text-rh-bg text-xs font-semibold px-3 transition-colors cursor-pointer sm:min-h-8 ${focusRing}`}
+                      >
+                        <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Scan repository</span>
+                      </button>
+                    </span>
+                  ) : null}
+                </div>
               </div>
             ) : (
               filteredScans.map((scan) => {
                 const isSelected = selectedScanId === scan.id;
-                const dateStr = scan.started ? new Date(scan.started).toLocaleString() : "Unknown";
                 const isGit = scan.target.includes("github.com") || scan.target.includes("git:");
                 const displayName = scan.target.replace(/^git:/, "").replace(/^https?:\/\//, "");
+                const elapsed = elapsedMs(scan.started, scan.finished);
+                // Human age comes from the shared `now` tick; the absolute stamp lives in the title.
+                const stampMs = isoMs(scan.finished) ?? isoMs(scan.started);
+                const finishedAge = stampMs === null ? "unknown" : formatAge(nowMs - stampMs);
+                const finishedTitle = `${scan.finished ? "Finished" : "Started"} ${absoluteWord(scan.finished ?? scan.started)}`;
 
                 return (
                   <div
@@ -512,29 +624,44 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
                         setSelectedScanId(scan.id);
                       }
                     }}
-                    className={`rh-lazy-row px-3.5 py-3 cursor-pointer transition-colors border-l-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-rh-primary ${
-                      isSelected ? "bg-rh-raised border-l-rh-primary" : "border-l-transparent hover:bg-rh-raised"
+                    className={`rh-lazy-row cursor-pointer transition-colors border-l-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-rh-primary ${
+                      scan.state === "error"
+                        ? "bg-rh-nogo/10 border-l-rh-nogo"
+                        : scan.state === "running"
+                          ? "bg-rh-primary/10 border-l-rh-primary"
+                          : isSelected
+                            ? "bg-rh-raised border-l-rh-primary"
+                            : "border-l-transparent hover:bg-rh-raised"
                     }`}
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0 flex-1">
+                    {/* Data row: one --rh-row-h track, columns in the order the header row declares. */}
+                    <div
+                      className="flex items-center gap-2 pl-3 pr-2"
+                      style={{ minHeight: "var(--rh-row-h)" }}
+                    >
+                      <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-1.5">
                           {isGit ? (
                             <GitBranch className="w-3.5 h-3.5 text-rh-muted shrink-0" aria-hidden="true" />
                           ) : (
                             <Box className="w-3.5 h-3.5 text-rh-muted shrink-0" aria-hidden="true" />
                           )}
-                          <h3 className="text-sm font-semibold text-rh-text truncate" title={scan.target}>
+                          <h3 className="text-ui font-semibold text-rh-text truncate" title={scan.target}>
                             {displayName}
                           </h3>
                         </div>
-                        <div className="flex items-center gap-2 mt-1.5 flex-wrap">
-                          <span className="text-xs text-rh-muted font-mono">#{scan.id.slice(-8)}</span>
-                          <span className="text-xs px-1.5 py-0.5 rounded-[6px] bg-rh-bg text-rh-muted">{scan.kind}</span>
-                          <span className="text-xs px-1.5 py-0.5 rounded-[6px] bg-rh-bg text-rh-muted">{scan.profile}</span>
+                        <div className="flex items-center gap-1.5 mt-0.5 min-w-0">
+                          <span className="text-micro text-rh-muted font-mono">#{scan.id.slice(-8)}</span>
+                          <span className="rh-type" title="Scan kind">
+                            {scan.kind}
+                          </span>
+                          <span className="rh-type" title="Scan profile">
+                            {scan.profile}
+                          </span>
                         </div>
                       </div>
-                      <div className="shrink-0 flex flex-col items-end gap-1">
+
+                      <div className="w-[70px] shrink-0 flex justify-end">
                         {scan.state === "queued" ? (
                           // Queued has no verdict yet and no colour: the dashed hollow pill is the comp's only queue state.
                           <span className="rh-queued">Queued</span>
@@ -549,43 +676,81 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
                             error
                           </span>
                         ) : (
-                          getVerdictBadge(scan.verdict)
+                          summaryChip(scan.verdict, sentence(scan.verdict.toLowerCase()) || "Unknown")
                         )}
-                        <span className="text-xs text-rh-muted tabular-nums">{scan.findings_count} findings</span>
+                      </div>
+
+                      <div
+                        className="w-[44px] shrink-0 text-right font-mono text-xs tabular-nums"
+                        title={`${scan.findings_count} findings${
+                          scan.hard_fail_count > 0 ? `, ${scan.hard_fail_count} critical` : ""
+                        }`}
+                      >
+                        {scan.findings_count > 0 ? (
+                          <span className={scan.hard_fail_count > 0 ? "text-rh-nogo" : "text-rh-text"}>
+                            {scan.findings_count}
+                          </span>
+                        ) : (
+                          <span className="text-rh-muted">0</span>
+                        )}
+                      </div>
+
+                      {/* No duration field on the list payload: derived from started..finished, em dash otherwise. */}
+                      <span
+                        className="w-[58px] shrink-0 text-right font-mono text-xs tabular-nums text-rh-muted"
+                        title={elapsed === null ? "No start and finish timestamp pair" : `Run took ${durationWord(elapsed)}`}
+                      >
+                        {durationWord(elapsed)}
+                      </span>
+
+                      <time
+                        className="w-[60px] shrink-0 text-right font-mono text-xs tabular-nums text-rh-muted block truncate"
+                        title={finishedTitle}
+                        dateTime={scan.finished ?? scan.started ?? undefined}
+                      >
+                        {finishedAge}
+                      </time>
+
+                      <div className="w-11 shrink-0 flex justify-end">
+                        <button
+                          type="button"
+                          onClick={(e) => handleDelete(scan.id, e)}
+                          className={`min-h-11 min-w-11 -mr-2 inline-flex items-center justify-center text-rh-muted hover:text-rh-nogo transition-colors rounded-[6px] cursor-pointer ${focusRing}`}
+                          title="Delete scan"
+                          aria-label={`Delete scan ${scan.id}`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
                       </div>
                     </div>
 
                     {scan.state === "error" ? (
                       // Inline reason instead of a banner: this row failed and the row says why. An
                       // empty reasons list is reported as unrecorded, never as a made-up reason.
-                      <div className="rh-rowmsg mt-2 min-w-0">
+                      <div className="rh-rowmsg pl-5 pb-2 min-w-0">
                         <span>failed:</span>
                         <code className="min-w-0 break-words">
-                          {scan.reasons && scan.reasons.length > 0 ? scan.reasons[0] : "no reason recorded by the backend"}
+                          {scan.reasons && scan.reasons.length > 0
+                            ? scan.reasons[0]
+                            : "no reason recorded by the backend"}
                         </code>
                       </div>
                     ) : null}
 
-                    <div className="flex items-center justify-between mt-2.5 pt-2 border-t border-rh-line text-xs text-rh-muted">
-                      <div className="flex items-center gap-1">
-                        <Clock className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span className="tabular-nums">{dateStr}</span>
-                      </div>
-                      <div className="flex items-center gap-1.5">
+                    {/* Second line, in the .rh-kv voice (muted caps label, mono tabular value right) but
+                        composed by hand so the row owns its padding: the facts that do not fit a 34px
+                        track. An exit code is deliberately absent - the list payload has no such field. */}
+                    <div className="flex items-baseline justify-between gap-3 py-1.5 pl-5 pr-3 border-t border-rh-line">
+                      <span className="rh-kv__k shrink-0">Started</span>
+                      <div className="flex items-center gap-2 min-w-0 flex-wrap justify-end">
                         {scan.hard_fail_count > 0 && (
-                          <span className="px-1.5 py-0.5 rounded-[6px] bg-rh-nogo/15 text-rh-nogo text-xs font-semibold tabular-nums">
+                          <span className="rh-type rh-type--nogo tnum" title="Hard failures (blocking)">
                             {scan.hard_fail_count} critical
                           </span>
                         )}
-                        <button
-                          type="button"
-                          onClick={(e) => handleDelete(scan.id, e)}
-                          className={`min-h-11 min-w-11 inline-flex items-center justify-center text-rh-muted hover:text-rh-nogo transition-colors p-1.5 rounded-[6px] cursor-pointer ${focusRing}`}
-                          title="Delete scan"
-                          aria-label={`Delete scan ${scan.id}`}
-                        >
-                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                        </button>
+                        <span className="rh-kv__v" title={absoluteWord(scan.started)}>
+                          {scan.started ? `${formatAge(nowMs - isoMs(scan.started)!)}${scan.finished ? ", done" : ""}` : "unknown"}
+                        </span>
                       </div>
                     </div>
                   </div>
@@ -662,30 +827,47 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
 
           {!selectedScanId ? (
             <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
-              <ShieldCheck className="w-10 h-10 text-rh-muted mb-3" aria-hidden="true" />
-              <h3 className="text-base font-semibold text-rh-text">Select a scan session</h3>
-              <p className="text-sm text-rh-muted max-w-sm mt-1">
-                Pick a session from the list to inspect its findings, security checks and generated SARIF or HTML
-                reports. No sessions yet? Start with a repository scan.
-              </p>
-              <button
-                type="button"
-                onClick={() => setShowScanModal(true)}
-                className={`mt-4 flex items-center gap-2 px-3.5 py-1.5 rounded-[6px] bg-rh-primary hover:bg-rh-primary-hover text-rh-bg text-xs font-semibold transition-colors cursor-pointer ${focusRing}`}
-              >
-                <Play className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
-                <span>Scan repository</span>
-              </button>
+              <div className="rh-empty max-w-lg w-full">
+                <ShieldCheck className="w-8 h-8 text-rh-muted" aria-hidden="true" />
+                <h3 className="rh-empty__title">Select a scan session</h3>
+                <p className="rh-empty__detail">
+                  Pick a session from the list to inspect its findings, security checks and generated SARIF or HTML
+                  reports. No sessions yet? Start with a repository scan.
+                </p>
+                <span className="rh-empty__actions">
+                  <button
+                    type="button"
+                    onClick={() => setShowScanModal(true)}
+                    className={`inline-flex min-h-11 items-center gap-2 px-3.5 rounded-[6px] bg-rh-primary hover:bg-rh-primary-hover text-rh-bg text-xs font-semibold transition-colors cursor-pointer ${focusRing}`}
+                  >
+                    <Play className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
+                    <span>Scan repository</span>
+                  </button>
+                </span>
+              </div>
             </div>
           ) : isLoadingDetail && !selectedScanDetail ? (
-            <div className="flex-1 flex items-center justify-center p-8" role="status" aria-label="Loading scan detail">
-              <RefreshCw className="w-6 h-6 animate-spin text-rh-muted" aria-hidden="true" />
+            // Designed loading state for the inspector: skeleton blocks, not a centred spinner.
+            <div className="p-6 max-w-6xl w-full mx-auto space-y-3" role="status" aria-label="Loading scan detail">
+              <span className="sr-only">Loading scan detail</span>
+              <span className="rh-skeleton block h-3.5 w-[42%]" />
+              <span className="rh-skeleton block h-5 w-[58%]" />
+              <div className="flex gap-2 pt-1">
+                <span className="rh-skeleton h-8 w-28 rounded-full" />
+                <span className="rh-skeleton h-8 w-24 rounded-md" />
+                <span className="rh-skeleton h-8 w-24 rounded-md" />
+              </div>
+              <span className="rh-skeleton block h-24 w-full" />
+              <span className="rh-skeleton block h-3 w-[70%]" />
+              <span className="rh-skeleton block h-3 w-[55%]" />
             </div>
           ) : detailError && !selectedScanDetail ? (
-            <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-xs gap-1" role="alert">
-              <p className="font-semibold text-rh-nogo text-sm">Could not load this scan</p>
-              <p className="max-w-md break-words text-rh-muted">{detailError}</p>
-              <p className="text-rh-muted">Pick the session again or select Refresh to retry.</p>
+            <div className="p-6 max-w-6xl w-full mx-auto" role="alert">
+              <div className="rh-empty">
+                <p className="rh-rowmsg font-semibold text-sm">Could not load this scan</p>
+                <p className="rh-empty__detail break-words">{detailError}</p>
+                <p className="rh-empty__detail">Pick the session again or select Refresh to retry.</p>
+              </div>
             </div>
           ) : selectedScanDetail ? (
             <div className="p-6 space-y-5 max-w-6xl w-full mx-auto">
@@ -694,14 +876,10 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
                 <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
                   <div className="space-y-1.5 min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-xs px-2 py-0.5 rounded-[6px] bg-rh-raised text-rh-text font-semibold">
-                        {sentence(selectedScanDetail.target.kind || "repo")} audit
-                      </span>
-                      <span className="text-xs px-2 py-0.5 rounded-[6px] bg-rh-raised text-rh-muted font-medium">
-                        Profile: {selectedScanDetail.profile}
-                      </span>
+                      <span className="rh-type">{sentence(selectedScanDetail.target.kind || "repo")} audit</span>
+                      <span className="rh-type">Profile {selectedScanDetail.profile}</span>
                       <span className="text-xs text-rh-muted">
-                        ID: <span className="font-mono">{selectedScanDetail.id}</span>
+                        ID: <span className="font-mono tabular-nums">{selectedScanDetail.id}</span>
                       </span>
                       <button
                         type="button"
@@ -744,17 +922,41 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
                       )}
                     </h2>
 
-                    <div className="flex items-center gap-4 text-xs text-rh-muted pt-1 flex-wrap tabular-nums">
-                      <span>Started: {selectedScanDetail.started ? new Date(selectedScanDetail.started).toLocaleString() : "-"}</span>
-                      {selectedScanDetail.finished && (
-                        <span>Finished: {new Date(selectedScanDetail.finished).toLocaleTimeString()}</span>
-                      )}
+                    {/* Timestamps: mono tabular value, human age in the row, absolute stamp in the title. */}
+                    <div className="pt-1 max-w-md">
+                      <div className="rh-kv">
+                        <span className="rh-kv__k shrink-0">Started</span>
+                        <span className="rh-kv__v">
+                          {selectedScanDetail.started ? absoluteWord(selectedScanDetail.started) : "not recorded"}
+                          <span className="text-rh-muted">
+                            {selectedScanDetail.started
+                              ? ` · ${formatAge(nowMs - (isoMs(selectedScanDetail.started) ?? nowMs))}`
+                              : ""}
+                          </span>
+                        </span>
+                      </div>
+                      <div className="rh-kv">
+                        <span className="rh-kv__k shrink-0">Finished</span>
+                        <span className="rh-kv__v">
+                          {selectedScanDetail.finished
+                            ? `${absoluteWord(selectedScanDetail.finished)} · ${formatAge(
+                                nowMs - (isoMs(selectedScanDetail.finished) ?? nowMs)
+                              )}`
+                            : "not finished yet"}
+                        </span>
+                      </div>
+                      <div className="rh-kv">
+                        <span className="rh-kv__k shrink-0">Duration</span>
+                        <span className="rh-kv__v">
+                          {durationWord(elapsedMs(selectedScanDetail.started, selectedScanDetail.finished))}
+                        </span>
+                      </div>
                     </div>
                   </div>
 
                   <div className="shrink-0 flex items-center gap-2 self-start">
                     <span className="text-xs text-rh-muted">Verdict:</span>
-                    {getVerdictBadge(selectedScanDetail.verdict)}
+                    {summaryChip(selectedScanDetail.verdict, sentence(String(selectedScanDetail.verdict).toLowerCase()) || "Unknown")}
                   </div>
                 </div>
 

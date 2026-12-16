@@ -110,6 +110,35 @@ describe("AgentHistoryView run statuses", () => {
     expect(screen.queryByText("Cancelling...")).toBeNull();
   });
 
+  it("shows the designed empty state when the backend has no runs", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ runs: [] }), { status: 200 })));
+    const { container } = render(<AgentHistoryView />);
+    // .rh-empty is the system's empty panel (dashed frame, honest why) - not a blank list. The
+    // inspector keeps its own .rh-empty on screen, so the list panel is found through its title.
+    const title = await screen.findByText("No agent runs yet");
+    const empty = title.closest(".rh-empty") as HTMLElement;
+    expect(empty).toBeTruthy();
+    expect(empty.textContent).toContain("Start a swarm in Agent Studio");
+    // And it stays empty: no row, no error, no leftover spinner.
+    expect(container.querySelector(".rh-lazy-row")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("reports an unreachable backend in the list instead of showing an empty list", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({ error: "connection refused" }), { status: 503 }))
+    );
+    const { container } = render(<AgentHistoryView />);
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Could not load agent runs");
+    expect(alert.querySelector(".rh-rowmsg")).toBeTruthy();
+    // Failure is never drawn as "no runs": the empty panel stays hidden while the error shows.
+    expect(container.querySelector(".rh-lazy-row")).toBeNull();
+    expect(alert.textContent).not.toContain("No agent runs yet");
+  });
+
   it("carries the long-list scroll class on the row wrapper itself", async () => {
     // Performance hook only (globals.css .rh-lazy-row*): a row far off-screen skips layout/paint.
     // The class must sit on the row wrapper - moving it inside the button would make the skip clip
