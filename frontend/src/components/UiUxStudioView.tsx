@@ -34,6 +34,45 @@ const BROWSER_OPTIONS = [
   { id: "webkit", label: "WebKit" },
 ] as const;
 
+/**
+ * Control styles for this view, in the comp 02 (`design-comps/02-graphite-refined`) discipline:
+ * one 4px rhythm, 5px control radius, one focus ring idiom (the global `:focus-visible` rule plus
+ * the `--rh-focus-offset` convention), mono where the text is a value. `min-h-11` reaches the 44px
+ * tap target on phones and `sm:min-h-0` hands the height back to the text rhythm above `sm`; the
+ * phone font size is 16px because iOS Safari zooms the page when a smaller field takes focus.
+ * These replace the per-field copies of the same classes; no behaviour is attached to them.
+ */
+const FOCUS = "focus-visible:outline-2 focus-visible:outline-rh-primary";
+const INPUT =
+  "w-full min-w-0 min-h-11 sm:min-h-0 rounded-sm border border-rh-line bg-rh-bg px-3 py-2 text-[16px] sm:text-ui text-rh-text placeholder:text-rh-muted transition-colors hover:border-rh-line-strong focus-visible:border-rh-primary " +
+  FOCUS;
+/** Field label above a control (comp `.field`): heading weight, never an uppercase kicker. */
+const FIELD_LABEL = "text-ui font-semibold text-rh-text";
+const BTN_PRIMARY = `inline-flex min-h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-sm bg-rh-primary px-4 text-ui font-semibold text-rh-bg transition-colors hover:bg-rh-primary-hover active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-0 sm:h-9 sm:py-0 ${FOCUS}`;
+const BTN_GHOST = `inline-flex min-h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-sm border border-rh-line bg-transparent px-3 py-2 text-xs font-semibold text-rh-muted transition-colors hover:bg-rh-hover hover:text-rh-text active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-0 sm:h-9 sm:py-0 ${FOCUS}`;
+
+/**
+ * Task/run lifecycle as the shared status vocabulary: a dot plus the word, so colour never carries
+ * the state alone (rule: saffron means "action / live", never a verdict). Queued cells take the
+ * dashed colourless pill. Lifecycle words are not verdicts, so no `.rh-vchip` is used here.
+ */
+function stateVocabulary(state: string): { dot: string; label: string; title: string } {
+  const s = state.toLowerCase();
+  if (s.includes("run") || s === "in_progress") {
+    return { dot: "rh-dot rh-dot--running", label: state, title: "The run is executing now" };
+  }
+  if (s === "queued" || s === "pending") {
+    return { dot: "rh-dot", label: state, title: "The task is waiting for its turn" };
+  }
+  if (s.includes("fail") || s.includes("error")) {
+    return { dot: "rh-dot rh-dot--nogo", label: state, title: "The task ended with an error" };
+  }
+  if (s.includes("cancel")) {
+    return { dot: "rh-dot rh-dot--cond", label: state, title: "The task was stopped before finishing" };
+  }
+  return { dot: "rh-dot rh-dot--go", label: state, title: "The task finished" };
+}
+
 export function UiUxStudioView({ initialTarget, onSelectTarget }: UiUxStudioViewProps) {
   // `initialTarget` is the app-wide target owned by page.tsx; `target` is this view's editable
   // field. They start identical (the old effect's first run wrote back the same string), then the
@@ -231,18 +270,29 @@ export function UiUxStudioView({ initialTarget, onSelectTarget }: UiUxStudioView
         count={uiUxQueue.loading ? undefined : uiUxQueue.queue.length + uiUxQueue.running.length}
         countNoun="task"
         aside={
-          <span className="inline-flex items-center gap-2 rounded-[6px] bg-rh-raised px-2 py-0.5 text-xs text-rh-text">
+          <span
+            className="inline-flex items-center gap-2 rounded-[6px] bg-rh-raised px-2 py-0.5 text-xs text-rh-text"
+            title={isRunning ? undefined : "No run started from this view yet"}
+          >
             <span
               className={`rh-dot ${
                 isRunning ? "rh-dot--running" : runState === "failed" ? "rh-dot--nogo" : "rh-dot--info"
               }`}
               aria-hidden="true"
             />
-            {isRunning ? `running (${runState || "running"})` : "idle"}
+            {/* The word and the dot travel together; the state value itself is mono + tabular. */}
+            {isRunning ? (
+              <>
+                <span>running</span>
+                <span className="rh-kv__v tnum">{runState || "running"}</span>
+              </>
+            ) : (
+              "idle"
+            )}
           </span>
         }
         actions={
-          <span className="rounded-[6px] bg-rh-primary/10 px-2 py-1 text-xs font-medium text-rh-primary">
+          <span className="rh-type" title="Models this view drives: Qwen3-VL rating and Playwright browsers">
             Qwen3-VL + Playwright
           </span>
         }
@@ -265,8 +315,8 @@ export function UiUxStudioView({ initialTarget, onSelectTarget }: UiUxStudioView
             <h1 className="min-w-0 break-words text-base font-semibold text-rh-text">UI & UX Testing</h1>
           </div>
 
-        <div className="flex flex-col gap-1.5">
-          <label htmlFor="uiux-target-url" className="text-ui font-medium text-rh-text">
+        <div className="flex flex-col gap-1">
+          <label htmlFor="uiux-target-url" className={FIELD_LABEL}>
             Target URL
           </label>
           <input
@@ -278,13 +328,14 @@ export function UiUxStudioView({ initialTarget, onSelectTarget }: UiUxStudioView
             placeholder="http://localhost:3000"
             spellCheck={false}
             /* min-h-11 = 44px tap target; 16px on phones only, because iOS Safari zooms the page when
-               a smaller field is focused. From sm: the field returns to the usual `text-ui` step. */
-            className="w-full min-w-0 min-h-11 rounded-sm border border-rh-line bg-rh-bg px-3 py-2 font-mono text-[16px] text-rh-text placeholder:text-rh-muted sm:min-h-0 sm:text-ui"
+               a smaller field is focused. From sm: the field returns to the usual `text-ui` step.
+               The value is a URL, so it is mono (comp: mono where the text is a value). */
+            className={`${INPUT} font-mono`}
           />
         </div>
 
-        <div className="flex flex-col gap-1.5">
-          <label htmlFor="uiux-profile" className="text-ui font-medium text-rh-text">
+        <div className="flex flex-col gap-1">
+          <label htmlFor="uiux-profile" className={FIELD_LABEL}>
             Profile
           </label>
           <select
@@ -292,7 +343,7 @@ export function UiUxStudioView({ initialTarget, onSelectTarget }: UiUxStudioView
             name="uiux-profile"
             value={profile}
             onChange={(e) => setProfile(e.target.value as "quick" | "standard" | "deep")}
-            className="w-full min-w-0 min-h-11 rounded-sm border border-rh-line bg-rh-bg px-3 py-2 text-[16px] text-rh-text sm:min-h-0 sm:text-ui"
+            className={`${INPUT} cursor-pointer`}
           >
             <option value="quick">Quick (smoke + responsive)</option>
             <option value="standard">Standard (visual, Lighthouse, VL)</option>
@@ -300,40 +351,42 @@ export function UiUxStudioView({ initialTarget, onSelectTarget }: UiUxStudioView
           </select>
         </div>
 
-        <fieldset className="flex flex-col gap-2">
-          <legend className="text-ui font-medium text-rh-text">Browsers</legend>
+        <fieldset className="flex min-w-0 flex-col gap-1">
+          {/* Group label above, chips below: the same field grammar as the selects — the label is a
+              heading-weight label, the choices are one segmented chip each (comp 02 chips). */}
+          <legend className={FIELD_LABEL}>Browsers</legend>
           {/* One engine per line at 390px (each stays a 44px target); the 3-up grid is the `sm` case. */}
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+          <div className="grid grid-cols-1 gap-1 sm:grid-cols-3">
             {BROWSER_OPTIONS.map((b) => {
               const checked = browsers.includes(b.id);
               return (
                 <label
                   key={b.id}
                   htmlFor={`uiux-browser-${b.id}`}
-                  className={`flex min-h-11 cursor-pointer items-center justify-center gap-1.5 rounded-sm border px-2 py-1.5 text-xs font-medium ${
+                  className={`flex min-h-11 cursor-pointer items-center justify-center gap-1.5 rounded-sm border px-2 py-1 text-xs font-medium transition-colors hover:bg-rh-hover ${
                     checked
-                      ? "border-rh-primary bg-rh-primary/10 text-rh-text"
-                      : "border-rh-line bg-rh-bg text-rh-muted"
-                  }`}
-                >
+                      ? "border-rh-primary/60 bg-rh-primary/12 text-rh-text"
+                      : "border-rh-line bg-rh-bg text-rh-muted hover:text-rh-text"
+                  }`}>
                   <input
                     id={`uiux-browser-${b.id}`}
                     name={`uiux-browser-${b.id}`}
                     type="checkbox"
                     checked={checked}
                     onChange={() => toggleBrowser(b.id)}
-                    className="h-3.5 w-3.5 accent-rh-primary"
+                    className="h-3.5 w-3.5 shrink-0 accent-rh-primary"
                   />
-                  <Globe className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{b.label}</span>
+                  <Globe className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  {/* Labels here are one word (browser names): never break them mid-word. */}
+                  <span className="min-w-0">{b.label}</span>
                 </label>
               );
             })}
           </div>
         </fieldset>
 
-        <div className="flex flex-col gap-1.5">
-          <label htmlFor="uiux-browser-engine" className="text-ui font-medium text-rh-text">
+        <div className="flex flex-col gap-1">
+          <label htmlFor="uiux-browser-engine" className={FIELD_LABEL}>
             Browser Engine
           </label>
           <select
@@ -341,16 +394,17 @@ export function UiUxStudioView({ initialTarget, onSelectTarget }: UiUxStudioView
             name="uiux-browser-engine"
             value={browserMode}
             onChange={(e) => setBrowserMode(e.target.value as "playwright" | "host_cdp")}
-            className="w-full min-w-0 min-h-11 rounded-sm border border-rh-line bg-rh-bg px-3 py-2 text-[16px] text-rh-text sm:min-h-0 sm:text-ui"
+            className={`${INPUT} cursor-pointer`}
           >
             <option value="playwright">Playwright (in-container)</option>
             <option value="host_cdp">Host Browser (CDP)</option>
           </select>
         </div>
 
-        <div className="flex flex-col gap-2.5 rounded-sm border border-rh-line bg-rh-bg p-3">
-          {/* Group label for the long option list inside the rail (comp 02 `.label`). */}
-          <span className="rh-eyebrow">What the run includes</span>
+        <div className="flex min-w-0 flex-col gap-2 rounded-sm border border-rh-line bg-rh-bg p-3">
+          {/* Group label above the option list: a heading-weight field label, not an uppercase kicker
+              (comp 02 bans eyebrows above headings; here the label heads a control group). */}
+          <span className={FIELD_LABEL}>What the run includes</span>
           <label htmlFor="uiux-toggle-lighthouse" className="flex min-h-11 cursor-pointer items-center justify-between gap-2 text-ui text-rh-text">
             <span className="min-w-0 break-words">Lighthouse audit (Perf, A11y, SEO)</span>
             <input
@@ -410,13 +464,15 @@ export function UiUxStudioView({ initialTarget, onSelectTarget }: UiUxStudioView
           </p>
         )}
 
+        {/* One primary action per group (comp: one saffron per group), the queue action sits
+            beside it as a ghost. Handlers, ids and disabled logic are unchanged. */}
         <div className="flex flex-col gap-2">
           <button
             id="btn-run-uiux"
             type="button"
             onClick={handleRun}
             disabled={isRunning}
-            className="inline-flex min-h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-sm bg-rh-primary px-4 text-sm font-semibold text-rh-bg hover:bg-rh-primary-hover disabled:cursor-not-allowed disabled:opacity-60"
+            className={BTN_PRIMARY}
           >
             {isRunning ? (
               <>
@@ -436,7 +492,7 @@ export function UiUxStudioView({ initialTarget, onSelectTarget }: UiUxStudioView
             type="button"
             onClick={() => void handleQueue()}
             disabled={isQueueing}
-            className="inline-flex min-h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-sm border border-rh-line bg-rh-bg px-3 py-2 text-xs font-semibold text-rh-text hover:bg-rh-raised disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-0 sm:h-9 sm:py-0"
+            className={BTN_GHOST}
           >
             {isQueueing ? (
               <>
@@ -490,32 +546,77 @@ export function UiUxStudioView({ initialTarget, onSelectTarget }: UiUxStudioView
         />
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rh-line pb-3">
-          <div className="min-w-0">
-            <h2 className="text-base font-semibold text-rh-text">UI & UX Audit Results</h2>
+          <div className="flex min-w-0 flex-col gap-1">
+            <h2 className="text-base font-semibold text-rh-text">UI &amp; UX Audit Results</h2>
             {activeRunId ? (
-              // The run this panel is showing is read-only metadata: kv rows, mono tabular id.
-              <div className="mt-1 flex flex-col">
+              // The run this panel is showing is read-only metadata: kv rows, mono tabular id,
+              // the state word carrying its own status dot.
+              <div className="flex flex-col">
                 <div className="rh-kv flex-wrap">
                   <span className="rh-kv__k">Run</span>
                   <span className="rh-kv__v tnum">{activeRunId}</span>
                 </div>
                 <div className="rh-kv flex-wrap">
                   <span className="rh-kv__k">State</span>
-                  <span className="rh-kv__v tnum">{runState ?? "loaded"}</span>
+                  <span
+                    className="inline-flex min-w-0 items-center justify-end gap-2"
+                    title={stateVocabulary(runState ?? "loaded").title}
+                  >
+                    <span className={stateVocabulary(runState ?? "loaded").dot} aria-hidden="true" />
+                    <span className="rh-kv__v tnum">{runState ?? "loaded"}</span>
+                  </span>
                 </div>
               </div>
             ) : (
+              // One quiet line while the empty state below carries the call to action.
               <p className="min-w-0 break-words text-xs text-rh-muted">
-                Run a UI &amp; UX test or select a completed run from History &amp; Reports to inspect Qwen3-VL ratings, Lighthouse gauges, and cross-browser diffs.
+                Nothing is measured until a run finishes: ratings, gauges and diffs appear here for the run you open.
               </p>
             )}
           </div>
         </div>
-        <UiUxAuditPanel
-          uiUxRating={audit.uiUxRating}
-          lighthouse={audit.lighthouse}
-          crossBrowser={audit.crossBrowser}
-        />
+        {activeRunId ? (
+          <UiUxAuditPanel
+            uiUxRating={audit.uiUxRating}
+            lighthouse={audit.lighthouse}
+            crossBrowser={audit.crossBrowser}
+          />
+        ) : (
+          /* Designed onboarding state (comp 02 `.rh-empty`): what is missing, why, and the one
+             action that fixes it. It renders nothing measured — an empty run listing is not zero
+             findings. The action duplicates handleRun with its own wording so the rail button
+             stays the single control the tests name. */
+          <div className="rh-empty">
+            <p className="rh-empty__title">No UI &amp; UX results yet</p>
+            <p className="rh-empty__detail">
+              This view measures one target per run: visual diffs, Lighthouse scores and the
+              Qwen3-VL rating appear here once a run finishes. Start one below, or open a finished
+              run from History &amp; Reports.
+            </p>
+            <div className="rh-empty__actions">
+              <button
+                type="button"
+                id="btn-empty-run-uiux"
+                onClick={handleRun}
+                disabled={isRunning}
+                className="inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-sm bg-rh-primary px-4 text-ui font-semibold text-rh-bg transition-colors hover:bg-rh-primary-hover active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-0 sm:h-9 sm:py-0 focus-visible:outline-2 focus-visible:outline-rh-primary"
+              >
+                <Play className="h-4 w-4 fill-current" aria-hidden="true" />
+                Start a UI &amp; UX run
+              </button>
+              <button
+                type="button"
+                id="btn-empty-queue-uiux"
+                onClick={() => void handleQueue()}
+                disabled={isQueueing}
+                className="inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-sm border border-rh-line bg-transparent px-3 py-2 text-xs font-semibold text-rh-muted transition-colors hover:bg-rh-hover hover:text-rh-text active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-0 sm:h-9 sm:py-0 focus-visible:outline-2 focus-visible:outline-rh-primary"
+              >
+                <ListPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                Queue it behind the section queue
+              </button>
+            </div>
+          </div>
+        )}
       </main>
       </div>
     </div>

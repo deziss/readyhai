@@ -275,4 +275,35 @@ describe("UiUxStudioView", () => {
     });
     expect(await screen.findByText("88")).toBeTruthy();
   });
+
+  it("shows a designed empty state with an actionable next step when no run is open", async () => {
+    // No activeRunId: results area must be a comp `.rh-empty` (title + why + one primary action),
+    // not a bare sentence and not fake zeros.
+    const { container } = render(<UiUxStudioView initialTarget="http://localhost:3000" />);
+
+    const empty = container.querySelector(".rh-empty") as HTMLElement;
+    expect(empty).toBeTruthy();
+    expect(empty.querySelector(".rh-empty__title")?.textContent).toContain("No UI & UX results yet");
+    expect(empty.querySelector(".rh-empty__detail")?.textContent).toContain("once a run finishes");
+
+    const start = within(empty).getByRole("button", {
+      name: /Start a UI & UX run/i,
+    }) as HTMLButtonElement;
+    expect(start.disabled).toBe(false);
+    // secondary action also present (queue), and the empty state claims nothing measured
+    expect(within(empty).getByRole("button", { name: /Queue it behind/i })).toBeTruthy();
+    expect(empty.textContent).not.toMatch(/\b0\b/);
+
+    // actionable: the primary button wires to the same launch flow as the rail button
+    mockApiRequest.mockReset();
+    mockApiRequest.mockResolvedValue({ ok: true, data: { task_id: "t-1", position: 1 } });
+    fireEvent.click(start);
+    await waitFor(() =>
+      expect(mockApiRequest).toHaveBeenCalledWith(
+        "/api/sections/ui_ux/tasks",
+        expect.objectContaining({ method: "POST" })
+      )
+    );
+  });
+
 });

@@ -7,27 +7,46 @@ import { AppearanceSettings } from "./AppearanceSettings";
 import { ViewSubbar } from "./ViewSubbar";
 import { EmptyState, Panel, Skeleton } from "./ui";
 
-// Shared control styles, mirroring AgentHistoryView.
+/**
+ * Control styles in the comp 02 (`design-comps/02-graphite-refined`) discipline: one 4px rhythm
+ * (gap/pad steps of 4), `rounded-sm` control radius (--radius-sm, 5px), one focus ring idiom — the
+ * unlayered global `:focus-visible` outline plus the `--rh-focus-offset` convention — and mono
+ * where the text is a value (paths, ids, counts). One saffron primary per action group; every
+ * other button is a ghost (transparent, line border, muted ink).
+ */
 const FOCUS = "focus-visible:outline-2 focus-visible:outline-rh-primary";
 /**
  * Form controls. `min-h-11` on phones reaches the 44px tap target and `sm:min-h-0` hands the height
  * back to the text rhythm from `sm` up. The phone font size is 16px because iOS Safari zooms the
  * whole page when a smaller field takes focus; from `sm` the control returns to `text-xs`, so the
  * type scale is unchanged on tablet/desktop. (This is the only place the 16px goes: the surrounding
- * labels/hints keep their scaled sizes.)
+ * labels/hints keep their scaled sizes.) The ring is the global outline itself — never
+ * `outline-none` — so the focus ring survives in every theme.
  */
 const INPUT =
-  "px-3 py-1.5 min-h-11 sm:min-h-0 rounded-[6px] bg-rh-bg border border-rh-line text-[16px] sm:text-xs text-rh-text placeholder:text-rh-muted focus:outline-none focus-visible:border-rh-primary focus-visible:ring-1 focus-visible:ring-rh-primary";
-const BTN_SECONDARY = `inline-flex min-h-11 sm:min-h-0 items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-[6px] bg-rh-raised hover:bg-rh-line text-rh-text text-xs font-medium transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS}`;
-const BTN_PRIMARY = `inline-flex min-h-11 sm:min-h-0 items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-[6px] bg-rh-primary hover:bg-rh-primary-hover text-rh-bg text-xs font-semibold transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS}`;
-const BTN_DANGER = `inline-flex min-h-11 sm:min-h-0 items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-[6px] border border-rh-nogo/60 text-rh-nogo hover:bg-rh-nogo/10 text-xs font-medium transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS}`;
-const CHIP = "px-2 py-0.5 rounded-[6px] text-xs font-semibold whitespace-nowrap";
+  "px-3 py-1.5 min-h-11 sm:min-h-0 rounded-sm bg-rh-bg border border-rh-line text-[16px] sm:text-xs text-rh-text placeholder:text-rh-muted transition-colors hover:border-rh-line-strong focus-visible:border-rh-primary " +
+  FOCUS;
+const BTN_GHOST = `inline-flex min-h-11 sm:min-h-0 items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-sm border border-rh-line bg-transparent text-rh-muted text-xs font-medium transition-colors hover:bg-rh-hover hover:text-rh-text cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS}`;
+const BTN_PRIMARY = `inline-flex min-h-11 sm:min-h-0 items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-sm bg-rh-primary hover:bg-rh-primary-hover active:scale-[0.98] text-rh-bg text-xs font-semibold transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS}`;
+const BTN_DANGER = `inline-flex min-h-11 sm:min-h-0 items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-sm border border-rh-nogo/60 bg-transparent text-rh-nogo hover:bg-rh-nogo/10 text-xs font-medium transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS}`;
+/**
+ * Small status pill: 22px, fully round, word always present (colour never carries it alone). No
+ * background here on purpose: every call site supplies its own tone tint, so no default tone can
+ * fight the intended one in the CSS cascade.
+ */
+const CHIP = "inline-flex h-[22px] items-center gap-1 rounded-full border border-rh-line px-2 text-xs font-medium whitespace-nowrap";
 const MUTED_NOTE = "text-xs text-rh-muted";
+/** Field/section label: heading weight, never an uppercase kicker (comp 02 bans eyebrows above headings). */
+const FIELD_LABEL = "text-ui font-semibold text-rh-text";
 /** One read-only fact row (comp 02 `.kv`): micro label left, mono tabular value right. */
 const KV_V = "rh-kv__v tnum";
-/** Table cells inside a panel: horizontal rhythm from the panel padding token. */
-const CELL = "px-3 py-2 text-left align-top first:pl-0 last:pr-0";
-const TH = "px-3 py-2 text-left align-middle font-medium first:pl-0 last:pr-0";
+/**
+ * Table cells inside a panel: horizontal rhythm from the panel padding token, vertical rhythm from
+ * `tr.rh-density-row` (which derives padding from --rh-row-h, the density token) — no py-* here.
+ */
+const CELL = "px-3 text-left align-top first:pl-0 last:pr-0";
+const TH = "px-3 py-2 text-left align-middle font-medium text-rh-muted first:pl-0 last:pr-0";
+const ROW = "rh-density-row border-b border-rh-line/50 last:border-0 transition-colors hover:bg-rh-raised/40";
 
 // ---------------------------------------------------------------------------
 // API shapes (GET/PUT/DELETE /api/settings, GET /api/settings/checks, GET /api/rbac)
@@ -229,7 +248,7 @@ function TriStateSegment({
     <div
       role="group"
       aria-label={name}
-      className="inline-flex items-center gap-1 rounded-[6px] border border-rh-line bg-rh-bg p-1"
+      className="inline-flex w-fit items-center gap-1 rounded-sm border border-rh-line bg-rh-bg p-1"
     >
       {TRI_STATES.map((v) => {
         const active = value === v;
@@ -240,8 +259,12 @@ function TriStateSegment({
             onClick={() => onSelect(v)}
             disabled={disabled}
             aria-pressed={active}
-            className={`min-h-11 min-w-12 sm:min-h-0 px-2.5 py-1 text-xs rounded-[6px] transition-colors text-center cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS} ${
-              active ? "bg-rh-raised text-rh-text font-semibold" : "text-rh-muted hover:text-rh-text"
+            /* Segmented chip (the AppearanceSettings choice idiom): the selected chip takes the
+               accent selection tint — accent means selection, never a verdict — the rest are ghosts. */
+            className={`min-h-11 min-w-12 sm:min-h-0 rounded-sm border px-2.5 py-1 text-xs text-center font-medium transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS} ${
+              active
+                ? "border-rh-primary/60 bg-rh-primary/12 text-rh-text font-semibold"
+                : "border-transparent text-rh-muted hover:bg-rh-raised hover:text-rh-text"
             }`}
           >
             {TRI_LABEL[v]}
@@ -591,7 +614,8 @@ export function SettingsView({ onBackToStudio }: SettingsViewProps) {
         countLabel={doc ? `v${doc.version}${doc.exists ? "" : " · defaults"}` : undefined}
         aside={
           dirty ? (
-            <span className="rounded-[6px] bg-rh-cond/15 px-2 py-0.5 text-xs font-medium text-rh-cond">
+            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-rh-cond">
+              <span className="rh-dot rh-dot--cond" aria-hidden="true" />
               unsaved changes
             </span>
           ) : null
@@ -602,14 +626,14 @@ export function SettingsView({ onBackToStudio }: SettingsViewProps) {
               <button
                 type="button"
                 onClick={onBackToStudio}
-                className={BTN_SECONDARY}
+                className={BTN_GHOST}
                 title="Return to Agent Studio"
               >
                 <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Back to Studio</span>
               </button>
             )}
-            <button type="button" onClick={refresh} className={BTN_SECONDARY} title="Reload settings, checks and RBAC">
+            <button type="button" onClick={refresh} className={BTN_GHOST} title="Reload settings, checks and RBAC">
               <RefreshCw
                 className={`w-3.5 h-3.5 ${loading || checksLoading || rbacLoading ? "animate-spin" : ""}`}
                 aria-hidden="true"
@@ -618,7 +642,7 @@ export function SettingsView({ onBackToStudio }: SettingsViewProps) {
             </button>
             {dirty && (
               <>
-                <button type="button" onClick={discard} disabled={busy} className={BTN_SECONDARY} title="Discard the draft and show the saved document again">
+                <button type="button" onClick={discard} disabled={busy} className={BTN_GHOST} title="Discard the draft and show the saved document again">
                   Discard
                 </button>
                 <button
@@ -740,17 +764,19 @@ export function SettingsView({ onBackToStudio }: SettingsViewProps) {
               title="Integrations"
               hint="Tri-state defaults for scanner categories. auto lets ReadyHai decide what a scan uses."
             >
-              <div className="flex flex-col gap-3">
+              {/* Comp 02 field rows: label above, quiet help beneath, control opposite; hairline
+                  between rows, 4/8px gaps, 12px vertical pad (the .rh-kv row rhythm). */}
+              <div className="flex flex-col divide-y divide-rh-line">
                 {INTEGRATION_ROWS.map(({ key, label, help }) => (
                   <div
                     key={key}
-                    className="flex flex-col gap-1.5 sm:flex-row sm:items-start sm:justify-between sm:gap-6"
+                    className="flex flex-col gap-1 py-3 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between sm:gap-6"
                   >
                     <div className="min-w-0">
-                      <p className="text-sm font-medium text-rh-text">{label}</p>
+                      <p className={FIELD_LABEL}>{label}</p>
                       <p className={`${MUTED_NOTE} max-w-prose`}>{help}</p>
                       {key === "intrusive" && intrusiveWarning && (
-                        <p role="alert" className="mt-1 text-xs text-rh-cond">
+                        <p role="alert" className="rh-rowmsg mt-1 max-w-full min-w-0 overflow-wrap-anywhere text-rh-cond">
                           Intrusive checks cannot be forced on from here. The server rejects
                           intrusive = on; pick auto (the gate decides) or off.
                         </p>
@@ -765,7 +791,10 @@ export function SettingsView({ onBackToStudio }: SettingsViewProps) {
                   </div>
                 ))}
               </div>
-              <div className="mt-4 flex flex-col gap-2 border-t border-rh-line pt-3 sm:flex-row sm:items-center sm:justify-between sm:gap-2">
+              {/* Danger zone: the destructive action carries a nogo tint on the GROUP (frame +
+                  button), never a verdict chip — nothing here claims a FAIL verdict. Saved-document
+                  note stays with the write flow because that is where it was grouped. */}
+              <div className="mt-4 flex flex-col gap-2 rounded-sm border border-rh-nogo/30 bg-rh-nogo/5 p-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4" data-rh-danger-zone="true">
                 <p className={`${MUTED_NOTE} min-w-0 max-w-prose`}>
                   Saving replaces the whole settings document. Viewers and operators see an error
                   here: saving requires the admin role.
@@ -774,7 +803,7 @@ export function SettingsView({ onBackToStudio }: SettingsViewProps) {
                   type="button"
                   onClick={resetToDefaults}
                   disabled={busy || !doc.editable}
-                  className={BTN_DANGER}
+                  className={BTN_DANGER + " shrink-0"}
                   title="Reset the server settings to built-in defaults"
                 >
                   <RotateCcw className={`w-3.5 h-3.5 ${resetting ? "animate-spin" : ""}`} aria-hidden="true" />
@@ -959,18 +988,14 @@ export function SettingsView({ onBackToStudio }: SettingsViewProps) {
                     </thead>
                     <tbody>
                       {checks.map((c) => (
-                        <tr key={c.id} className="border-b border-rh-line/50 last:border-0 align-top">
+                        <tr key={c.id} className={`${ROW} align-top`}>
                           <td className={`${CELL} min-w-0`}>
                             <span className="block min-w-0 break-words font-medium text-rh-text">{c.title}</span>
                             <span className="block min-w-0 break-words font-mono text-rh-muted">{c.id}</span>
                           </td>
                           <td className={CELL}>
                             <span
-                              className={`${CHIP} ${
-                                c.source === "plugin"
-                                  ? "bg-rh-info/15 text-rh-info"
-                                  : "bg-rh-raised text-rh-muted"
-                              }`}
+                              className={`rh-type ${c.source === "plugin" ? "rh-type--info" : "rh-type--neutral"}`}
                             >
                               {c.source}
                             </span>
@@ -1016,11 +1041,13 @@ export function SettingsView({ onBackToStudio }: SettingsViewProps) {
                         </tr>
                       ))}
                       {customToggleIds.map((id) => (
-                        <tr key={id} className="border-b border-rh-line/50 last:border-0 align-top">
+                        <tr key={id} className={`${ROW} align-top`}>
                           <td className={`${CELL} min-w-0`}>
                             <span className="block min-w-0 break-words font-medium text-rh-text">
                               Custom entry
-                              <span className={`${CHIP} ml-1 bg-rh-primary/15 text-rh-primary`}>added</span>
+                              {/* Saffron marks selection/action, never a status: this is a neutral
+                                  fact about the draft, so the chip stays quiet. */}
+                              <span className={`${CHIP} ml-1 bg-rh-raised text-rh-muted`}>added</span>
                             </span>
                             <span className="block min-w-0 break-words font-mono text-rh-muted">{id}</span>
                           </td>
@@ -1049,7 +1076,7 @@ export function SettingsView({ onBackToStudio }: SettingsViewProps) {
                                 disabled={busy}
                                 aria-label={`Remove toggle for ${id}`}
                                 title="Remove this draft entry"
-                                className="inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-sm p-1 text-rh-muted hover:bg-rh-raised hover:text-rh-nogo"
+                                className={`inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-sm border border-transparent p-1 text-rh-muted hover:bg-rh-raised hover:text-rh-nogo ${FOCUS}`}
                               >
                                 ×
                               </button>
@@ -1062,9 +1089,8 @@ export function SettingsView({ onBackToStudio }: SettingsViewProps) {
                 </div>
               )}
 
-              <div className="mt-3 flex flex-col gap-1.5 border-t border-rh-line pt-3">
-                <span className="rh-eyebrow">Add to draft</span>
-                <label htmlFor="settings-custom-toggle-id" className="text-xs font-medium text-rh-text">
+              <div className="mt-3 flex flex-col gap-1 border-t border-rh-line pt-3">
+                <label htmlFor="settings-custom-toggle-id" className={FIELD_LABEL}>
                   Add custom toggle
                 </label>
                 <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
@@ -1086,7 +1112,7 @@ export function SettingsView({ onBackToStudio }: SettingsViewProps) {
                     spellCheck={false}
                     className={`${INPUT} min-w-0 w-full font-mono sm:w-64`}
                   />
-                  <button type="button" onClick={addCustomToggle} disabled={busy} className={BTN_SECONDARY}>
+                  <button type="button" onClick={addCustomToggle} disabled={busy} className={BTN_GHOST}>
                     <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                     Add
                   </button>
@@ -1209,7 +1235,7 @@ export function SettingsView({ onBackToStudio }: SettingsViewProps) {
                         </thead>
                         <tbody>
                           {rbac.keys.map((k) => (
-                            <tr key={`${k.name}-${k.fingerprint}`} className="border-b border-rh-line/50 last:border-0">
+                            <tr key={`${k.name}-${k.fingerprint}`} className={ROW}>
                               <td className={`${CELL} min-w-0 break-words text-rh-text`}>{k.name}</td>
                               <td className={CELL}>
                                 <span className={`${CHIP} bg-rh-raised text-rh-muted`}>{k.role}</span>

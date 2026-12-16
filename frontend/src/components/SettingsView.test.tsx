@@ -402,4 +402,27 @@ describe("SettingsView", () => {
     expect(screen.queryByText("Exploitation")).toBeNull();
     expect(screen.queryByRole("switch", { name: "Exploitation enabled" })).toBeNull();
   });
+
+  it("keeps the destructive reset in its own danger group, tinted without verdict chips", async () => {
+    // Comp 02: danger zones get a nogo tint on the GROUP; they never misuse verdict chips
+    // (.rh-vchip) or colour a normal control group. Normal integrations rows must stay untinted.
+    stubBackend();
+    const { container } = render(<SettingsView />);
+    await screen.findByText("Nuclei template scanner");
+
+    const zone = container.querySelector("[data-rh-danger-zone=\"true\"]") as HTMLElement;
+    expect(zone).toBeTruthy();
+    expect(zone.className).toContain("rh-nogo");
+    const reset = within(zone).getByRole("button", { name: /Reset to defaults/ });
+    expect(reset.className).toContain("rh-nogo");
+    // no verdict chips anywhere: not in the zone, not anywhere on the settings page
+    expect(zone.querySelector(".rh-vchip")).toBeNull();
+    expect(container.querySelectorAll(".rh-vchip").length).toBe(0);
+    // the segmented rows are the normal control group: selection accent, no nogo/verdict styling
+    const toolsRow = screen.getByRole("group", { name: "Integration setting for Tools" });
+    expect(toolsRow.className).not.toContain("nogo");
+    expect(toolsRow.className).not.toContain("vchip");
+    expect(toolsRow.closest("[data-rh-danger-zone]")).toBeNull();
+  });
+
 });
