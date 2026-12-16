@@ -342,12 +342,22 @@ export function AgentHistoryView({ onLoadRunInStudio, onRetestCase, onBackToStud
   // Normalize test cases from executed results or planned cases (no invented status or latency)
   const allCases: TestCaseResult[] = useMemo(() => (selectedRun ? runCases(selectedRun) : []), [selectedRun]);
 
-  // Verifier replay records by case id, so each triaged defect can cite the replay that proved it.
-  const verificationByCase = useMemo(() => {
-    const m = new Map<string, NonNullable<TestCaseResult["verification"]>>();
-    for (const c of allCases) if (c.verification) m.set(c.id, c.verification);
+  // Executed cases that carry a verifier replay record, indexed by case id, so each triaged defect
+  // can cite the replay AND the reproduction command the case itself recorded. A case with no
+  // replay record stays out of the map, so nothing about it can be presented as replayed.
+  const replayByCase = useMemo(() => {
+    const m = new Map<string, TestCaseResult>();
+    for (const c of allCases) if (c.verification) m.set(c.id, c);
     return m;
   }, [allCases]);
+
+  // Epoch ms to cite as the replay time: the k-replay ran inside the run, and the run's recorded
+  // start is the only timestamp the record carries (RawCaseResult has none of its own). A number,
+  // never a pre-formatted string — the popover renders the age itself from its deferred clock.
+  const replayedAtMs = useMemo(() => {
+    const ts = Date.parse(selectedRun?.started_at ?? "");
+    return Number.isFinite(ts) ? ts : null;
+  }, [selectedRun]);
 
   const filteredCases = useMemo(() => {
     if (scenarioFilter === "ALL") return allCases;
@@ -1369,7 +1379,12 @@ export function AgentHistoryView({ onLoadRunInStudio, onRetestCase, onBackToStud
                           <span className="text-rh-muted text-xs font-mono">#{d.case_id || d.id}</span>
                         </div>
                         <h4 className="text-sm font-semibold text-rh-text">{d.title}</h4>
-                        <ProvenanceLine caseId={d.case_id || d.id} verification={verificationByCase.get(d.case_id || d.id || "") ?? null} />
+                        <ProvenanceLine
+                          caseId={d.case_id || d.id}
+                          verification={replayByCase.get(d.case_id || d.id || "")?.verification ?? null}
+                          source={replayByCase.get(d.case_id || d.id || "")?.curl || null}
+                          replayedAt={replayByCase.has(d.case_id || d.id || "") ? replayedAtMs : null}
+                        />
                         {d.evidence_snippet && (
                           <div className="p-2.5 rounded-[6px] bg-rh-bg border border-rh-line text-rh-text whitespace-pre-wrap">
                             {d.evidence_snippet}

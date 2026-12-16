@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { AutoRemediationCard, REMEDIATION_TITLE } from "./AutoRemediationCard";
 import { StatefulChainFlow } from "./StatefulChainFlow";
 import { ConcurrencyBurstMeter } from "./ConcurrencyBurstMeter";
@@ -279,5 +279,41 @@ describe("ThreatTriage component", () => {
     expect(screen.getByText("Critical", { selector: "span" })).toBeDefined();
     expect(screen.getByText("Example remediation \u2014 adapt to your code")).toBeDefined();
     expect(screen.getByText("Verifies user ID against workspace owner ID.")).toBeDefined();
+  });
+});
+
+describe("ThreatTriage provenance disclosure", () => {
+  it("feeds the affected route into the evidence panel as the source", () => {
+    const threats: ThreatFinding[] = [
+      {
+        owasp_category: "API1:2023",
+        severity: "HIGH",
+        title: "IDOR on invoices",
+        affected_routes: ["/api/invoices/{id}"],
+        remediation: "Check ownership.",
+        case_id: "TC-021",
+        verification: { verdict: "confirmed", k: 3, completed: 3, reproduced: 3 },
+      },
+      {
+        owasp_category: "API3:2023",
+        severity: "LOW",
+        title: "Verbose error page",
+        affected_routes: ["/login"],
+        remediation: "Trim the traceback.",
+      },
+    ];
+
+    render(<ThreatTriage threats={threats} />);
+
+    // Both findings carry affected routes, so both are openable — but only the replayed one
+    // cites a probe id and a verdict.
+    const triggers = screen.getAllByTestId("provenance-trigger");
+    expect(triggers).toHaveLength(2);
+    expect(triggers[0].textContent).toContain("#TC-021");
+    expect(triggers[1].textContent).toContain("No probe id recorded");
+    fireEvent.click(triggers[0]);
+    const panel = screen.getByTestId("provenance-detail");
+    expect(within(panel).getByTestId("provenance-field-source").textContent).toContain("/api/invoices/{id}");
+    expect(within(panel).getByTestId("provenance-field-reproduced").textContent).toContain("3");
   });
 });

@@ -856,6 +856,17 @@ tr.rh-density-row > td {
     color: #555;
     word-break: break-all;
   }
+  /* Provenance disclosure (A1): the provenance sentence became a <button>, so the blanket
+     `button { display: none !important }` above would erase it — and every provenance citation —
+     from printed and PDF reports. Exempt only the provenance trigger inside the printed view;
+     `.rh-main [data-testid=…]` (0,2,0) outranks the plain `button` (0,0,1) rule at equal
+     importance, so no existing rule has to change. The evidence panel is a plain div: it prints
+     unstyled-to by these rules already, so an open panel prints as its own block inside the row;
+     a closed panel does not exist in the DOM, which is fine — the collapsed sentence on the
+     trigger is a complete statement on its own. */
+  .rh-main [data-testid="provenance-trigger"] {
+    display: flex !important;
+  }
 }
 
 /* ===========================================================================

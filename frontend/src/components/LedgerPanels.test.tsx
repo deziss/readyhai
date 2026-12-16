@@ -160,3 +160,53 @@ describe("Scenarios with the new statuses", () => {
     expect(screen.getByText("Injection on the shell")).toBeTruthy();
   });
 });
+
+describe("SideCanvas threat triage provenance", () => {
+  it("passes the affected route into the disclosure panel as the source", () => {
+    render(
+      <SideCanvas
+        {...baseProps}
+        evidenceLedger={null}
+        threats={[
+          {
+            owasp_category: "API1:2023",
+            severity: "HIGH",
+            title: "IDOR on invoices",
+            affected_routes: ["/api/invoices/{id}"],
+            remediation: "Check ownership.",
+            case_id: "TC-021",
+            verification: { verdict: "flaky", k: 5, completed: 4, reproduced: 2, note: "2 attempts missed" },
+          } as (typeof baseProps.threats)[number],
+        ]}
+      />,
+    );
+    fireEvent.click(screen.getByRole("tab", { name: /Threat triage/ }));
+    const trigger = screen.getByTestId("provenance-trigger");
+    expect(trigger.textContent).toContain("#TC-021");
+    fireEvent.click(trigger);
+    const panel = screen.getByTestId("provenance-detail");
+    expect(within(panel).getByTestId("provenance-field-source").textContent).toContain("/api/invoices/{id}");
+    expect(within(panel).getByTestId("provenance-field-note").textContent).toContain("2 attempts missed");
+  });
+
+  it("leaves an unreplayed finding without routes a plain sentence with no trigger", () => {
+    render(
+      <SideCanvas
+        {...baseProps}
+        evidenceLedger={null}
+        threats={[
+          {
+            owasp_category: "API3:2023",
+            severity: "LOW",
+            title: "Verbose error page",
+            affected_routes: [],
+            remediation: "Trim the traceback.",
+          } as (typeof baseProps.threats)[number],
+        ]}
+      />,
+    );
+    fireEvent.click(screen.getByRole("tab", { name: /Threat triage/ }));
+    expect(screen.queryByTestId("provenance-trigger")).toBeNull();
+    expect(screen.getByText("No probe id recorded · Not replayed by the verifier; treat as inconclusive until replayed.")).toBeTruthy();
+  });
+});

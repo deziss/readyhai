@@ -110,6 +110,20 @@ describe("AgentHistoryView run statuses", () => {
     expect(screen.queryByText("Cancelling...")).toBeNull();
   });
 
+  it("carries the long-list scroll class on the row wrapper itself", async () => {
+    // Performance hook only (globals.css .rh-lazy-row*): a row far off-screen skips layout/paint.
+    // The class must sit on the row wrapper - moving it inside the button would make the skip clip
+    // the row's own padding, and dropping it silently would undo the scroll fix.
+    stubBackend();
+    render(<AgentHistoryView />);
+    const row = await screen.findByText("https://20260101-000000-aaaaaaaaaaaaaaa2.example/");
+    const wrapper = row.closest("div");
+    expect(wrapper?.className).toContain("rh-lazy-row");
+    expect(wrapper?.className).toContain("rh-lazy-row--tall");
+    // the row is still one keyboard-operable button, unchanged by the class
+    expect(wrapper?.querySelector("button")).toBeTruthy();
+  });
+
   it("explains a failed run and blocks approval of it", async () => {
     stubBackend();
     render(<AgentHistoryView />);
@@ -195,5 +209,76 @@ describe("AgentHistoryView with a not-evaluated run", () => {
     expect(screen.getByText("confidence 40%")).toBeTruthy();
     expect(screen.getAllByText("Not evaluated: insufficient evidence").length).toBe(2);
     expect(screen.getByText(/cannot be approved/i)).toBeTruthy();
+  });
+});
+
+describe("AgentHistoryView provenance detail on triaged defects", () => {
+  // The defects tab must feed the disclosure real replay evidence: the reproduction command the
+  // executed case carries (provenance "source") and the run timestamp (the only timestamp the
+  // record has; RawCaseResult carries none of its own). A defect whose case was never replayed
+  // must stay a plain sentence with no dead button.
+  const runWithReplay = run("20260101-000000-rrrrrrrrrrrrrrr1", "completed", {
+    started_at: new Date(Date.now() - 10 * 60_000).toISOString(),
+    executed_results: [
+      {
+        case_id: "TC-012",
+        title: "Cross-user order read",
+        component: "/api/orders",
+        technique: "authz",
+        method: "GET",
+        status: "FAIL",
+        status_code: 200,
+        curl: "curl -s 'https://shop.example/api/orders/99' -H 'Authorization: Bearer bob'",
+        verification: { verdict: "confirmed", k: 3, completed: 3, reproduced: 3, original_status: "200", final_status: "200" },
+      },
+      {
+        case_id: "TC-099",
+        title: "Mass assignment on signup",
+        component: "/api/signup",
+        technique: "injection",
+        method: "POST",
+        status: "FAIL",
+        status_code: 400,
+      },
+    ],
+    triaged_defects: [
+      { case_id: "TC-012", title: "BOLA on orders", severity: "high", owasp_category: "API1:2023", evidence_snippet: "Bob read Alice's order" },
+      { case_id: "TC-099", title: "Mass assignment", severity: "medium", owasp_category: "API3:2023", evidence_snippet: "role=admin accepted" },
+    ],
+  });
+
+  function stubRuns() {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ runs: [runWithReplay] }), { status: 200 })));
+  }
+
+  it("opens an evidence panel carrying the case curl and the run timestamp", async () => {
+    stubRuns();
+    render(<AgentHistoryView />);
+    await screen.findAllByText("https://20260101-000000-rrrrrrrrrrrrrrr1.example/");
+    fireEvent.click(screen.getByRole("tab", { name: /Threat triage/ }));
+
+    // Only the replayed case gets a disclosure; the un-replayed one stays honest plain text.
+    expect(screen.getAllByTestId("provenance-trigger")).toHaveLength(1);
+    expect(screen.getByText(/treat as inconclusive/)).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("provenance-trigger"));
+    const panel = screen.getByTestId("provenance-detail");
+    expect(within(panel).getByTestId("provenance-field-source").textContent).toContain(
+      "curl -s 'https://shop.example/api/orders/99'",
+    );
+    // Age, not a pre-formatted string: the panel derives it from its deferred clock.
+    expect(within(panel).getByTestId("provenance-field-replayed-at").textContent).toContain("10 min ago");
+    expect(within(panel).getByTestId("provenance-field-reproduced").textContent).toContain("3");
+  });
+
+  it("leaves a never-replayed defect a plain line with no trigger", async () => {
+    stubRuns();
+    render(<AgentHistoryView />);
+    await screen.findAllByText("https://20260101-000000-rrrrrrrrrrrrrrr1.example/");
+    fireEvent.click(screen.getByRole("tab", { name: /Threat triage/ }));
+    // Only the replayed case has a disclosure; the mass-assignment defect stays a plain sentence.
+    expect(screen.getAllByTestId("provenance-trigger")).toHaveLength(1);
+    // The sentence is split across spans, so match the fragment the plain line is made of.
+    expect(screen.getAllByText(/treat as inconclusive until replayed\./)).toHaveLength(1);
   });
 });

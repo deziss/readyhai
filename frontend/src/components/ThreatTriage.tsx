@@ -179,7 +179,11 @@ export function ThreatTriage({
                 </span>
               </div>
 
-              <ProvenanceLine caseId={finding.caseId ?? null} verification={finding.verification ?? null} />
+              <ProvenanceLine
+                caseId={finding.caseId ?? null}
+                verification={finding.verification ?? null}
+                source={finding.affected_routes.length > 0 ? finding.affected_routes.join(", ") : null}
+              />
 
               {finding.evidence_snippet && (
                 <div className="p-3 rounded-[6px] bg-rh-bg border border-rh-line text-xs text-rh-text whitespace-pre-wrap max-h-32 overflow-y-auto">

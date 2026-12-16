@@ -586,7 +586,11 @@ export function SideCanvas({
                       {threat.affected_routes.length > 0 ? threat.affected_routes.join(", ") : "not reported"}
                     </span>
                   </div>
-                  <ProvenanceLine caseId={threat.case_id ?? null} verification={threat.verification ?? null} />
+                  <ProvenanceLine
+                    caseId={threat.case_id ?? null}
+                    verification={threat.verification ?? null}
+                    source={threat.affected_routes.length > 0 ? threat.affected_routes.join(", ") : null}
+                  />
                   {(threat.remediation_patch || threat.remediation_explanation || threat.reproduction_script) ? (
                     <AutoRemediationCard
                       patch={threat.remediation_patch}
