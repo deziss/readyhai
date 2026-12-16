@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 
 export interface RunBudgetsStripProps {
   /** Whether the agent run is executing right now. */
@@ -22,20 +22,19 @@ export interface RunBudgetsStripProps {
 
 const DIRECTIVES_LIMIT = 32768;
 
-/** Compact meters for a budget: fill caps at 100%, colour warns from 80%, red from 100%. */
+/** The comp's meter row: caps the run actually has. Fill colour follows the shipped thresholds:
+ *  nogo at the cap, cond from 80%, and below that the primary fill — a budget meter is never
+ *  dressed in the calm green of a verdict, which would read as "this run passed". */
 function Meter({ label, value, cap, unit }: { label: string; value: number; cap: number; unit: string }) {
   const pct = Math.min(100, Math.round((value / Math.max(1, cap)) * 100));
-  const tone = value >= cap ? "bg-rh-nogo" : pct >= 80 ? "bg-rh-cond" : "bg-rh-primary";
+  const tone = value >= cap ? "rh-bar__fill--nogo" : pct >= 80 ? "rh-bar__fill--cond" : "";
   return (
-    <div className="flex min-w-0 flex-col gap-1">
-      <div className="flex items-baseline justify-between gap-2">
-        <span className="truncate text-xs text-rh-muted">{label}</span>
-        <span className="tnum shrink-0 text-xs font-medium text-rh-text">
+    <div className="flex flex-col gap-2 px-4 py-2.5">
+      <div className="flex items-baseline justify-between gap-3">
+        <span className="rh-kv__k min-w-0 truncate">{label}</span>
+        <span className="rh-kv__v shrink-0">
           {value.toLocaleString()}
-          <span className="text-rh-muted">
-            {" "}
-            / {cap.toLocaleString()} {unit}
-          </span>
+          <span className="text-rh-faint">{` / ${cap.toLocaleString()}`}</span> <span className="text-rh-muted">{unit}</span>
         </span>
       </div>
       <div
@@ -44,10 +43,24 @@ function Meter({ label, value, cap, unit }: { label: string; value: number; cap:
         aria-valuemin={0}
         aria-valuemax={cap}
         aria-label={label}
-        className="h-1 w-full overflow-hidden rounded-full bg-rh-raised"
+        className="rh-bar"
       >
-        <div className={`h-full ${tone}`} style={{ width: `${pct}%` }} />
+        <div className={`rh-bar__fill ${tone}`} style={{ width: `${pct}%` }} />
       </div>
+    </div>
+  );
+}
+
+/**
+ * Quiet fact row in the comp's `.kv` voice (the shared `.rh-kv` type): the cap stated without a
+ * bar. A cap nobody counts usage against gets no meter — an empty track would read as "nothing
+ * spent", and that is a claim the backend never authorised.
+ */
+function BudgetRow({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="rh-kv px-4">
+      <span className="rh-kv__k min-w-0 flex-1">{label}</span>
+      <span className="rh-kv__v w-[10rem] shrink-0">{children}</span>
     </div>
   );
 }
@@ -60,11 +73,13 @@ function formatElapsed(ms: number): string {
 }
 
 /**
- * Budgets strip: what the run is capped to and what the console observes spending.
+ * Budget panel: what the run is capped to, and what this console observes spending against a cap.
  *
- * The backend reports no request or token counters mid-run, so this strip only shows the caps
- * the composer actually sets (steps, reasoning budget, directives size) and the console-observed
- * wall clock while a run is in flight. Nothing here is an estimate of anything else.
+ * The composer sets three caps (steps, reasoning tokens per call, directives bytes) and this console
+ * measures exactly one quantity itself: the wall clock of the run it launched. The backend reports no
+ * request, token or cost counters during a run and no wall-clock limit, so the comp's Requests and
+ * LLM spend meters have nothing to draw here, nothing is ever shown "approaching wall time", and a
+ * cap nobody measures is stated as a fact instead of being drawn as an empty meter.
  */
 export function RunBudgetsStrip({
   isRunning,
@@ -76,6 +91,8 @@ export function RunBudgetsStrip({
   startedAt,
   caseCount,
 }: RunBudgetsStripProps) {
+  const titleId = useId();
+
   // The clock lives in state, refreshed by the interval while a run is in flight; the render
   // itself never reads Date.now(), and the counter freezes at the last tick when the run ends.
   const [clockNow, setClockNow] = useState<number | null>(null);
@@ -98,46 +115,65 @@ export function RunBudgetsStrip({
 
   return (
     <section
-      aria-label="Run budgets"
-      className="grid grid-cols-2 gap-x-6 gap-y-3 rounded-md border border-rh-line bg-rh-surface px-4 py-3 lg:grid-cols-4"
+      aria-labelledby={titleId}
+      className="flex flex-none self-stretch flex-col overflow-hidden rounded-md border border-rh-line bg-rh-surface"
     >
-      <div className="flex min-w-0 flex-col gap-1">
-        <span className="truncate text-xs text-rh-muted">Steps</span>
-        <span className="text-ui font-medium text-rh-text">
+      {/* Panel head, the comp's `panel__head`: title, the one live chip, and who owns the numbers. */}
+      <div className="flex min-h-6 flex-wrap items-center gap-x-2 gap-y-1 border-b border-rh-line px-4 py-2.5">
+        <h2 id={titleId} className="shrink-0 text-sm font-semibold text-rh-text">
+          Run budgets
+        </h2>
+        {isRunning ? (
+          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-rh-primary/50 bg-rh-primary/10 px-2 py-0.5 text-micro font-semibold text-rh-primary">
+            <span className="rh-dot rh-dot--running" aria-hidden="true" />
+            live
+          </span>
+        ) : null}
+        <span className="min-w-0 flex-1" aria-hidden="true" />
+        <span className="shrink-0 text-micro text-rh-faint">set in the composer</span>
+      </div>
+
+      {/* The one meter that has both sides of a ratio, then the caps and the console's own measures. */}
+      <div className="divide-y divide-rh-line">
+        <Meter label="Directives" value={directivesBytes} cap={DIRECTIVES_LIMIT} unit="B" />
+
+        <BudgetRow label="Agent steps">
           capped at <span className="tnum">{maxSteps}</span>
-        </span>
+        </BudgetRow>
+
+        <BudgetRow label="Reasoning / call">
+          {thinking ? (
+            <>
+              <span className="tnum">{thinkingBudget.toLocaleString()}</span> tok
+            </>
+          ) : (
+            <span className="text-rh-muted">thinking off</span>
+          )}
+        </BudgetRow>
+
+        <BudgetRow label="Wall clock">
+          {startedAt !== null && elapsed !== null ? (
+            <span className="text-rh-text">
+              {elapsed}
+              {isRunning ? " running" : " this run"}
+            </span>
+          ) : startedAt !== null ? (
+            <span className="text-rh-muted">measuring…</span>
+          ) : (
+            <span className="text-rh-muted">no run yet</span>
+          )}
+        </BudgetRow>
+
+        <BudgetRow label="Cases in ledger">
+          <span className="tnum">{caseCount}</span>
+        </BudgetRow>
+
+        <BudgetRow label="Model tier">{modelTier}</BudgetRow>
       </div>
-      <div className="flex min-w-0 flex-col gap-1">
-        <span className="truncate text-xs text-rh-muted">Reasoning / call</span>
-        {thinking ? (
-          <span className="text-ui font-medium text-rh-text">
-            <span className="tnum">{thinkingBudget.toLocaleString()}</span> tok
-          </span>
-        ) : (
-          <span className="text-ui font-medium text-rh-muted">thinking off</span>
-        )}
-      </div>
-      <Meter label="Directives" value={directivesBytes} cap={DIRECTIVES_LIMIT} unit="B" />
-      <div className="flex min-w-0 flex-col gap-1">
-        <span className="truncate text-xs text-rh-muted">Cases in ledger</span>
-        <span className="tnum text-ui font-medium text-rh-text">{caseCount}</span>
-      </div>
-      <div className="flex min-w-0 flex-col gap-1">
-        <span className="truncate text-xs text-rh-muted">Wall clock</span>
-        {startedAt !== null && elapsed !== null ? (
-          <span className="tnum text-ui font-medium text-rh-text">
-            {elapsed}
-            {isRunning ? " running" : " this run"}
-          </span>
-        ) : startedAt !== null ? (
-          <span className="text-ui font-medium text-rh-muted">measuring…</span>
-        ) : (
-          <span className="text-ui font-medium text-rh-muted">no run yet</span>
-        )}
-      </div>
-      <p className="col-span-2 text-xs text-rh-muted lg:col-span-4">
+
+      <p className="border-t border-rh-line px-4 py-2 text-xs text-rh-muted">
         Caps come from the composer; wall clock is measured by this console. The backend reports no live request or token
-        counters, so none are shown. Tier: <span className="text-rh-text">{modelTier}</span>.
+        counters and sets no wall-clock limit, so none are shown and nothing is estimated.
       </p>
     </section>
   );

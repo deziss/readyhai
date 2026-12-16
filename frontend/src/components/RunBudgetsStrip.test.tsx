@@ -41,3 +41,49 @@ describe("RunBudgetsStrip", () => {
     expect(screen.getByText("7")).toBeTruthy();
   });
 });
+
+describe("RunBudgetsStrip budget panel (comp 02)", () => {
+  it("states every cap and measure the props carry, and nothing else", () => {
+    render(<RunBudgetsStrip {...base} startedAt={null} caseCount={7} directivesBytes={512} />);
+    const panel = screen.getByRole("region", { name: "Run budgets" });
+    expect(panel.textContent).toContain("12"); // agent steps cap
+    expect(panel.textContent).toContain("8,192"); // reasoning budget
+    expect(panel.textContent).toContain("512");
+    expect(panel.textContent).toContain("32,768");
+    expect(panel.textContent).toContain("7");
+    expect(panel.textContent).toContain("high");
+    // The comp's meters that have no data source are not drawn, so no bar can lie about them.
+    expect(panel.querySelectorAll('[role="meter"]')).toHaveLength(1);
+    expect(panel.textContent).not.toMatch(/Requests|LLM spend|approaching/i);
+    // And no invented counters anywhere in the panel.
+    expect(panel.textContent).not.toMatch(/\$\d|\b2000\b/);
+  });
+
+  it("colours the directives meter with the same thresholds as before, never the calm green", () => {
+    const { rerender, container } = render(<RunBudgetsStrip {...base} directivesBytes={512} />);
+    const fill = () => container.querySelector<HTMLElement>(".rh-bar .rh-bar__fill");
+    expect(fill()?.className).not.toContain("rh-bar__fill--");
+    expect(fill()?.style.width).toBe("2%");
+
+    rerender(<RunBudgetsStrip {...base} directivesBytes={27000} />);
+    expect(fill()?.className).toContain("rh-bar__fill--cond");
+    expect(fill()?.style.width).toBe("82%");
+
+    rerender(<RunBudgetsStrip {...base} directivesBytes={33000} />);
+    expect(fill()?.className).toContain("rh-bar__fill--nogo");
+    expect(fill()?.style.width).toBe("100%");
+  });
+
+  it("shows the live chip only while the run is in flight", async () => {
+    const { rerender, container } = render(<RunBudgetsStrip {...base} />);
+    expect(container.querySelectorAll(".rh-dot--running")).toHaveLength(0);
+
+    await act(async () => {
+      rerender(<RunBudgetsStrip {...base} isRunning startedAt={Date.now() - 1000} />);
+    });
+    expect(screen.getByText("live")).toBeTruthy();
+    expect(container.querySelector(".rh-dot--running")).not.toBeNull();
+    // A wall-clock chip would claim a limit nobody set.
+    expect(container.textContent).not.toMatch(/approaching/i);
+  });
+});

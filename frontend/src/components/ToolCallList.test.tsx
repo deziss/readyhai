@@ -125,6 +125,58 @@ describe("ToolCallList stepper", () => {
   });
 });
 
+describe("station band (comp 02 StateGraph)", () => {
+  it("draws the six stations as one .rh-stations band with facts last in every cell", () => {
+    render(<ToolCallList stages={buildStages()} />);
+    const band = document.querySelector(".rh-stations");
+    const cells = band ? Array.from(band.querySelectorAll<HTMLElement>(".rh-station")) : [];
+    expect(cells).toHaveLength(6);
+    expect(band?.parentElement?.tagName).toBe("SECTION");
+    expect(cells.map((c) => c.querySelector(".rh-station__no")?.textContent)).toEqual(["01", "02", "03", "04", "05", "06"]);
+    expect(cells.map((c) => c.querySelector(".rh-station__name")?.textContent)).toEqual([
+      "Recon",
+      "Discovery",
+      "Plan",
+      "ExecuteReAct",
+      "Verify",
+      "Gate",
+    ]);
+    // The facts line is the LAST child of a cell, so an unknown station ends with nothing to read.
+    for (const cell of cells) expect(cell.lastElementChild?.className).toContain("rh-station__detail");
+  });
+
+  it("gives every cell a state chip: dashed and colourless while queued", () => {
+    const { container } = render(<ToolCallList stages={buildStages()} />);
+    const chips = Array.from(container.querySelectorAll(".rh-station > span:nth-child(3)"));
+    expect(chips).toHaveLength(6);
+    for (const chip of chips) expect(chip.className).toContain("rh-queued");
+    expect(chips[0].textContent).toBe("Queued");
+    // Queued cells are hatched, not coloured, and nothing carries verdict ink yet.
+    expect(container.querySelectorAll(".rh-station--queued")).toHaveLength(6);
+    expect(container.innerHTML).not.toMatch(/rh-go|rh-cond|rh-nogo/);
+  });
+
+  it("marks the live cell with the shared running modifier and an in-flight sweep only", () => {
+    const { container } = render(<ToolCallList stages={buildStages((i) => (i === 3 ? "running" : "standby"))} />);
+    const live = container.querySelector(".rh-station--running");
+    expect(live?.querySelector(".rh-station__name")?.textContent).toBe("ExecuteReAct");
+    expect(live?.querySelector(".rh-queued")).toBeNull();
+    expect(live?.querySelector(".rh-dot--running")).not.toBeNull();
+    // Indeterminate sweep: the fill is full width, because no station reports a total.
+    const fill = live?.querySelector<HTMLElement>(".rh-bar .rh-bar__fill--anim");
+    expect(fill).not.toBeNull();
+    expect(fill?.className).toContain("w-full");
+    expect(fill?.style.width).toBe("");
+    // The kind suffix is a fact about the graph, and the wave number is never invented.
+    expect(container.textContent).not.toMatch(/wave \d/);
+  });
+
+  it("never prints hosts, endpoints or probes the caller did not report", () => {
+    render(<ToolCallList stages={buildStages(() => "succeeded")} />);
+    expect(document.body.textContent).not.toMatch(/hosts|endpoints|probes|subdomains/);
+  });
+});
+
 describe("station lane honesty", () => {
   it("shows caller-provided station stats in the lane footer", () => {
     const done = buildStages(() => "succeeded");

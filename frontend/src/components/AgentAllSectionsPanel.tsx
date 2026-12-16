@@ -24,6 +24,51 @@ interface AgentAllSectionsPanelProps {
 
 const SECTION_ORDER: SectionId[] = ["agent_studio", "ui_ux", "scans", "network_lab", "vulns"];
 
+/**
+ * What one lane of the band can honestly be, from the data the overview endpoint actually returns:
+ * a task running, the lane paused, or the state of its most recent finished task.
+ */
+type LaneState = "running" | "paused" | "done" | "failed" | "cancelled" | "queued";
+
+/** Cell modifier of the shared `.rh-stations` band. A settled lane is calm: no modifier. */
+const LANE_CELL: Record<LaneState, string> = {
+  running: "rh-station--running",
+  paused: "rh-station--queued",
+  done: "",
+  failed: "rh-station--failed",
+  cancelled: "",
+  queued: "rh-station--queued",
+};
+
+/**
+ * Chip colour per lane state. Queued and paused lanes take the colourless dashed `.rh-queued` pill
+ * instead; verdict tints appear only next to a word that IS the verdict of the last task, and the
+ * live lane is the only one allowed to wear the saffron of "this is running now".
+ */
+const LANE_CHIP: Record<LaneState, string> = {
+  running: "border-rh-primary/50 bg-rh-primary/10 text-rh-primary",
+  paused: "",
+  done: "border-rh-go/45 bg-rh-go/10 text-rh-go",
+  failed: "border-rh-nogo/45 bg-rh-nogo/10 text-rh-nogo",
+  cancelled: "border-rh-line-strong text-rh-muted",
+  queued: "",
+};
+
+const CHIP_BASE = "inline-flex w-fit items-center gap-1.5 rounded-full border px-2 py-0.5 text-micro font-semibold";
+
+/** Wall-clock "hh:mm" of a task record's own timestamp; unknown stays unstated, never invented. */
+function hhmmOf(iso: string | null | undefined): string | null {
+  if (!iso) return null;
+  const t = Date.parse(iso);
+  if (Number.isNaN(t)) return null;
+  return new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+}
+
+/** Reads "CONDITIONAL_GO" the way an operator reads it. No verdict, no wording. */
+function verdictWord(verdict: string | null | undefined): string | null {
+  return verdict ? verdict.replace(/_/g, " ").toLowerCase() : null;
+}
+
 export function AgentAllSectionsPanel({ defaultTarget = "https://example.com" }: AgentAllSectionsPanelProps) {
   const { sections, policy, loading, refresh, control } = useAgentAllSections();
   const [target, setTarget] = useState(defaultTarget);
@@ -127,6 +172,61 @@ export function AgentAllSectionsPanel({ defaultTarget = "https://example.com" }:
         </div>
       )}
 
+      {/*
+        The lanes as one divided band (the comp's StateGraph shape): five cells, one per section, in
+        the fixed order the API sends them — a lane that is not running simply says so, it is never
+        moved out of the way. Each cell states only what the overview returns: what is running and
+        queued now, and the state (and backend timestamp) of the last task that finished. No station
+        count, wave or duration is invented.
+      */}
+      <div className="flex flex-col gap-1.5">
+        <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+          <h4 className="rh-kv__k">Agent lanes, this minute</h4>
+          <span className="text-micro text-rh-faint">last task time shown; the lanes never reorder</span>
+        </div>
+        <div className="rh-stations" role="group" aria-label="Agent lane status by section">
+          {sections.map((sec, i) => {
+            const latest = sec.history[0];
+            const state: LaneState =
+              sec.running.length > 0
+                ? "running"
+                : sec.paused
+                  ? "paused"
+                  : latest?.status === "done" || latest?.status === "failed" || latest?.status === "cancelled"
+                    ? latest.status
+                    : "queued";
+            const word = state === "done" || state === "failed" ? verdictWord(latest?.verdict) ?? state : state;
+            const lastTime = hhmmOf(latest?.finished_at);
+            const facts: string[] = [
+              ...(sec.running.length > 0 ? [`${sec.running.length} running`] : []),
+              ...(sec.running.length === 0 && sec.queue.length > 0
+                ? [`${sec.queue.length} queued`]
+                : []),
+              ...(lastTime ? [`last ${lastTime}`] : []),
+            ];
+            return (
+              <div key={sec.section} className={`rh-station ${LANE_CELL[state]}`}>
+                <span className="rh-station__no">{String(i + 1).padStart(2, "0")}</span>
+                <span className="rh-station__name">
+                  <span className="min-w-0 truncate">{sec.label}</span>
+                </span>
+                <span className={`${CHIP_BASE} ${state === "queued" || state === "paused" ? "rh-queued" : LANE_CHIP[state]}`}>
+                  {state === "running" ? <span className="rh-dot rh-dot--running" aria-hidden="true" /> : null}
+                  {word}
+                </span>
+                {state === "running" ? (
+                  /* Indeterminate sweep: a lane reports no total, only that it is in flight. */
+                  <span className="rh-bar" aria-hidden="true">
+                    <span className="rh-bar__fill rh-bar__fill--anim block w-full" />
+                  </span>
+                ) : null}
+                <span className="rh-station__detail">{facts.join(" · ")}</span>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
       {/* All 5 section cards */}
       <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 xl:grid-cols-3">
         {sections.map((sec) => {
@@ -139,9 +239,9 @@ export function AgentAllSectionsPanel({ defaultTarget = "https://example.com" }:
               className="flex flex-col gap-2 rounded-[6px] border border-rh-line bg-rh-bg p-2.5 text-xs"
             >
               <div className="flex items-center justify-between gap-2 border-b border-rh-line/70 pb-1.5">
-                <div className="font-semibold text-rh-text">{sec.label}</div>
-                <div className="flex items-center gap-1.5">
-                  <span className="rounded-sm bg-rh-raised px-1.5 py-px text-micro tabular-nums text-rh-muted">
+                <div className="truncate font-semibold text-rh-text">{sec.label}</div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <span className="rh-kv__k tnum">
                     {sec.running.length} run / {sec.queue.length} q
                   </span>
                   <button
@@ -276,8 +376,25 @@ export function AgentAllSectionsPanel({ defaultTarget = "https://example.com" }:
 
               {latestHistory && (
                 <div className="mt-auto flex items-center justify-between gap-1 border-t border-rh-line/50 pt-1.5 text-micro">
-                  <span className="truncate text-rh-muted" title={latestHistory.summary || latestHistory.target}>
-                    Last: {latestHistory.verdict || latestHistory.status}
+                  <span
+                    className="flex min-w-0 items-center gap-1.5 text-rh-muted"
+                    title={latestHistory.summary || latestHistory.target}
+                  >
+                    {/* Word pill, coloured only because the word IS the last task's state. */}
+                    <span
+                      className={`rh-type shrink-0 ${
+                        latestHistory.status === "failed"
+                          ? "border-rh-nogo/45 bg-rh-nogo/10 text-rh-nogo"
+                          : latestHistory.status === "done"
+                            ? "border-rh-go/45 bg-rh-go/10 text-rh-go"
+                            : ""
+                      }`}
+                    >
+                      {latestHistory.verdict || latestHistory.status}
+                    </span>
+                    <span className="truncate">
+                      Last: {hhmmOf(latestHistory.finished_at) ?? "—"}
+                    </span>
                   </span>
                   <div className="flex shrink-0 items-center gap-1">
                     {(["json", "html"] as const).map((fmt) => (

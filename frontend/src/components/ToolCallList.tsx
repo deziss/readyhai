@@ -1,7 +1,6 @@
 "use client";
 
-import { useId, useState } from "react";
-import { AlertTriangle, Check, HelpCircle, Loader2, X } from "lucide-react";
+import { useId, useState, type CSSProperties } from "react";
 import { VerdictBadge } from "./VerdictBadge";
 
 export type PipelineStage = "recon" | "discovery" | "plan" | "execute" | "verify" | "gate";
@@ -90,11 +89,18 @@ interface ToolCallListProps {
 }
 
 const STATUS_LABEL: Record<StageStatus, string> = {
-  standby: "Waiting",
+  standby: "Queued",
   running: "Running",
   succeeded: "Done",
   failed: "Failed",
 };
+
+/**
+ * Stations that report their loop kind in the name line. The backend runs station 4 as bounded
+ * ReAct waves (docs-features: "ReAct execution waves"), so the suffix is a fact about the graph,
+ * not about this run; the wave NUMBER is not reported and is never shown.
+ */
+const STATION_KIND_SUFFIX: Partial<Record<PipelineStage, string>> = { execute: "ReAct" };
 
 const VERDICT_LABEL: Record<string, string> = {
   GO: "Go",
@@ -105,28 +111,25 @@ const VERDICT_LABEL: Record<string, string> = {
 
 type Tone = "neutral" | "active" | "go" | "cond" | "nogo";
 
-const TONE_RING: Record<Tone, string> = {
-  neutral: "border-rh-line text-rh-muted",
-  active: "border-rh-primary bg-rh-primary/10 text-rh-primary",
-  go: "border-rh-go bg-rh-go/10 text-rh-go",
-  cond: "border-rh-cond bg-rh-cond/10 text-rh-cond",
-  nogo: "border-rh-nogo bg-rh-nogo/10 text-rh-nogo",
-};
-
+/**
+ * State-chip colours. A queued station never gets one: it uses the shared `.rh-queued` dashed
+ * pill, which is deliberately colourless. Saffron belongs to the live station only, and the
+ * go/cond/nogo tints appear here only where the WORD is a verdict (the gate cell).
+ */
 const TONE_CHIP: Record<Tone, string> = {
-  neutral: "bg-rh-raised text-rh-muted",
-  active: "bg-rh-primary/15 text-rh-primary",
-  go: "bg-rh-go/15 text-rh-go",
-  cond: "bg-rh-cond/15 text-rh-cond",
-  nogo: "bg-rh-nogo/10 text-rh-nogo",
+  neutral: "border-rh-line-strong text-rh-muted",
+  active: "border-rh-primary/50 bg-rh-primary/10 text-rh-primary",
+  go: "border-rh-go/45 bg-rh-go/10 text-rh-go",
+  cond: "border-rh-cond/45 bg-rh-cond/10 text-rh-cond",
+  nogo: "border-rh-nogo/45 bg-rh-nogo/10 text-rh-nogo",
 };
 
-const TONE_EDGE: Record<Tone, string> = {
-  neutral: "border-l-rh-line",
-  active: "border-l-rh-primary",
-  go: "border-l-rh-go",
-  cond: "border-l-rh-cond",
-  nogo: "border-l-rh-nogo",
+/** Cell modifier of the shared `.rh-station` band, one per lane state, comp 02. */
+const STATION_CELL: Record<StageStatus, string> = {
+  standby: "rh-station--queued",
+  running: "rh-station--running",
+  succeeded: "",
+  failed: "rh-station--failed",
 };
 
 /** Tone and label for one stage. The gate stage reports the backend verdict once it has finished. */
@@ -143,20 +146,6 @@ function stageView(stage: StageState, verdict: string | null | undefined) {
   return { tone, text: STATUS_LABEL[stage.status] };
 }
 
-function StageMarker({ stage, index, verdict }: { stage: StageState; index: number; verdict?: string | null }) {
-  if (stage.status === "running") return <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />;
-  if (stage.status === "failed") return <X className="h-3.5 w-3.5" aria-hidden="true" />;
-  if (stage.status === "succeeded") {
-    if (stage.id === "gate") {
-      if (verdict === "NO_GO") return <X className="h-3.5 w-3.5" aria-hidden="true" />;
-      if (verdict === "CONDITIONAL_GO") return <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />;
-      if (verdict !== "GO") return <HelpCircle className="h-3.5 w-3.5" aria-hidden="true" />;
-    }
-    return <Check className="h-3.5 w-3.5" aria-hidden="true" />;
-  }
-  return <span className="text-xs font-medium tabular-nums">{index + 1}</span>;
-}
-
 /** Wall-clock "hh:mm:ss" for a station change, as this console saw it (display timezone). */
 function clockOf(epochMs: number): string {
   return new Date(epochMs).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
@@ -169,14 +158,53 @@ function durationOf(startedAt: number, endedAt: number): string {
   return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`;
 }
 
+/** Base frame of a station state chip; `.rh-queued` replaces it for a queued station. */
+const CHIP_BASE = "inline-flex w-fit items-center gap-1.5 rounded-full border px-2 py-0.5 text-micro font-semibold";
+
+/** Selection bracket colour per tone; matches a queued cell's own muted frame, never a verdict hue. */
+const SELECTED_RING: Record<Tone, string> = {
+  neutral: "var(--rh-line-strong)",
+  active: "var(--color-rh-primary)",
+  go: "var(--color-rh-go)",
+  cond: "var(--color-rh-cond)",
+  nogo: "var(--color-rh-nogo)",
+};
+
+/**
+ * A `.rh-station` cell is a <button>, so it needs what Tailwind's preflight cannot give it: the UA's
+ * centred text pulled back to left and `appearance` cleared. The shared `.rh-station` class owns
+ * padding, layout, tint and the state underline, so nothing else belongs here — and no box size is
+ * ever changed, because the band must not shift when a station is opened. Selection brackets the
+ * station number and raises calm cells; the running and failed cells keep their own state colours.
+ * `--rh-focus-offset` pulls the global focus ring inside the cell because `.rh-stations` clips it.
+ */
+function cellStyle(status: StageStatus, tone: Tone, selected: boolean): CSSProperties {
+  const calm = status === "standby" || status === "succeeded";
+  return {
+    appearance: "none",
+    textAlign: "left",
+    background: selected && calm ? "var(--rh-raised)" : undefined,
+    outline: selected ? `2px solid ${SELECTED_RING[tone]}` : undefined,
+    outlineOffset: "-2px",
+    ["--rh-focus-offset" as string]: "-2px",
+  };
+}
+
 /**
  * Station lanes: Recon, Discovery, Plan, Execute, Verify, Gate, in that fixed order.
  *
- * The lanes are the same pipeline stepper as before, drawn the way the approved comp draws the
- * StateGraph: one row per station, never reordered, with the inline state chip and, when the
- * console actually knows, the time it saw the station move and what work the station reported.
- * Every lane is a fixed-size row with a fixed-height detail area, so nothing shifts on hover,
- * selection, or status change.
+ * Same stepper data flow as before, drawn the way the approved comp draws the StateGraph: the
+ * shared `.rh-stations` band, one cell per station, never reordered, each cell carrying its state
+ * chip and a mono facts line. Three honesty rules hold it down:
+ *
+ * - a time appears only when THIS console measured the transition;
+ * - the duration is only for a station it saw start AND finish while mounted;
+ * - work facts come from the caller (`stats`) and are never estimated, so a cell that knows
+ *   nothing ends with an empty facts line — never a zero, never a guess.
+ *
+ * Cells are fixed-content and the detail area is fixed-height, so hovering, selecting or a status
+ * change cannot move the layout. `flex-none` stops the studio column (which stretches its
+ * children) from stretching the band into a distorted shape.
  */
 export function ToolCallList({ stages, verdict = null, stats }: ToolCallListProps) {
   const [selectedId, setSelectedId] = useState<PipelineStage | null>(null);
@@ -225,28 +253,38 @@ export function ToolCallList({ stages, verdict = null, stats }: ToolCallListProp
   const anyTimesObserved = stages.some((s) => s.observedStartedAt !== undefined || s.observedEndedAt !== undefined);
 
   return (
-    <section aria-labelledby={titleId} className="flex flex-col gap-3 rounded-md border border-rh-line bg-rh-surface p-4">
-      <div className="flex min-h-6 items-center justify-between gap-3">
-        <div className="flex min-w-0 items-baseline gap-2">
-          <h2 id={titleId} className="shrink-0 text-sm font-semibold text-rh-text">
-            Pipeline stations
-          </h2>
-          <span className="tnum shrink-0 rounded-sm bg-rh-raised px-1.5 text-xs font-medium text-rh-muted">
-            {doneCount}/{stages.length} done
-          </span>
-          <span className={`truncate text-ui font-medium ${headlineTone}`}>{headline}</span>
-        </div>
-        <div className="shrink-0">
+    <section
+      aria-labelledby={titleId}
+      className="flex flex-none flex-col gap-3 rounded-md border border-rh-line bg-rh-surface p-4"
+    >
+      <div className="flex min-h-6 flex-wrap items-center gap-x-2 gap-y-1">
+        <h2 id={titleId} className="shrink-0 text-sm font-semibold text-rh-text">
+          Pipeline stations
+        </h2>
+        <span className="tnum shrink-0 rounded-sm bg-rh-raised px-1.5 text-xs font-medium text-rh-muted">
+          {doneCount}/{stages.length} complete
+        </span>
+        <span className={`min-w-0 flex-1 truncate text-right text-ui font-medium ${headlineTone}`}>{headline}</span>
+        <span className="shrink-0">
           {verdict ? <VerdictBadge verdict={verdict} /> : <span className="text-xs text-rh-muted">No verdict yet</span>}
-        </div>
+        </span>
       </div>
 
-      <ol className="flex flex-col gap-1">
+      {/*
+        The band: six cells, one per station, in the story order (the graph never reorders). Each
+        cell is a button so an operator can open the same detail area as before; its accessible
+        name is number + station + state chip (the facts line is read as part of it, it is short).
+        `--rh-focus-offset` pulls the shared focus ring inside the cell because `.rh-stations`
+        clips, and the small inline reset is needed because a <button> cell must keep the layout
+        the shared class defines (flex column, 12px padding, left-aligned text).
+      */}
+      <div className="rh-stations">
         {stages.map((stage, i) => {
           const view = stageView(stage, verdict);
           const selected = selectedId === stage.id;
           const stat = stats?.[stage.id];
-          // Lane footer: what the console observed. Unknown stays unstated, never zero.
+          const kind = STATION_KIND_SUFFIX[stage.id];
+          // Facts line: what the console observed. Unknown stays unstated, never zero.
           const footParts: string[] = [];
           if (stage.observedStartedAt !== undefined && stage.observedEndedAt !== undefined) {
             footParts.push(`${clockOf(stage.observedEndedAt)} · ${durationOf(stage.observedStartedAt, stage.observedEndedAt)}`);
@@ -257,34 +295,36 @@ export function ToolCallList({ stages, verdict = null, stats }: ToolCallListProp
           }
           if (stat) footParts.push(stat);
           return (
-            <li key={stage.id}>
-              <button
-                type="button"
-                aria-expanded={selected}
-                aria-controls={detailId}
-                onClick={() => setSelectedId(selected ? null : stage.id)}
-                className={`flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-sm border border-l-2 ${TONE_EDGE[view.tone]} ${
-                  selected ? "border-y-rh-primary border-r-rh-primary bg-rh-raised" : "border-y-rh-line border-r-rh-line bg-rh-bg"
-                } px-2 py-1.5 text-left`}
-              >
-                <span
-                  className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border ${TONE_RING[view.tone]}`}
-                >
-                  <StageMarker stage={stage} index={i} verdict={verdict} />
+            <button
+              key={stage.id}
+              type="button"
+              data-stage={stage.id}
+              aria-expanded={selected}
+              aria-controls={detailId}
+              onClick={() => setSelectedId(selected ? null : stage.id)}
+              style={cellStyle(stage.status, view.tone, selected)}
+              className={`rh-station ${STATION_CELL[stage.status]}`}
+            >
+              <span className="rh-station__no">{String(i + 1).padStart(2, "0")}</span>
+              <span className="rh-station__name">
+                <span className="min-w-0 truncate">{stage.label}</span>
+                {kind ? <span className="shrink-0 font-mono text-micro font-normal text-rh-faint">{kind}</span> : null}
+              </span>
+              <span className={`${CHIP_BASE} ${stage.status === "standby" ? "rh-queued" : TONE_CHIP[view.tone]}`}>
+                {stage.status === "running" ? <span className="rh-dot rh-dot--running" aria-hidden="true" /> : null}
+                {view.text}
+              </span>
+              {stage.status === "running" ? (
+                /* Indeterminate: no station reports a total, so this only says "in flight". */
+                <span className="rh-bar opacity-45" aria-hidden="true">
+                  <span className="rh-bar__fill rh-bar__fill--anim block w-full" />
                 </span>
-                <span className="tnum shrink-0 text-xs font-medium text-rh-muted">{String(i + 1).padStart(2, "0")}</span>
-                <span className={`shrink-0 text-ui font-medium ${selected ? "text-rh-text" : "text-rh-text"}`}>
-                  {stage.label}
-                </span>
-                <span className={`shrink-0 rounded-sm px-1.5 text-xs font-medium ${TONE_CHIP[view.tone]}`}>
-                  {view.text}
-                </span>
-                <span className="tnum min-w-0 flex-1 truncate text-right text-xs text-rh-muted">{footParts.join(" · ")}</span>
-              </button>
-            </li>
+              ) : null}
+              <span className="rh-station__detail">{footParts.join(" · ")}</span>
+            </button>
           );
         })}
-      </ol>
+      </div>
 
       <div
         id={detailId}
@@ -297,23 +337,24 @@ export function ToolCallList({ stages, verdict = null, stats }: ToolCallListProp
           <>
             <div className="flex items-center gap-2">
               <span className="text-ui font-medium text-rh-text">{selectedStage.label}</span>
-              <span className={`rounded-sm px-1.5 text-xs font-medium ${TONE_CHIP[selectedView.tone]}`}>
-                {selectedView.text}
-              </span>
+              <span className={`${CHIP_BASE} ${TONE_CHIP[selectedView.tone]}`}>{selectedView.text}</span>
             </div>
-            <p className="text-ui text-rh-muted">{selectedStage.subtext}</p>
+            <p className="text-ui text-rh-muted">
+              {selectedStage.subtext}
+              {stats?.[selectedStage.id] ? ` Work reported: ${stats[selectedStage.id]}.` : ""}
+            </p>
           </>
         ) : (
           <p className="text-ui text-rh-muted">{summary}</p>
         )}
       </div>
 
-      {anyTimesObserved && (
+      {anyTimesObserved ? (
         <p className="text-xs text-rh-muted">
-          Station times are when this console saw each station move; the backend reports no per-station timings. The order above
-          is the fixed graph and never reorders.
+          The times above are when this console saw each station move; the backend reports no
+          per-station timings.
         </p>
-      )}
+      ) : null}
     </section>
   );
 }
