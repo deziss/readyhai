@@ -105,6 +105,7 @@ scope.toml
 docs/plans/
 docs/superpowers/
 /plans/
+/design-comps/
 
 # Generated eval output (CI builds it on the fly; do not commit)
 /eval-report/
