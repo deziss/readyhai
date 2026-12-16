@@ -1,8 +1,28 @@
 "use client";
 
-import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type {
+  KeyboardEvent as ReactKeyboardEvent,
+  FocusEvent as ReactFocusEvent,
+  MouseEvent as ReactMouseEvent,
+} from "react";
 import { Ban, ChevronDown, ChevronRight, FlaskConical, ListPlus, Loader2, RefreshCw, ShieldCheck } from "lucide-react";
 import { apiRequest, notify, useApiTokenVersion } from "@/lib/api";
+import {
+  activateGridCell,
+  clampGridPoint,
+  focusGridCell,
+  gridCellControls,
+  gridPointFromElement,
+  GRID_CELL_ATTR,
+  GRID_COL_ATTR,
+  GRID_ROW_ATTR,
+  isGridElementVisible,
+  isTextEntryTarget,
+  nextGridPoint,
+  rovingTabIndex,
+} from "@/lib/grid-focus";
+import type { GridPoint, GridShape } from "@/lib/grid-focus";
 import { useSectionQueue } from "@/lib/sectionQueue";
 import { SectionTaskQueuePanel } from "./SectionTaskQueuePanel";
 import { toneChipClasses } from "@/lib/tone";
@@ -27,6 +47,71 @@ const TH = "px-3 py-2 text-left align-middle font-medium";
 
 /** Debounce for the free-text target filter before it is sent as a query param. */
 const TARGET_DEBOUNCE_MS = 300;
+
+// ---------------------------------------------------------------------------
+// Findings grid geometry (roving tabindex)
+// ---------------------------------------------------------------------------
+
+/**
+ * Logical cell columns of a findings row, in DOM order. The DOM never changes with the
+ * breakpoint (the narrow-only columns are `hidden lg:table-cell`), so one column model
+ * serves 390px and the wide table: no split grid, and no cell can be focus-trapped in a
+ * column that is display:none. Positions are the source of truth for arrow keys.
+ */
+const GRID_COLS = [
+  "select",
+  "severity",
+  "title",
+  "target",
+  "rule",
+  "first_seen",
+  "last_seen",
+  "occurrences",
+  "status",
+  "verification",
+  "actions",
+  "detail",
+] as const;
+const GRID_COL_COUNT = GRID_COLS.length;
+/**
+ * Cells that hold more than one control (the triage buttons). They have no single primary
+ * action, so Enter/Space steps focus into their first control instead of guessing one.
+ */
+const GRID_MULTI_COLS = new Set<number>([GRID_COLS.indexOf("actions")]);
+/** Label per column, used to build each cell's accessible name. */
+const GRID_COL_LABEL: Record<string, string> = {
+  select: "Select",
+  severity: "Severity",
+  title: "Title",
+  target: "Target",
+  rule: "Rule",
+  first_seen: "First seen",
+  last_seen: "Last seen",
+  occurrences: "Occurrences",
+  status: "Status",
+  verification: "Verification",
+  actions: "Actions",
+  detail: "Detail",
+};
+
+/** Cell classes, by column index (order of GRID_COLS). The 4 narrow-only columns keep
+ *  `hidden lg:table-cell`; the DOM is identical at every width, only CSS differs. */
+const GRID_CELL_BASE: string[] = [
+  "pl-[var(--rh-pad-panel)] pr-3 py-0 text-left",
+  "px-3 py-0",
+  "px-3 py-0",
+  "px-3 py-0",
+  "hidden px-3 py-0 font-mono text-rh-muted lg:table-cell",
+  "hidden px-3 py-0 whitespace-nowrap text-rh-muted tabular-nums lg:table-cell",
+  "hidden px-3 py-0 whitespace-nowrap text-rh-muted tabular-nums lg:table-cell",
+  "hidden px-3 py-0 text-rh-text tabular-nums lg:table-cell",
+  "px-3 py-0",
+  "px-3 py-0",
+  "px-3 py-0",
+  "py-0 pl-1 pr-[var(--rh-pad-panel)] text-right",
+];
+/** Accessible column name per cell, by column index (order of GRID_COLS). */
+const GRID_CELL_LABEL: string[] = GRID_COLS.map((c) => GRID_COL_LABEL[c]);
 
 // ---------------------------------------------------------------------------
 // API shapes (GET /api/vulns, POST /api/vulns/{fingerprint},
@@ -418,6 +503,174 @@ export function VulnsView() {
     return map;
   }, [vulns, templates]);
 
+  // -------------------------------------------------------------------------
+  // Roving focus for the findings grid (see src/lib/grid-focus.ts)
+  //
+  // One piece of state — `gridFocus`, the logical { row, col } the user is on — drives
+  // every cell's tabIndex, so the grid exposes exactly one Tab stop. Cells carry
+  // rovingTabIndex() in the markup; focus itself is moved imperatively from the keydown
+  // handler below. It is navigation only: no verdict is recomputed here, no storage is
+  // read, and mouse behaviour is untouched.
+  // -------------------------------------------------------------------------
+
+  const gridRef = useRef<HTMLTableElement | null>(null);
+  /**
+   * The single piece of roving-focus state: which logical cell holds the grid's one Tab
+   * stop. It starts on the detail column because that column's Enter opens the finding —
+   * the same action the chevron button's click performs.
+   */
+  const [gridFocus, setGridFocus] = useState<GridPoint>({
+    row: 0,
+    col: GRID_COLS.indexOf("detail"),
+  });
+
+  /** Rows/cols the grid currently offers: derived from the already-filtered rows. */
+  const gridShape: GridShape = { rows: rows.length, cols: GRID_COL_COUNT };
+  /** The roving point, clamped to the current row count (filters can shrink the grid). */
+  const activePoint = clampGridPoint(gridFocus, gridShape);
+
+  function setGridCell(col: number, row = activePoint.row) {
+    setGridFocus({ row, col });
+  }
+
+  /** The chevron button's click, expressed for a (row, col) the keyboard is on. */
+  const toggleDetailRow = useCallback((fingerprint: string) => {
+    setOpenDetail((prev) => (prev === fingerprint ? null : fingerprint));
+  }, []);
+
+  /** The cell element at a logical address, or null when it is not rendered. */
+  function cellOf(row: number, col: number): HTMLElement | null {
+    if (!gridRef.current) return null;
+    return gridRef.current.querySelector<HTMLElement>(
+      `[${GRID_CELL_ATTR}][${GRID_ROW_ATTR}="${row}"][${GRID_COL_ATTR}="${col}"]`
+    );
+  }
+
+  /**
+   * Arrow/Page/Home/End handling for the grid, attached to the <table>. State and DOM
+   * focus are updated together here (a keydown handler, never an effect), so the roving
+   * tab stop and the real focus cannot drift apart. isTextEntryTarget() keeps typing out
+   * of the grid's reach — it bails out for any text field, which matters for the controls
+   * inside cells and for any future in-cell editor.
+   */
+  function handleGridKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
+    if (
+      event.defaultPrevented ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      isTextEntryTarget(event.target)
+    ) {
+      return;
+    }
+    /**
+     * The cell the key belongs to: its address read off the DOM (so navigation follows the
+     * real focus even when that arrived from outside the grid), falling back to the roving
+     * point when the key landed on the grid element itself.
+     */
+    const point = gridPointFromElement(event.target, gridShape) ?? activePoint;
+    const key = event.key;
+    const cell = cellOf(point.row, point.col);
+    const shape: GridShape = {
+      rows: rows.length,
+      cols: GRID_COL_COUNT,
+      // Below lg, four columns are display:none. Left/Right step over those so focus never
+      // lands on a cell a sighted keyboard user cannot see.
+      colVisible: (col) => isGridElementVisible(cellOf(point.row, col)),
+    };
+
+    // Escape leaves a cell's control and goes back to the cell itself, restoring the
+    // single-tab-stop behaviour (only handled while focus is on a control inside a cell,
+    // so a global Escape — closing a palette or dialog — is never swallowed here).
+    if (key === "Escape" && cell && event.target !== cell) {
+      event.preventDefault();
+      // Deliberately NOT stopPropagation(): surface handlers (e.g. the global Escape that hides
+      // the key-legend popover in page.tsx) must still see the key. Moving focus to the cell is
+      // enough to disambiguate — the grid's behavior never depends on stopping the event.
+      setGridCell(point.col, point.row);
+      focusGridCell(gridRef.current, point.row, point.col);
+      return;
+    }
+
+    // Tab inside a cell walks that cell's own controls and never scrolls past the cell,
+    // which is what keeps every triage button reachable while the grid as a whole still
+    // has one Tab stop. Tab at the cell's edge falls through and leaves the grid.
+    if (key === "Tab" && cell && event.target !== cell) {
+      const controls = gridCellControls(cell);
+      const at = controls.indexOf(event.target as HTMLElement);
+      const to = at + (event.shiftKey ? -1 : 1);
+      if (to >= 0 && to < controls.length) {
+        event.preventDefault();
+        controls[to].focus();
+      } else {
+        setGridCell(point.col, point.row);
+      }
+      return;
+    }
+
+    // Enter / Space run the focused cell's primary action — what a click on that cell
+    // does. The keydown arrives on the <td>, where no browser activation can happen, so
+    // dispatching one here can never double-fire. Two exceptions: focus already sitting on
+    // a control (that control answers the key itself), and the Actions cell, which holds
+    // several triage buttons and therefore has no single primary action — there the key
+    // steps focus into the cell instead of guessing (the ARIA grid escape hatch).
+    if (key === "Enter" || key === " " || key === "Spacebar") {
+      if (!cell) return;
+      const control = gridCellControls(cell)[0];
+      if (control && control === event.target) {
+        setGridCell(point.col, point.row);
+        return;
+      }
+      event.preventDefault();
+      if (control && GRID_MULTI_COLS.has(point.col)) {
+        control.focus();
+        setGridCell(point.col, point.row);
+        return;
+      }
+      // Every other cell's primary action is the row's: open/close its detail, exactly
+      // what clicking the chevron does. A cell with its own control (the select checkbox)
+      // gets that control clicked instead, so keyboard and mouse behave identically.
+      const fingerprint = rows[point.row]?.fingerprint;
+      activateGridCell(cell, {
+        fallback: fingerprint ? () => toggleDetailRow(fingerprint) : undefined,
+      });
+      setGridCell(point.col, point.row);
+      focusGridCell(gridRef.current, point.row, point.col);
+      return;
+    }
+
+    // Navigation is relative to the cell that actually has focus (its own address, read
+    // off the DOM), never to state that may not have re-rendered yet: so the tab stop and
+    // the caret cannot disagree even when focus arrived from outside the grid.
+    const next = nextGridPoint(key, point, shape);
+    if (!next) return;
+    event.preventDefault();
+    if (next.row === point.row && next.col === point.col) return;
+    setGridCell(next.col, next.row);
+    focusGridCell(gridRef.current, next.row, next.col);
+  }
+
+  /**
+   * A click puts the roving tab stop on the cell it landed in (React's synthetic mousedown
+   * is dispatched before focus lands), so mouse and keyboard never drift apart.
+   */
+  function handleGridCellMouseDown(event: ReactMouseEvent<HTMLElement>) {
+    const point = gridPointFromElement(event.target, gridShape);
+    if (point) setGridCell(point.col, point.row);
+  }
+
+  /**
+   * Focus reached a control inside a cell (Tab arriving from outside, or Enter stepping
+   * into the Actions cell): move the tab stop onto that cell, so the next arrow key
+   * continues from where the user actually is.
+   */
+  function handleGridCellFocus(event: ReactFocusEvent<HTMLElement>) {
+    const point = gridPointFromElement(event.target, gridShape);
+    if (point && (point.row !== activePoint.row || point.col !== activePoint.col)) {
+      setGridCell(point.col, point.row);
+    }
+  }
+
   function clearFilters() {
     setStatusFilter("open");
     setSeverityFilter("all");
@@ -682,49 +935,69 @@ export function VulnsView() {
             flush
           >
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[46rem] text-left text-xs lg:min-w-[64rem]">
+              {/* Findings are a data grid: role="grid" over the table, one row per finding,
+                  every cell a focusable gridcell with a roving tab stop (see grid-focus.ts).
+                  The DOM never changes with the breakpoint, so the same 12 columns are
+                  addressable at 390px and wide; Left/Right skip cells the CSS hides. */}
+              <table
+                ref={gridRef}
+                role="grid"
+                aria-label="Findings. Use arrow keys to move between rows and columns, Home and End for the first and last finding, Enter to open a finding's detail."
+                aria-rowcount={rows.length + 1}
+                aria-multiselectable
+                onKeyDown={handleGridKeyDown}
+                onMouseDown={handleGridCellMouseDown}
+                onFocus={handleGridCellFocus}
+                className="w-full min-w-[46rem] text-left text-xs lg:min-w-[64rem]"
+              >
                 <thead>
-                  <tr className="border-b border-rh-line text-rh-muted">
-                    <th scope="col" className={`${TH} w-8 pl-[var(--rh-pad-panel)]`}>
+                  <tr
+                    role="row"
+                    aria-rowindex={1}
+                    className="border-b border-rh-line text-rh-muted"
+                  >
+                    <th role="columnheader" scope="col" className={`${TH} w-8 pl-[var(--rh-pad-panel)]`}>
                       <span className="sr-only">Select</span>
                     </th>
-                    <th scope="col" className={TH}>
+                    <th role="columnheader" scope="col" className={TH}>
                       Severity
                     </th>
-                    <th scope="col" className={TH}>
+                    <th role="columnheader" scope="col" className={TH}>
                       Title
                     </th>
-                    <th scope="col" className={TH}>
+                    <th role="columnheader" scope="col" className={TH}>
                       Target
                     </th>
-                    <th scope="col" className={`${TH} hidden lg:table-cell`}>
+                    <th role="columnheader" scope="col" className={`${TH} hidden lg:table-cell`}>
                       Rule
                     </th>
-                    <th scope="col" className={`${TH} hidden lg:table-cell`}>
+                    <th role="columnheader" scope="col" className={`${TH} hidden lg:table-cell`}>
                       First seen
                     </th>
-                    <th scope="col" className={`${TH} hidden lg:table-cell`}>
+                    <th role="columnheader" scope="col" className={`${TH} hidden lg:table-cell`}>
                       Last seen
                     </th>
-                    <th scope="col" className={`${TH} hidden lg:table-cell`}>
+                    <th role="columnheader" scope="col" className={`${TH} hidden lg:table-cell`}>
                       Occurrences
                     </th>
-                    <th scope="col" className={TH}>
+                    <th role="columnheader" scope="col" className={TH}>
                       Status
                     </th>
-                    <th scope="col" className={TH}>
+                    <th role="columnheader" scope="col" className={TH}>
                       Verification
                     </th>
-                    <th scope="col" className={TH}>
+                    <th role="columnheader" scope="col" className={TH}>
                       Actions
                     </th>
-                    <th scope="col" className={`${TH} w-12 pr-[var(--rh-pad-panel)]`}>
+                    <th role="columnheader" scope="col" className={`${TH} w-12 pr-[var(--rh-pad-panel)]`}>
                       <span className="sr-only">Detail</span>
                     </th>
                   </tr>
                 </thead>
-                <tbody>
-                  {rows.map((v) => {
+                {/* aria-live=off: the list is re-fetched on a timer and after every action,
+                    and a grid that re-announces itself while you are navigating it is useless. */}
+                <tbody aria-live="off">
+                  {rows.map((v, rowIndex) => {
                     const rowBusy = busy;
                     const vTone = verificationTone(String(v.verification));
                     const template = applicableTemplates[v.fingerprint];
@@ -746,15 +1019,52 @@ export function VulnsView() {
                       .join(" — ");
                     const pending = verifyingFingerprint === v.fingerprint;
                     const detailOpen = openDetail === v.fingerprint;
+                    /** Selected with the row checkbox: the grid's multiselect state. */
+                    const isSelected = selectedFingerprints.includes(v.fingerprint);
+                    /** This finding's title, used for the row name and every cell name. */
+                    const findingTitle = v.title || v.rule || "Untitled finding";
+                    const short = v.fingerprint.slice(0, 8);
+                    /**
+                     * The gridcell attributes for one column: roving tabindex (exactly one
+                     * cell in the whole grid is 0), the logical address arrow keys and
+                     * clicks resolve, and an accessible name carrying column + position so
+                     * focus is always self-describing.
+                     */
+                    const cellProps = (colIndex: number) => ({
+                      role: "gridcell" as const,
+                      tabIndex: rovingTabIndex({ row: rowIndex, col: colIndex }, activePoint),
+                      "data-grid-cell": true,
+                      "data-grid-row": rowIndex,
+                      "data-grid-col": colIndex,
+                      "aria-colindex": colIndex + 1,
+                      "aria-label": `${GRID_CELL_LABEL[colIndex]}: ${findingTitle}. Finding ${
+                        rowIndex + 1
+                      } of ${rows.length}.`,
+                      // Row rhythm and typography stay exactly as before: padding comes from
+                      // `tr.rh-density-row > td`, the ring from the global :focus-visible rule.
+                      className: `rh-density-row align-top ${GRID_CELL_BASE[colIndex] ?? ""}`.trim(),
+                    });
                     return (
                       <Fragment key={v.fingerprint}>
-                        <tr className="rh-density-row border-b border-rh-line/50 align-top last:border-0">
-                          <td className="pl-[var(--rh-pad-panel)] pr-3 text-left align-top">
+                        <tr
+                          role="row"
+                          // +2: header row is index 1, findings follow it; rowcount matches.
+                          aria-rowindex={rowIndex + 2}
+                          aria-selected={isSelected}
+                          aria-label={`Finding ${short}: ${findingTitle}. Severity ${sentence(
+                            String(v.severity).toLowerCase()
+                          )}, status ${sentence(String(v.status).toLowerCase())}, finding ${
+                            rowIndex + 1
+                          } of ${rows.length}.`}
+                          className="rh-density-row border-b border-rh-line/50 align-top last:border-0"
+                        >
+                          <td {...cellProps(0)}>
                             {/* The label wrapper makes the whole 44px square a tap target; the
                                 accessible name stays on the input so existing queries are unchanged. */}
                             <label className="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center py-1">
                               <input
                                 type="checkbox"
+                                tabIndex={-1}
                                 aria-label={`Select finding ${v.fingerprint}`}
                                 checked={selectedFingerprints.includes(v.fingerprint)}
                                 onChange={() => toggleSelected(v.fingerprint)}
@@ -762,12 +1072,12 @@ export function VulnsView() {
                               />
                             </label>
                           </td>
-                          <td className="px-3 py-0 align-top">
+                          <td {...cellProps(1)}>
                             <span className={`${CHIP} ${severityTone(String(v.severity))}`}>
                               {sentence(String(v.severity).toLowerCase()) || "Unknown"}
                             </span>
                           </td>
-                          <td className="px-3 py-0 align-top">
+                          <td {...cellProps(2)}>
                             {/* min-w-0 + truncate: a long title may never blow out its column. */}
                             <span
                               className="block max-w-[22rem] min-w-0 truncate font-medium text-rh-text"
@@ -789,7 +1099,7 @@ export function VulnsView() {
                               </span>
                             )}
                           </td>
-                          <td className="px-3 py-0 align-top">
+                          <td {...cellProps(3)}>
                             <span
                               className="block max-w-[14rem] min-w-0 truncate font-mono text-rh-text"
                               title={v.target || "—"}
@@ -805,26 +1115,20 @@ export function VulnsView() {
                               </span>
                             )}
                           </td>
-                          <td className="hidden px-3 py-0 align-top font-mono text-rh-muted lg:table-cell">
+                          <td {...cellProps(4)}>
                             <span className="block max-w-[14rem] min-w-0 truncate" title={v.rule}>
                               {v.rule || "—"}
                             </span>
                           </td>
-                          <td className="hidden px-3 py-0 align-top whitespace-nowrap text-rh-muted tabular-nums lg:table-cell">
-                            {formatTs(v.first_seen)}
-                          </td>
-                          <td className="hidden px-3 py-0 align-top whitespace-nowrap text-rh-muted tabular-nums lg:table-cell">
-                            {formatTs(v.last_seen)}
-                          </td>
-                          <td className="hidden px-3 py-0 align-top text-rh-text tabular-nums lg:table-cell">
-                            {v.occurrences}
-                          </td>
-                          <td className="px-3 py-0 align-top">
+                          <td {...cellProps(5)}>{formatTs(v.first_seen)}</td>
+                          <td {...cellProps(6)}>{formatTs(v.last_seen)}</td>
+                          <td {...cellProps(7)}>{v.occurrences}</td>
+                          <td {...cellProps(8)}>
                             <span className={`${CHIP} ${statusTone(String(v.status))}`}>
                               {sentence(String(v.status).toLowerCase()) || "Unknown"}
                             </span>
                           </td>
-                          <td className="px-3 py-0 align-top">
+                          <td {...cellProps(9)}>
                             {vTone ? (
                               <span
                                 className={`${CHIP} ${vTone}`}
@@ -864,11 +1168,12 @@ export function VulnsView() {
                               </span>
                             )}
                           </td>
-                          <td className="px-3 py-0 align-top">
+                          <td {...cellProps(10)}>
                             <div className="flex flex-wrap items-center gap-1.5">
                               {template && (
                                 <button
                                   type="button"
+                                  tabIndex={-1}
                                   onClick={() => verifyFingerprint(v.fingerprint)}
                                   disabled={rowBusy}
                                   title={verifyTitle}
@@ -885,6 +1190,7 @@ export function VulnsView() {
                               )}
                               <button
                                 type="button"
+                                tabIndex={-1}
                                 onClick={() => setStatusFor(v.fingerprint, "accepted")}
                                 disabled={rowBusy}
                                 title="Mark this finding accepted (needs admin)"
@@ -895,6 +1201,7 @@ export function VulnsView() {
                               </button>
                               <button
                                 type="button"
+                                tabIndex={-1}
                                 onClick={() => setStatusFor(v.fingerprint, "forgotten")}
                                 disabled={rowBusy}
                                 title="Forget this finding (needs admin)"
@@ -906,9 +1213,10 @@ export function VulnsView() {
                               </button>
                             </div>
                           </td>
-                          <td className="py-0 pl-1 pr-[var(--rh-pad-panel)] text-right align-top">
+                          <td {...cellProps(11)}>
                             <button
                               type="button"
+                              tabIndex={-1}
                               onClick={() => setOpenDetail(detailOpen ? null : v.fingerprint)}
                               aria-expanded={detailOpen}
                               aria-label={`${detailOpen ? "Hide" : "Show"} detail for finding ${v.fingerprint}`}
@@ -923,9 +1231,16 @@ export function VulnsView() {
                             </button>
                           </td>
                         </tr>
+                        {/* The kv detail row is presentational, not a grid row: the grid's row
+                            model stays "header + one row per finding", so aria-rowindex/rowcount
+                            and the announced "Row m of n" stay true whether or not a detail is
+                            open. The content below is still read in browse mode. */}
                         {detailOpen && (
-                          <tr className="border-b border-rh-line/50 bg-rh-bg/60 last:border-0">
-                            <td colSpan={12} className="px-[var(--rh-pad-panel)] py-3">
+                          <tr
+                            role="presentation"
+                            className="border-b border-rh-line/50 bg-rh-bg/60 last:border-0"
+                          >
+                            <td role="presentation" colSpan={12} className="px-[var(--rh-pad-panel)] py-3">
                               <FindingDetail
                                 vuln={v}
                                 note={note}

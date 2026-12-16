@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { isTextEntryTarget } from "@/lib/grid-focus";
 import { VulnsView } from "./VulnsView";
 
 // ---------------------------------------------------------------------------
@@ -549,4 +550,326 @@ describe("VulnsView", () => {
     const mainRow = screen.getByLabelText("Hide detail for finding nf11nf11nf11nf11").closest("tr");
     expect(mainRow?.nextElementSibling?.querySelector("td")?.getAttribute("colspan")).toBe("12");
   });
+
+  // -------------------------------------------------------------------------
+  // A2: arrow-key triage grid (roving tabindex)
+  //
+  // The grid exposes exactly ONE tab stop, arrow keys move it, Enter/Space run the row's
+  // primary action (open/close the kv detail), and typing is never captured. These tests
+  // only ADD to the cases above: nothing about filtering, verdicts or the detail row changed.
+  // -------------------------------------------------------------------------
+
+  /** The findings grid element. */
+  function grid(): HTMLElement {
+    const el = document.querySelector('[role="grid"]');
+    if (!el) throw new Error("no role=grid");
+    return el as HTMLElement;
+  }
+
+  /** Every focusable gridcell of the findings grid, in DOM order. */
+  function gridCells(): HTMLElement[] {
+    return Array.from(document.querySelectorAll<HTMLElement>('[role="grid"] [role="gridcell"]'));
+  }
+
+  /** The single cell the grid puts in the tab order. */
+  function tabbableCell(): HTMLElement {
+    const on = gridCells().filter((c) => c.tabIndex === 0);
+    expect(on).toHaveLength(1);
+    return on[0];
+  }
+
+  function cellAt(row: number, col: number): HTMLElement {
+    const el = document.querySelector<HTMLElement>(
+      `[role="grid"] [data-grid-row="${row}"][data-grid-col="${col}"]`
+    );
+    if (!el) throw new Error(`no cell ${row},${col}`);
+    return el;
+  }
+
+  /** Renders the grid and waits for its cells. Returns the fetch call log. */
+  async function renderGrid(opts: StubOptions = {}) {
+    const calls = stubBackend(opts);
+    render(<VulnsView />);
+    await screen.findByText("[WARN] Missing Content-Security-Policy header");
+    // Row one is the CSP finding, row two the SQL injection; the third fixture row is
+    // 'accepted', so the default status=open filter keeps it out of the grid.
+    await waitFor(() => expect(gridCells().length).toBe(2 * 12));
+    return calls;
+  }
+
+  it("exposes the findings as a labelled grid with row/cell roles and positions", async () => {
+    await renderGrid();
+    const table = grid();
+    expect(table.getAttribute("aria-label")).toContain("Findings");
+    expect(table.getAttribute("aria-rowcount")).toBe("3"); // header + 2 findings
+
+    const headerRow = table.querySelector('[role="row"]');
+    expect(headerRow).toBeTruthy();
+    expect(headerRow?.querySelectorAll("[role=columnheader]")).toHaveLength(12);
+
+    // Grid row 1 is the header; the findings carry the rest of the numbering.
+    const rows = Array.from(
+      table.querySelectorAll<HTMLTableRowElement>('tbody > tr[role="row"][aria-rowindex]')
+    );
+    expect(rows).toHaveLength(2);
+    // Header is grid row 1, so the first finding is row 2 while it is "finding 1 of 2".
+    expect(rows[0].getAttribute("aria-rowindex")).toBe("2");
+    // A screen reader learns the finding and its position from the row name alone.
+    expect(rows[0].getAttribute("aria-label")).toContain("Missing Content-Security-Policy");
+    expect(rows[0].getAttribute("aria-label")).toContain("finding 1 of 2");
+    expect(rows[1].getAttribute("aria-label")).toContain("finding 2 of 2");
+    // Rows are not themselves focusable: only their cells step through the grid.
+    expect(rows[0].tabIndex).toBe(-1);
+
+    // The expand control stays exactly where it was (aria-expanded on the chevron button),
+    // so nothing about the existing detail behavior moved.
+    const chevron = within(rows[0] as HTMLElement).getByLabelText(
+      "Show detail for finding aa11aa11bb22bb22"
+    );
+    expect(chevron.getAttribute("aria-expanded")).toBe("false");
+    // ...and the row model ignores the presentational detail row.
+    expect(table.getAttribute("aria-rowcount")).toBe("3");
+  });
+
+  it("keeps exactly one cell of the grid in the tab order, and no control beside it", async () => {
+    await renderGrid();
+    const first = tabbableCell();
+    expect(first.getAttribute("data-grid-row")).toBe("0");
+    // Default stop is the detail cell: its Enter opens the finding like the chevron click.
+    expect(first.getAttribute("data-grid-col")).toBe("11");
+    expect(first.getAttribute("aria-colindex")).toBe("12");
+    expect(first.getAttribute("aria-label")).toContain("Finding 1 of 2");
+    // Every other cell is reachable only by arrow keys.
+    expect(gridCells().filter((c) => c.tabIndex !== -1)).toHaveLength(1);
+    // The in-cell controls do not add tab stops (Escape/Tab-inside-cell reach them).
+    const tabbableInside = Array.from(grid().querySelectorAll("button, input, select, a[href]")).filter(
+      (el) => (el as HTMLElement).tabIndex >= 0
+    );
+    expect(tabbableInside).toEqual([]);
+  });
+
+  it("ArrowDown and ArrowUp move the focus between finding rows", async () => {
+    await renderGrid();
+    tabbableCell().focus();
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(cellAt(1, 11));
+    expect(document.activeElement?.getAttribute("aria-label")).toContain("Reflected SQL injection");
+    expect(document.activeElement?.getAttribute("aria-label")).toContain("Finding 2 of 2");
+    expect(cellAt(1, 11).tabIndex).toBe(0);
+    expect(cellAt(0, 11).tabIndex).toBe(-1);
+
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(cellAt(0, 11));
+  });
+
+  it("ArrowLeft, ArrowRight, Home, End and PageDown move within the grid and clamp at its edges", async () => {
+    await renderGrid();
+    cellAt(0, 11).focus();
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "ArrowLeft" });
+    expect(document.activeElement).toBe(cellAt(0, 10));
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(cellAt(0, 11));
+
+    // Home/End are row-wise: they never move to another column.
+    cellAt(1, 2).focus();
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Home" });
+    expect(document.activeElement).toBe(cellAt(0, 2));
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "End" });
+    expect(document.activeElement).toBe(cellAt(1, 2));
+    // PageDown/ArrowDown past the last row stay put: focus must not leave the grid.
+    const before = document.activeElement;
+    fireEvent.keyDown(before as HTMLElement, { key: "PageDown" });
+    expect(document.activeElement).toBe(before);
+    fireEvent.keyDown(before as HTMLElement, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(before);
+  });
+
+  it("Enter on the focused row opens its detail, exactly as clicking the chevron does", async () => {
+    await renderGrid();
+    expect(document.querySelector(".rh-kv")).toBeNull();
+    tabbableCell().focus();
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Enter" });
+
+    // Same effect as the mouse: the kv detail row is there and the chevron says "Hide".
+    await waitFor(() => expect(containerHasKvDetail()).toBe(true));
+    expect(screen.getByLabelText("Hide detail for finding aa11aa11bb22bb22")).toBeTruthy();
+    // Position is unchanged, and the detail row did not steal the tab stop.
+    expect(document.activeElement).toBe(cellAt(0, 11));
+    expect(tabbableCell()).toBe(cellAt(0, 11));
+
+    // Enter again closes it: the toggle is symmetric.
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Enter" });
+    await waitFor(() => expect(containerHasKvDetail()).toBe(false));
+  });
+
+  it("Enter and Space open and close the row from any of its cells", async () => {
+    const calls = await renderGrid();
+    cellAt(1, 2).focus(); // the Title cell of the second finding
+    expect(screen.queryByLabelText("Hide detail for finding cc33cc33dd44dd44")).toBeNull();
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Enter" });
+    await waitFor(() =>
+      expect(screen.getByLabelText("Hide detail for finding cc33cc33dd44dd44")).toBeTruthy()
+    );
+    expect(containerHasKvDetail()).toBe(true);
+
+    // Space on another cell of the same row closes it again: one action per press, and
+    // the tab stop stays where it was.
+    cellAt(1, 1).focus();
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: " " });
+    await waitFor(() =>
+      expect(screen.queryByLabelText("Hide detail for finding cc33cc33dd44dd44")).toBeNull()
+    );
+    expect(containerHasKvDetail()).toBe(false);
+    expect(tabbableCell()).toBe(cellAt(1, 1));
+    // Triaging never happened on the way: no POST to the findings endpoint.
+    expect(calls.some((c) => c.method === "POST" && c.url.startsWith("/api/vulns/"))).toBe(false);
+  });
+
+  it("Enter on the select cell runs that cell's action (toggle), not the row's (detail)", async () => {
+    const calls = await renderGrid();
+    const checkbox = screen.getByLabelText("Select finding aa11aa11bb22bb22") as HTMLInputElement;
+    expect(checkbox.checked).toBe(false);
+
+    cellAt(0, 0).focus();
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Enter" });
+    // Exactly one toggle — the same thing a click on the checkbox does — and no detail row.
+    expect(checkbox.checked).toBe(true);
+    expect(containerHasKvDetail()).toBe(false);
+    expect(calls.some((c) => c.method === "POST" && c.url.startsWith("/api/vulns/"))).toBe(false);
+    // Focus and the tab stop stay on the cell, so the arrow keys keep working.
+    expect(document.activeElement).toBe(cellAt(0, 0));
+    expect(tabbableCell()).toBe(cellAt(0, 0));
+
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: " " });
+    expect(checkbox.checked).toBe(false);
+  });
+
+  it("Tab reaches a cell's own control, and Escape hands the single tab stop back", async () => {
+    await renderGrid();
+    // The Actions cell has no single primary action, so Enter steps into it instead of
+    // guessing which triage button the user meant.
+    cellAt(0, 10).focus();
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Enter" });
+    const accept = within(rowFor("aa11aa11bb22bb22")).getByLabelText(
+      "Accept finding aa11aa11bb22bb22"
+    );
+    const forget = within(rowFor("aa11aa11bb22bb22")).getByLabelText(
+      "Forget finding aa11aa11bb22bb22"
+    );
+    expect(document.activeElement).toBe(accept);
+    // The in-cell controls are reachable with Tab, and only from inside their cell.
+    fireEvent.keyDown(accept, { key: "Tab" });
+    expect(document.activeElement).toBe(forget);
+    expect(accept.tabIndex).toBe(-1);
+    expect(forget.tabIndex).toBe(-1);
+    // Escape hands the grid its one tab stop back.
+    fireEvent.keyDown(forget, { key: "Escape" });
+    expect(document.activeElement).toBe(cellAt(0, 10));
+    expect(tabbableCell()).toBe(cellAt(0, 10));
+  });
+
+  it("a mouse click moves the roving tab stop to the clicked cell without changing behaviour", async () => {
+    const calls = await renderGrid();
+    // status=all so the row is still listed after it stops being open (as in the tests above).
+    fireEvent.change(screen.getByLabelText("Filter by status"), { target: { value: "all" } });
+    await screen.findByLabelText("Accept finding ee55ee55ff66ff66");
+    await waitFor(() => expect(gridCells().length).toBe(3 * 12));
+    // Parked on the accepted row (index 2) to prove the pointer really moved the stop.
+    expect(tabbableCell()).toBe(cellAt(0, 11));
+
+    fireEvent.mouseDown(screen.getByLabelText("Accept finding cc33cc33dd44dd44"));
+    fireEvent.click(screen.getByLabelText("Accept finding cc33cc33dd44dd44"));
+    await waitFor(() =>
+      expect(calls.some((c) => c.method === "POST" && c.url === "/api/vulns/cc33cc33dd44dd44")).toBe(
+        true
+      )
+    );
+    await waitFor(() => expect(within(rowFor("cc33cc33dd44dd44")).getByText("Accepted")).toBeTruthy());
+    // The tab stop followed the pointer, so the next arrow key continues from there.
+    expect(tabbableCell()).toBe(cellAt(1, 10));
+  });
+
+  it("typing and arrow keys in the filter input are never hijacked by the grid", async () => {
+    await renderGrid();
+    const input = screen.getByLabelText("Filter by target") as HTMLInputElement;
+    input.focus();
+    // Real typing: the value updates and no navigation happens.
+    fireEvent.change(input, { target: { value: "admin" } });
+    expect(input.value).toBe("admin");
+    expect(tabbableCell()).toBe(cellAt(0, 11));
+
+    for (const key of ["ArrowDown", "ArrowUp", "Home", "End", "PageDown", "Enter", " "]) {
+      fireEvent.keyDown(input, { key });
+    }
+    expect(input.value).toBe("admin");
+    expect(document.activeElement).toBe(input);
+    expect(tabbableCell()).toBe(cellAt(0, 11));
+    // Enter did not open the detail, and the arrows did not move off row 1.
+    expect(containerHasKvDetail()).toBe(false);
+  });
+
+  it("a text field inside a cell keeps its own keys", () => {
+    // Unit-level guard for the rule the grid relies on: no key handling while a text
+    // field has focus (the findings grid has no text cell today, so this pins the rule
+    // rather than a rendering that does not exist).
+    const input = document.createElement("input");
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    expect(isTextEntryTarget(input)).toBe(true);
+    expect(isTextEntryTarget(checkbox)).toBe(false);
+  });
+
+  it("exposes selection state to assistive tech without changing any data behaviour", async () => {
+    await renderGrid();
+    const table = grid();
+    // The grid supports multi-select (the checkboxes feed Queue Verification), so it says so.
+    expect(table.getAttribute("aria-multiselectable")).toBe("true");
+    const row = rowFor("aa11aa11bb22bb22");
+    expect(row.getAttribute("aria-selected")).toBe("false");
+
+    cellAt(0, 0).focus();
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Enter" });
+    await waitFor(() => expect(row.getAttribute("aria-selected")).toBe("true"));
+    // Selection lives on the row, not on every cell (12 cells would say it 12 times), and
+    // nothing else moved: no detail row opened.
+    expect(cellAt(0, 0).hasAttribute("aria-selected")).toBe(false);
+    expect(containerHasKvDetail()).toBe(false);
+  });
+
+  it("ArrowLeft/ArrowRight step over the columns hidden below the lg breakpoint", async () => {
+    // jsdom applies no Tailwind, so hide the narrow-hidden columns the way the `hidden
+    // lg:table-cell` utility does, and check the grid walks around them.
+    await renderGrid();
+    for (const col of [4, 5, 6, 7]) {
+      for (const row of [0, 1]) cellAt(row, col).style.display = "none";
+    }
+    expect(window.getComputedStyle(cellAt(0, 5)).display).toBe("none");
+
+    cellAt(0, 3).focus(); // Target, the last visible cell before the gap
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(cellAt(0, 8));
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "ArrowLeft" });
+    expect(document.activeElement).toBe(cellAt(0, 3));
+  });
+
+  it("keeps one tab stop when the rows shrink under a filter", async () => {
+    await renderGrid();
+    // Park the tab stop on the last row, then filter that row away.
+    cellAt(1, 11).focus();
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "ArrowDown" });
+    fireEvent.change(screen.getByLabelText("Filter by severity"), { target: { value: "medium" } });
+    await screen.findByText("[WARN] Missing Content-Security-Policy header");
+    await waitFor(() => expect(gridCells().length).toBe(12));
+    // The stopped row no longer exists: focus state clamps back onto the only row, so the
+    // grid never ends up with zero or two tab stops.
+    expect(tabbableCell()).toBe(cellAt(0, 11));
+    const before = document.activeElement;
+    fireEvent.keyDown(before as HTMLElement, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(before);
+  });
 });
+
+/** True when a kv detail row is currently rendered. */
+function containerHasKvDetail(): boolean {
+  return document.querySelectorAll(".rh-kv").length > 0;
+}
