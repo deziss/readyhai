@@ -29,6 +29,7 @@ import {
 } from "lucide-react";
 import type { ScanSummary, ScanDetail } from "@/types/scans";
 import { TimeRangeFilter, useNowTick, withinTimeRange, type TimeRangeId } from "./TimeRangeFilter";
+import { toneChipClasses } from "@/lib/tone";
 import type { SectionTask } from "@/types/sectionQueue";
 import { apiRequest, notify, useApiTokenVersion } from "@/lib/api";
 import { copyTextSafely } from "@/lib/clipboard";
@@ -285,29 +286,29 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
   }, [selectedScanDetail]);
 
   const getVerdictBadge = (verdict: string) => {
-    const chip = "inline-flex items-center gap-1 px-2 py-0.5 rounded-[6px] text-xs font-semibold whitespace-nowrap";
+    const chip = "inline-flex items-center gap-1 px-2 py-0.5 text-xs font-semibold whitespace-nowrap";
     switch (verdict) {
       case "PASS":
         return (
-          <span className={`${chip} bg-rh-go/15 text-rh-go`}>
+          <span className={`${chip} ${toneChipClasses("go")}`}>
             <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" /> Pass
           </span>
         );
       case "WARN":
         return (
-          <span className={`${chip} bg-rh-cond/15 text-rh-cond`}>
+          <span className={`${chip} ${toneChipClasses("cond")}`}>
             <AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" /> Warn
           </span>
         );
       case "FAIL":
         return (
-          <span className={`${chip} bg-rh-nogo/15 text-rh-nogo`}>
+          <span className={`${chip} ${toneChipClasses("nogo")}`}>
             <XCircle className="w-3.5 h-3.5" aria-hidden="true" /> Fail
           </span>
         );
       default:
         return (
-          <span className={`${chip} bg-rh-raised text-rh-muted`}>
+          <span className={`${chip} ${toneChipClasses("neutral")}`}>
             {verdict ? verdict.charAt(0).toUpperCase() + verdict.slice(1).toLowerCase() : "Unknown"}
           </span>
         );
@@ -316,18 +317,18 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
 
   const getSeverityBadge = (severity?: string) => {
     const s = (severity || "low").toLowerCase();
-    const chip = "px-2 py-0.5 rounded-[6px] text-xs font-semibold";
+    const chip = "px-2 py-0.5 text-xs font-semibold";
     switch (s) {
       case "critical":
-        return <span className={`${chip} bg-rh-nogo/15 text-rh-nogo`}>Critical</span>;
+        return <span className={`${chip} ${toneChipClasses("nogo")}`}>Critical</span>;
       case "high":
-        return <span className={`${chip} bg-rh-cond/15 text-rh-cond`}>High</span>;
+        return <span className={`${chip} ${toneChipClasses("cond")}`}>High</span>;
       case "medium":
-        return <span className={`${chip} bg-rh-cond/15 text-rh-cond`}>Medium</span>;
+        return <span className={`${chip} ${toneChipClasses("cond")}`}>Medium</span>;
       case "low":
-        return <span className={`${chip} bg-rh-info/15 text-rh-info`}>Low</span>;
+        return <span className={`${chip} ${toneChipClasses("info")}`}>Low</span>;
       default:
-        return <span className={`${chip} bg-rh-raised text-rh-muted`}>{severity}</span>;
+        return <span className={`${chip} ${toneChipClasses("neutral")}`}>{severity}</span>;
     }
   };
 

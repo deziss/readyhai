@@ -872,10 +872,10 @@ function ToolRow({
 
   return (
     <tr
-      className="border-b border-rh-line/50 last:border-0 align-top"
+      className="rh-density-row border-b border-rh-line/50 last:border-0 align-top"
       data-testid={`toolbox-row-${tool.id}`}
     >
-      <td className="px-3 py-2 max-w-[340px]">
+      <td className="px-3 max-w-[340px]">
         <div className="flex items-center gap-1.5">
           <span className="font-medium text-rh-text truncate" title={tool.name || tool.id}>
             {tool.name || tool.id}
@@ -903,10 +903,10 @@ function ToolRow({
           {tool.cmd ? ` · ${tool.cmd}` : ""}
         </span>
       </td>
-      <td className="px-3 py-2">
+      <td className="px-3">
         <span className={`${KIND_CHIP} ${kindChipClass(tool.kind)}`}>{tool.kind}</span>
       </td>
-      <td className="px-3 py-2 max-w-[200px]">
+      <td className="px-3 max-w-[200px]">
         {tool.tags.length === 0 ? (
           <span className="text-rh-faint">—</span>
         ) : (
@@ -924,16 +924,16 @@ function ToolRow({
           </span>
         )}
       </td>
-      <td className="px-3 py-2 font-mono text-rh-muted whitespace-nowrap">{tool.license || "unknown"}</td>
-      <td className="px-3 py-2 font-mono text-rh-muted whitespace-nowrap" title={tool.ref ? `Pinned to ${tool.ref}` : "Floating pin: the remote default branch"}>
+      <td className="px-3 font-mono text-rh-muted whitespace-nowrap">{tool.license || "unknown"}</td>
+      <td className="px-3 font-mono text-rh-muted whitespace-nowrap" title={tool.ref ? `Pinned to ${tool.ref}` : "Floating pin: the remote default branch"}>
         {tool.ref || <span className="text-rh-cond">default</span>}
       </td>
-      <td className="px-3 py-2">
+      <td className="px-3">
         <span className={`${KIND_CHIP} ${isBuiltin ? "bg-rh-raised text-rh-muted border-rh-line" : "bg-rh-primary/10 text-rh-primary border-rh-primary/25"}`}>
           {isBuiltin ? "builtin" : "custom"}
         </span>
       </td>
-      <td className="px-3 py-2 whitespace-nowrap">
+      <td className="px-3 whitespace-nowrap">
         <div className="flex items-center gap-2">
           <span className={`${CHIP} ${toolStatusChipClass(status)}`}>{toolStatusLabel(status)}</span>
           {isActiveTask && task && (
@@ -953,10 +953,10 @@ function ToolRow({
           </span>
         )}
       </td>
-      <td className="px-3 py-2 font-mono text-rh-muted whitespace-nowrap tabular-nums">
+      <td className="px-3 font-mono text-rh-muted whitespace-nowrap tabular-nums">
         {tool.installed ? formatBytes(tool.size_bytes) : "—"}
       </td>
-      <td className="px-3 py-2">
+      <td className="px-3">
         <div className="flex flex-wrap items-center gap-1.5">
           {tool.installed ? (
             <>

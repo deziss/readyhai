@@ -1,5 +1,12 @@
 import { AlertTriangle, CheckCircle2, HelpCircle, XCircle, Radar } from "lucide-react";
 
+/* Colour-independent identity (comp 09): go = pill, conditional = notched, no-go = square. */
+const SHAPE_GO = "rh-chip-shape--go";
+const SHAPE_COND = "rh-chip-shape--cond";
+const SHAPE_NOGO = "rh-chip-shape--nogo";
+const SHAPE_NEUTRAL = "rh-chip-shape--neutral";
+const SHAPE_INFO = "rh-chip-shape--info";
+
 interface VerdictBadgeProps {
   /** Gate verdict exactly as the backend reported it; null/undefined = not evaluated. */
   verdict?: string | null;
@@ -16,14 +23,14 @@ export function VerdictBadge({ verdict, className = "" }: VerdictBadgeProps) {
   switch (verdict) {
     case "GO":
       return (
-        <span className={`${base} bg-rh-go/15 text-rh-go`}>
+        <span className={`${base} bg-rh-go/15 text-rh-go ${SHAPE_GO}`}>
           <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" /> GO
         </span>
       );
     case "CONDITIONAL_GO":
       return (
         <span
-          className={`${base} rh-hatch bg-rh-cond/15 text-rh-cond`}
+          className={`${base} rh-hatch bg-rh-cond/15 text-rh-cond ${SHAPE_COND}`}
           title="Conditional: shipping is allowed with the listed conditions still open"
         >
           <AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" /> Conditional go
@@ -31,14 +38,14 @@ export function VerdictBadge({ verdict, className = "" }: VerdictBadgeProps) {
       );
     case "NO_GO":
       return (
-        <span className={`${base} bg-rh-nogo/15 text-rh-nogo`}>
+        <span className={`${base} bg-rh-nogo/15 text-rh-nogo ${SHAPE_NOGO}`}>
           <XCircle className="w-3.5 h-3.5" aria-hidden="true" /> No go
         </span>
       );
     case "NOT_EVALUATED":
       return (
         <span
-          className={`${base} bg-rh-raised text-rh-muted`}
+          className={`${base} bg-rh-raised text-rh-muted ${SHAPE_NEUTRAL}`}
           title="Not enough conclusive evidence for a verdict. This is not a failure: see what to provide next."
         >
           <HelpCircle className="w-3.5 h-3.5" aria-hidden="true" /> Not evaluated
@@ -47,7 +54,7 @@ export function VerdictBadge({ verdict, className = "" }: VerdictBadgeProps) {
     case "SCANNED":
       return (
         <span
-          className={`${base} bg-rh-info/15 text-rh-info`}
+          className={`${base} bg-rh-info/15 text-rh-info ${SHAPE_INFO}`}
           title="Reconnaissance scan only: no gate verdict was produced"
         >
           <Radar className="w-3.5 h-3.5" aria-hidden="true" /> Scanned
@@ -56,7 +63,7 @@ export function VerdictBadge({ verdict, className = "" }: VerdictBadgeProps) {
     default:
       return (
         <span
-          className={`${base} bg-rh-raised text-rh-muted`}
+          className={`${base} bg-rh-raised text-rh-muted ${SHAPE_NEUTRAL}`}
           title="The backend did not report a gate verdict for this run"
         >
           <HelpCircle className="w-3.5 h-3.5" aria-hidden="true" />{" "}

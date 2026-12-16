@@ -764,3 +764,91 @@ tr.rh-lift:hover {
 [data-motion="off"] .rh-rail-toggle-icon {
   transition-duration: 0.01ms !important;
 }
+
+/* ------------------------------------------------------------------ phase 3: chip shapes.
+ * Verdict/severity/status chips carry colour + letter + shape (comp 09 mechanism), so they
+ * stay legible in greyscale, in print, and for colour-blind readers. Shapes:
+ * go = pill, cond = one notched corner, nogo = square, info = fully round, neutral = slight.
+ */
+.rh-chip-shape--go {
+  border-radius: 9999px;
+}
+.rh-chip-shape--cond {
+  border-radius: 2px 6px 2px 6px;
+}
+.rh-chip-shape--nogo {
+  border-radius: 2px;
+}
+.rh-chip-shape--info {
+  border-radius: 4px 9999px 4px 9999px;
+}
+.rh-chip-shape--neutral {
+  border-radius: 4px;
+}
+
+/* ------------------------------------------------------------------ phase 3: density rows.
+ * Big tables (Toolbox first) follow the density token: the header density toggle changes
+ * --rh-row-h, and these rows change with it instead of hard-coding py-2.
+ */
+tr.rh-density-row > td {
+  padding-top: calc((var(--rh-row-h) - 1.25rem) / 2);
+  padding-bottom: calc((var(--rh-row-h) - 1.25rem) / 2);
+}
+
+/* ------------------------------------------------------------------ phase 3: print.
+ * Ctrl+P on the console (typically the Dashboard readiness view) should produce a usable
+ * paper report: white background, black ink, no chrome, the page scrolls as one column.
+ * Only the visible view prints (.rh-main holds it; inactive views are display:none already).
+ * Chip shapes keep verdicts legible in greyscale; chips keep a thin border so their fill
+ * survives printers configured to drop background colours.
+ */
+@media print {
+  .rh-shell {
+    height: auto !important;
+    width: auto !important;
+    overflow: visible !important;
+    background: #fff !important;
+    color: #111 !important;
+  }
+  .rh-shell aside,
+  .rh-shell header,
+  #key-legend-popover,
+  button,
+  input,
+  select,
+  textarea {
+    display: none !important;
+  }
+  .rh-main,
+  .rh-main > div {
+    overflow: visible !important;
+    height: auto !important;
+    max-height: none !important;
+  }
+  .rh-main section,
+  .rh-main table {
+    break-inside: avoid;
+    border-color: #bbb !important;
+  }
+  .rh-main * {
+    background: transparent !important;
+    color: #111 !important;
+    box-shadow: none !important;
+    text-shadow: none !important;
+  }
+  /* Verdict/severity chips: keep a contour and their letter/word without colour. */
+  .rh-main [class*="bg-rh-go"],
+  .rh-main [class*="bg-rh-cond"],
+  .rh-main [class*="bg-rh-nogo"],
+  .rh-main [class*="bg-rh-info"],
+  .rh-main [class*="bg-rh-raised"] {
+    border: 1px solid #999 !important;
+    padding: 0 4px;
+  }
+  a[href^="http"]::after {
+    content: " (" attr(href) ")";
+    font-size: 9px;
+    color: #555;
+    word-break: break-all;
+  }
+}

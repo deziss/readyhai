@@ -5,6 +5,7 @@ import { Ban, FlaskConical, ListPlus, Loader2, RefreshCw, ShieldCheck } from "lu
 import { apiRequest, notify, useApiTokenVersion } from "@/lib/api";
 import { useSectionQueue } from "@/lib/sectionQueue";
 import { SectionTaskQueuePanel } from "./SectionTaskQueuePanel";
+import { toneChipClasses } from "@/lib/tone";
 
 // Shared control styles, mirroring SettingsView / AgentHistoryView.
 const FOCUS = "focus-visible:outline-2 focus-visible:outline-rh-primary";
@@ -12,7 +13,7 @@ const INPUT =
   "px-3 py-1.5 rounded-[6px] bg-rh-bg border border-rh-line text-xs text-rh-text placeholder:text-rh-muted focus:outline-none focus-visible:border-rh-primary focus-visible:ring-1 focus-visible:ring-rh-primary";
 const BTN_SECONDARY = `inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[6px] bg-rh-raised hover:bg-rh-line text-rh-text text-xs font-medium transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS}`;
 const BTN_GHOST = `inline-flex items-center gap-1.5 px-2 py-1 rounded-[6px] border border-rh-line text-rh-muted hover:text-rh-text hover:bg-rh-raised text-xs font-medium transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS}`;
-const CHIP = "px-2 py-0.5 rounded-[6px] text-xs font-semibold whitespace-nowrap";
+const CHIP = "px-2 py-0.5 text-xs font-semibold whitespace-nowrap";
 const MUTED_NOTE = "text-xs text-rh-muted";
 
 /** Debounce for the free-text target filter before it is sent as a query param. */
@@ -156,18 +157,17 @@ function sentence(v: string): string {
 /** Severity chip tones, matching the report view idiom (ScansHistoryView). */
 function severityTone(severity: string): string {
   const s = (severity || "").toLowerCase();
-  if (s === "critical") return "bg-rh-nogo/15 text-rh-nogo";
-  if (s === "high" || s === "medium") return "bg-rh-cond/15 text-rh-cond";
-  if (s === "low") return "bg-rh-info/15 text-rh-info";
-  return "bg-rh-raised text-rh-muted";
+  if (s === "critical") return toneChipClasses("nogo");
+  if (s === "high" || s === "medium") return toneChipClasses("cond");
+  if (s === "low") return toneChipClasses("info");
+  return toneChipClasses("neutral");
 }
 
 function statusTone(status: string): string {
   const s = (status || "").toLowerCase();
-  if (s === "open") return "bg-rh-cond/15 text-rh-cond";
-  if (s === "accepted") return "bg-rh-go/15 text-rh-go";
-  if (s === "forgotten") return "bg-rh-raised text-rh-muted";
-  return "bg-rh-raised text-rh-muted";
+  if (s === "open") return toneChipClasses("cond");
+  if (s === "accepted") return toneChipClasses("go");
+  return toneChipClasses("neutral");
 }
 
 /**
@@ -176,10 +176,10 @@ function statusTone(status: string): string {
  */
 function verificationTone(verification: string): string | null {
   const s = (verification || "").toLowerCase();
-  if (s === "verified") return "bg-rh-go/15 text-rh-go";
-  if (s === "not_reproducible") return "bg-rh-nogo/15 text-rh-nogo";
-  if (s === "inconclusive") return "bg-rh-cond/15 text-rh-cond";
-  if (s === "skipped") return "bg-rh-raised text-rh-muted";
+  if (s === "verified") return toneChipClasses("go");
+  if (s === "not_reproducible") return toneChipClasses("nogo");
+  if (s === "inconclusive") return toneChipClasses("cond");
+  if (s === "skipped") return toneChipClasses("neutral");
   return null;
 }
 

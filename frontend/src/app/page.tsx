@@ -734,7 +734,7 @@ export default function Home() {
     activeTasks.filter((t) => t.status === "running").length + (isRunning ? 1 : 0);
 
   return (
-    <div className="flex h-dvh w-screen overflow-hidden bg-rh-bg text-rh-text">
+    <div className="rh-shell flex h-dvh w-screen overflow-hidden bg-rh-bg text-rh-text">
       {/* Left rail: every view, one click or one g-chord away at every width. */}
       <NavRail
         activeView={activeView}
@@ -747,7 +747,7 @@ export default function Home() {
 
       {/* The rest of the shell: a thin topbar above the view stack, which keeps its old
           column-flex layout so none of the persistent mounts below need to change. */}
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="rh-main flex min-w-0 flex-1 flex-col">
       <Header currentTarget={target} onTargetClick={() => setActiveView("studio")} />
 
       {/* API-token prompt (after a 401) and error notices */}
