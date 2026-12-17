@@ -1,7 +1,7 @@
 /**
  * ReadyHai feature registry backing the in-app `/docs` route.
  *
- * Content mirrors ../README.md, settings.example.toml and docs/ as of v3.13.0.
+ * Content mirrors ../README.md, settings.example.toml and docs/ as of v3.13.1.
  * Every command shown here exists in the CLI; do not invent flags. When a
  * feature changes, update this registry alongside docs/ in the same PR.
  */
@@ -34,7 +34,7 @@ export const DOC_CATEGORIES = [
 export type DocCategory = (typeof DOC_CATEGORIES)[number];
 
 /** Docs-page version badge. Kept in sync with the root VERSION file at release. */
-export const DOCS_VERSION = "3.13.0";
+export const DOCS_VERSION = "3.13.1";
 
 /** Repo-wide documentation index (external). */
 export const REPO_DOCS_URL = "https://github.com/deziss/readyhai/blob/main/docs/README.md";

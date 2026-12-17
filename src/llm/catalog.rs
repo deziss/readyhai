@@ -68,7 +68,7 @@ pub const ENV_VL_API_KEY: &str = "READYHAI_VL_API_KEY";
 /// Default vision-language model when [`ENV_VL_MODEL`] is unset.
 pub const DEFAULT_VL_MODEL: &str = "qwen3-vl-8b";
 /// Shortest timeout a call is given, even when its share of the run budget is smaller.
-pub const MIN_CALL_SECS: u64 = 10;
+pub const MIN_CALL_SECS: u64 = 30;
 /// Share of the run's remaining LLM time one call (with its retries) may use.
 pub const CALL_SHARE_OF_BUDGET: f64 = 0.6;
 

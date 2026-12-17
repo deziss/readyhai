@@ -510,3 +510,17 @@ Release notes: [../CHANGELOG.md](../CHANGELOG.md) (`v3.13.0`).
 - `npx tsc --noEmit`: **0 errors**.
 - `npm test`: **46 test files, 564/564 passed**.
 - `readyhai-frontend:3.13.0`: Docker build & startup verified.
+
+## Round 19: Industry-Standard Benchmarks & Remediation/Taint/Runner Fixes (2026-12-17)
+
+Release notes: [../CHANGELOG.md](../CHANGELOG.md) (`v3.13.1`).
+
+### What landed
+- **WebArena / Browser Agent Docker fix**: Rebuilt `ghcr.io/deziss/readyhai-playwright-runner:latest` with `/runner/browser_agent.mjs` so `POST /api/agent/browser/run` returns `200 OK` (`7` steps, `56.4s`, `0` console errors on OWASP Juice Shop flow).
+- **CVE-Bench / `readyhai fix` variable-aware remediation (`src/fix/remediate.rs`)**: Extracted actual target variables for `security.taint.path_traversal` (`String(relPath).includes("..") || path.isAbsolute(...)`) and added `execSync` → `execFileSync` remediation for `security.taint.command_exec` (`2/2` patches verified via `npm test` and applied; exploit checks blocked `../package.json` traversal and `; echo PWNED` injection).
+- **OWASP BenchmarkPython static taint upgrades (`src/code_audit/`)**: Nested Flask `init(app)` route traversal, `+=` / `.append()` taint propagation, `open` / `codecs.open` sinks, and child-aware `is_dynamic_expr` (`TP: 19 -> 178`, `TPR: 4.20% -> 39.38%`, Youden Index `0.0253 -> 0.0776`).
+- **LLM reasoning timeout (`src/llm/catalog.rs`)**: Raised `MIN_CALL_SECS` from `10` to `30`.
+
+### Verification status
+- `cargo test --bin readyhai`: **73/73 passed** across `code_audit` (`3`), `fix` (`9`), `qa::ui::browser_agent` (`3`), and `llm` (`58`).
+- `readyhai:3.13.1` & `readyhai-frontend:3.13.1` release version synced.

@@ -61,6 +61,15 @@ pub fn analyze_python(
                 if let Some(fi) = inspect_python_fn(ch, src, rel) {
                     fns.push(fi);
                 }
+                // Also inspect nested route handlers (e.g. Flask `def init(app): @app.route(...)`)
+                if let Some(body) = ch.child_by_field_name("body") {
+                    let mut bc = body.walk();
+                    for sub in body.children(&mut bc) {
+                        if sub.kind() == "decorated_definition" {
+                            inspect_python_decorated(sub, src, rel, fns, eps);
+                        }
+                    }
+                }
             }
             _ => {}
         }
@@ -242,6 +251,17 @@ pub fn inspect_python_fn(node: Node<'_>, src: &[u8], rel: &str) -> Option<Functi
                 dynamic_vars.remove(&var);
             }
         }
+        if n.kind() == "augmented_assignment"
+            && let (Some(left), Some(right)) = (
+                n.child_by_field_name("left"),
+                n.child_by_field_name("right"),
+            )
+            && left.kind() == "identifier"
+            && is_dynamic_expr(right, src, &dynamic_vars)
+        {
+            let var = node_text(left, src).trim().to_string();
+            dynamic_vars.insert(var);
+        }
         if n.kind() == "call"
             && let Some(func) = n.child_by_field_name("function")
         {
@@ -255,6 +275,14 @@ pub fn inspect_python_fn(node: Node<'_>, src: &[u8], rel: &str) -> Option<Functi
                         arg_nodes.push(c);
                     }
                 }
+            }
+            if callee.ends_with(".append")
+                && let Some(recv) = callee.strip_suffix(".append")
+                && arg_nodes
+                    .first()
+                    .is_some_and(|a| is_dynamic_expr(*a, src, &dynamic_vars))
+            {
+                dynamic_vars.insert(recv.trim().to_string());
             }
             if let Some(kind) = classify_sink(&callee, &arg_nodes, src, &dynamic_vars) {
                 sinks.push(SinkHit {

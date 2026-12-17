@@ -136,9 +136,10 @@ pub fn classify_sink(
     // 5. Path traversal
     if matches!(
         short,
-        "send_file" | "sendfile" | "servefile" | "readfile" | "readfilesync" | "file_get_contents"
+        "send_file" | "sendfile" | "servefile" | "readfile" | "readfilesync" | "file_get_contents" | "open"
     ) || cl == "os.open"
         || cl == "os.readfile"
+        || cl == "codecs.open"
     {
         let target_arg = if short == "servefile" {
             args.get(2)

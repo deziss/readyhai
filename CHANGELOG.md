@@ -4,6 +4,18 @@ All notable changes to ReadyHai are recorded here. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+## [3.13.1] - 2026-12-17
+
+### Fixed
+
+- **Variable-aware patch synthesis in `readyhai fix` (`src/fix/remediate.rs`)**: Replaced hardcoded `filePath` in `security.taint.path_traversal` remediation with AST/regex extraction of the actual target variable (`relPath` / `target` / Python arg) and boundary checks (`..` / `path.isAbsolute`), and added `execSync("cmd " + var, opts)` → `require("child_process").execFileSync("cmd", [String(var)], opts)` remediation for `security.taint.command_exec`.
+- **Reasoning LLM call timeout (`src/llm/catalog.rs`)**: Raised `MIN_CALL_SECS` from `10` to `30` so reasoning calls (`qwen3.8-flash-next` with `reasoning_effort: high`) do not time out prematurely at 10s.
+- **Playwright runner image packaging (`runners/playwright/Dockerfile`)**: Rebuilt `ghcr.io/deziss/readyhai-playwright-runner:latest` with `/runner/browser_agent.mjs` so `POST /api/agent/browser/run` executes cleanly inside Docker instead of returning `502`.
+
+### Improved
+
+- **Static taint & OWASP BenchmarkPython coverage (`src/code_audit/python.rs`, `src/code_audit/classify.rs`, `src/code_audit/ast.rs`)**: Added recursion into nested `@app.route(...)` handlers inside Flask `init(app)`, `augmented_assignment` (`+=`) and `.append(...)` taint propagation, `open` / `codecs.open` path traversal sinks, and child-aware `is_dynamic_expr` checks for `binary_operator` and `string`/`template_string` interpolations (raising OWASP BenchmarkPython static `TPR` from `4.20%` to `39.38%` and Youden Index from `0.0253` to `0.0776` without Semgrep rules).
+
 ## [3.13.0] - 2026-12-17
 
 ### Added

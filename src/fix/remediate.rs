@@ -163,14 +163,47 @@ pub fn synthesize_remediation(
                 .chars()
                 .take_while(|c| c.is_whitespace())
                 .collect::<String>();
-            let sanitized = if target_line.contains("fs.readFile") {
-                format!("{indent}const safePath = path.basename(filePath);\n{target_line}")
+            if target_line.contains("fs.readFile") {
+                let re_read = regex::Regex::new(r#"fs\.readFile(?:Sync)?\s*\(\s*([a-zA-Z0-9_$.]+)"#)?;
+                let arg = re_read
+                    .captures(target_line)
+                    .and_then(|c| c.get(1))
+                    .map(|m| m.as_str())
+                    .unwrap_or("target");
+                let mut guarded_var = arg.to_string();
+                let re_join = regex::Regex::new(
+                    r#"path\.join\s*\([^,]+,\s*([a-zA-Z0-9_$.]+)\s*\)"#,
+                )?;
+                for prev_idx in (line_idx.saturating_sub(3)..line_idx).rev() {
+                    if let Some(jc) = re_join.captures(lines[prev_idx])
+                        && let Some(v) = jc.get(1)
+                    {
+                        guarded_var = v.as_str().to_string();
+                        break;
+                    }
+                }
+                let guard = format!(
+                    "{indent}if (String({guarded_var}).includes(\"..\") || path.isAbsolute(String({guarded_var}))) throw new Error(\"Path traversal blocked\");"
+                );
+                patched_lines[line_idx] = box_str(&format!("{guard}\n{target_line}"));
+                rationale = format!(
+                    "Injected path traversal boundary check on `{guarded_var}` before filesystem read."
+                );
             } else {
-                format!("{indent}safe_path = os.path.basename(user_path)\n{target_line}")
-            };
-            patched_lines[line_idx] = box_str(&sanitized);
-            rationale =
-                "Injected path basename sanitization to prevent directory traversal outside allowable root.".to_string();
+                let re_py_open = regex::Regex::new(r#"(?:open|send_file)\s*\(\s*([a-zA-Z0-9_.]+)"#)?;
+                let arg = re_py_open
+                    .captures(target_line)
+                    .and_then(|c| c.get(1))
+                    .map(|m| m.as_str())
+                    .unwrap_or("user_path");
+                let guard = format!(
+                    "{indent}if \"..\" in str({arg}): raise ValueError(\"Path traversal blocked\")"
+                );
+                patched_lines[line_idx] = box_str(&format!("{guard}\n{target_line}"));
+                rationale = format!(
+                    "Injected path traversal boundary check on `{arg}` before file access."
+                );
+            }
         }
     }
     // 4. Command Execution
@@ -180,6 +213,23 @@ pub fn synthesize_remediation(
             patched_lines[line_idx] = box_str(&patched);
             rationale =
                 "Disabled `shell=True` to prevent arbitrary command injection via shell metacharacters.".to_string();
+        } else if target_line.contains("execSync(") {
+            let re_execsync = regex::Regex::new(
+                r#"execSync\s*\(\s*["']([a-zA-Z0-9_.-]+)\s+["']\s*\+\s*([a-zA-Z0-9_$.]+)\s*(?:,\s*([^)]+))?\)"#,
+            )?;
+            if let Some(caps) = re_execsync.captures(target_line) {
+                let bin = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+                let var = caps.get(2).map(|m| m.as_str()).unwrap_or("");
+                let opts = caps.get(3).map(|m| format!(", {}", m.as_str())).unwrap_or_default();
+                let replacement = format!(
+                    "require(\"child_process\").execFileSync(\"{bin}\", [String({var})]{opts})"
+                );
+                patched_lines[line_idx] =
+                    box_str(&re_execsync.replace(target_line, replacement.as_str()));
+                rationale = format!(
+                    "Replaced shell-invoking `execSync` with argument-vector safe `execFileSync(\"{bin}\", [String({var})])`."
+                );
+            }
         } else if target_line.contains("child_process.exec(") {
             let patched = target_line.replace("child_process.exec(", "child_process.execFile(");
             patched_lines[line_idx] = box_str(&patched);
