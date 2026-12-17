@@ -1,7 +1,7 @@
 /**
  * ReadyHai feature registry backing the in-app `/docs` route.
  *
- * Content mirrors ../README.md, settings.example.toml and docs/ as of v3.8.0.
+ * Content mirrors ../README.md, settings.example.toml and docs/ as of v3.13.0.
  * Every command shown here exists in the CLI; do not invent flags. When a
  * feature changes, update this registry alongside docs/ in the same PR.
  */
@@ -34,7 +34,7 @@ export const DOC_CATEGORIES = [
 export type DocCategory = (typeof DOC_CATEGORIES)[number];
 
 /** Docs-page version badge. Kept in sync with the root VERSION file at release. */
-export const DOCS_VERSION = "3.9.0";
+export const DOCS_VERSION = "3.13.0";
 
 /** Repo-wide documentation index (external). */
 export const REPO_DOCS_URL = "https://github.com/deziss/readyhai/blob/main/docs/README.md";
@@ -50,7 +50,7 @@ export const DOC_FEATURES: DocFeature[] = [
     tagline: "Static readiness, SAST, secrets, SBOM and IaC gate for any codebase.",
     category: "Scanning",
     whatItDoes: [
-      "Runs 46 built-in native readiness rules, including a Tree-sitter cross-file AST audit for taint flows and missing auth guards (security.code_audit).",
+      "Runs 47 built-in native readiness rules, including a Tree-sitter cross-file AST audit for taint flows and missing auth guards (security.code_audit).",
       "Builds a dependency SBOM and maps CVEs with OSV call-graph plus AST-import reachability, so unreachable CVEs do not noise the verdict.",
       "Detects secret leaks with Gitleaks running --redact in a network-isolated sandbox; findings report the file path and remediation, never the file contents.",
       "Adds Opengrep intra-file taint rules and Semgrep SAST through pinned, non-root, read-only containers.",
@@ -189,14 +189,14 @@ export const DOC_FEATURES: DocFeature[] = [
     tagline: "Autonomous adversarial QA: 6-station pipeline with deterministic gates.",
     category: "QA & agent",
     whatItDoes: [
-      "Runs a 6-station StateGraph: Recon & directives, Surface discovery, Attack-DAG planning, ReAct execution waves, independent verification, and the readiness gate.",
-      "The v3.8.0 Intel stage precedes every run: it feeds the planner the Vulns DB open findings and verification stamps for the host, opt-in safe re-verification ([exploits], scope-guarded, never on a dry run) and the available tooling; after triage the run records its own confirmed findings back into the same database.",
+      "Runs a 6-station Software Factory StateGraph: Recon & dynamic AI directives synthesis (POST /api/agent/directives/synthesize), Surface discovery with semantic route prediction, Attack-DAG planning, ReAct OODA execution waves with oscillation damping, independent verification with Contextual Taint Juror, and the readiness gate.",
+      "The Intel stage precedes every run: it feeds the planner the Vulns DB open findings and verification stamps for the host, opt-in safe re-verification ([exploits], scope-guarded, never on a dry run) and the available tooling; after triage the run records its own confirmed findings back into the same database.",
       "Executes deep-security attacks: JWT tampering, BFLA, ACL/path bypasses, BOPLA and mass assignment, blind SQLi/CMDi, SSTI, OAST-backed SSRF, TOCTOU races, HPP and GraphQL introspection.",
       "Verifies browser-side risk with Playwright (DOM XSS, DOM sinks, storage leaks, source maps, clickjacking) and correlates white-box AST source/sink data with --repo / --diff-base.",
-      "Replays every failure k times; only reproduced failures stay defects. A juror filters false positives and attaches example remediation patches.",
+      "Replays every failure k times; only reproduced failures stay defects. A Contextual Taint Juror filters false positives and attaches unified diff remediation patches.",
       "Remembers each target across runs (memory): new, still open, fixed and regressed defects, flaky cases, and dated defect acceptances via readyhai agent-memory.",
-      "Gates with a deterministic four-pillar Evidence Ledger (Value 30, Authority 30, Safety 25, Evidence 15) to GO / CONDITIONAL_GO / NO_GO, or NOT_EVALUATED when nothing conclusive ran.",
-      "Honours an Extended Thinking reasoning budget (1k-32k) and model tiers when an LLM is configured; verdicts always come from code, never from the LLM.",
+      "Gates with a deterministic four-pillar Evidence Ledger (Value 30, Authority 30, Safety 25, Evidence 15) and SoftwareFactoryAttestation (SHA-256 digest) to GO / CONDITIONAL_GO / NO_GO, or NOT_EVALUATED when nothing conclusive ran.",
+      "Honours an Extended Thinking reasoning budget (1k-32k) and model tiers in the compacted Command Center; verdicts always come from code, never from the LLM.",
     ],
     whyItMatters:
       "Manual adversarial QA does not scale per release. The agent applies the probe creativity of a red team under hard scope, budget and verification guardrails, with evidence an auditor can replay.",
@@ -221,6 +221,29 @@ export const DOC_FEATURES: DocFeature[] = [
     ],
     config: ["scope.toml", "[exploits] for Intel re-verification", "READYHAI_VERIFY_K", "READYHAI_AGENT_WORKERS"],
     docs: "README.md",
+  },
+  {
+    id: "ui-ux-studio",
+    title: "UI & UX Studio (VL + Playwright + Lighthouse)",
+    tagline: "Visual LLM scoring, cross-browser matrix, Lighthouse audits and reasoning browser agent.",
+    category: "QA & agent",
+    whatItDoes: [
+      "Drives Chromium, Firefox and WebKit (selectable border-highlighted pills) to catch cross-browser layout, console, network and Core Web Vitals regressions.",
+      "Runs local Lighthouse lab audits (performance, accessibility, SEO, best practices) with configurable threshold gates and zero external API keys.",
+      "Captures screenshots and DOM structure for vision-LLM scoring (qwen3-vl-8b / qwen3-vl-8b-fp8) across 7 UX dimensions with evidence quotes and prompt-injection fencing.",
+      "Includes interactive feature testing (clicks, scrollability, keyboard Tab/Arrow/Escape probes) and an In-App Reasoning Browser Agent (POST /api/agent/browser/run) supporting Playwright or your logged-in host Chrome over CDP.",
+    ],
+    whyItMatters:
+      "HTTP 200 does not mean a UI is usable. Visual scoring, Lighthouse metrics and cross-browser interaction probes catch broken layouts, contrast defects and JS errors before release.",
+    howToUse: [
+      { description: "Open the UI & UX tab in the Studio navigation rail, pick browsers/toggles, and click Run UI & UX Test or Queue Task." },
+      {
+        description: "Run from the CLI with vision rating and Lighthouse enabled:",
+        code: "readyhai qa https://example.com --browsers chromium,firefox,webkit --lighthouse --vl-ui",
+      },
+    ],
+    config: ["READYHAI_VL_URL", "READYHAI_VL_MODEL", "READYHAI_UI_BROWSERS", "READYHAI_USE_USER_BROWSER"],
+    docs: "docs/qa.md",
   },
   {
     id: "exploitation-verification",
@@ -289,26 +312,47 @@ export const DOC_FEATURES: DocFeature[] = [
   },
   {
     id: "reports",
-    title: "Reports (HTML / JSON / SARIF / JUnit)",
+    title: "Reports (HTML / JSON / SARIF / JUnit / Cards)",
     tagline: "One run, every format your humans and machines consume.",
     category: "Findings & reporting",
     whatItDoes: [
-      "Emits HTML (self-contained, sandbox-iframe friendly), JSON, SARIF 2.1.0 for GitHub Code Scanning and JUnit for CI test reports via --format.",
-      "QA runs additionally export Markdown, PDF and Jira-ready output.",
-      "Agent runs expose every format over REST (GET /api/agent/runs/{id}/report/{fmt}: html, json, markdown, sarif, junit) and as downloads in the Runs history view.",
+      "Emits HTML (self-contained, sandbox-iframe friendly), JSON, SARIF 2.1.0 (with MITRE ATT&CK properties.attack and attack.tXXXX tags) and JUnit for CI test reports via --format.",
+      "Supports --format cards for a concise Markdown triage board led by P0 items (KEV, EPSS >= 0.5, or new criticals); QA runs also export PDF and Jira-ready output.",
+      "Agent runs and Scans expose every format over REST and as inline buttons in the unified Agent History and Scans summary cards.",
       "Findings keep OWASP labels, severities and reproduction evidence; redaction rules apply to every format including raw tool output.",
     ],
     whyItMatters:
-      "A gate is only as good as its artifacts. Engineers triage in SARIF, managers read HTML, pipelines parse JUnit — one scan serves all three without reformatting scripts.",
+      "A gate is only as good as its artifacts. Engineers triage in SARIF or Cards, managers read HTML, pipelines parse JUnit — one scan serves all without reformatting scripts.",
     howToUse: [
-      { description: "Choose formats at scan time:", code: "readyhai scan . --format html,sarif,junit,json --out readyhai-report" },
+      { description: "Choose formats at scan time:", code: "readyhai scan . --format html,sarif,junit,cards --out readyhai-report" },
       {
         description: "Fetch an agent run's SARIF from the server:",
         code:
           "curl -H \"Authorization: Bearer $READYHAI_TOKEN\" \\\n  http://127.0.0.1:8080/api/agent/runs/<id>/report/sarif -o run.sarif",
       },
     ],
-    docs: "docs/usage.md",
+    docs: "docs/attack-mapping.md",
+  },
+  {
+    id: "fleet-trends",
+    title: "Fleet trends (GET /api/targets)",
+    tagline: "Multi-target readiness rollups and honest regression tracking across releases.",
+    category: "Findings & reporting",
+    whatItDoes: [
+      "Aggregates agent runs and engine scans per target (GET /api/targets, GET /api/targets/trends) with verdict basis, readiness score, agent defects, findings and last-seen age.",
+      "Answers whether a target regressed in the selected window (7d / 14d / 30d / 90d) — reporting null with a stated reason when history is too sparse instead of guessing.",
+      "Renders a full-width paginated table (10 / 25 / 50 / 100 rows per page, sticky Trends action) with expandable per-target verdict timelines.",
+    ],
+    whyItMatters:
+      "Teams operating multiple services need one honest view of what degraded since last week without digging through individual run logs.",
+    howToUse: [
+      { description: "Open the Fleet tab in the Studio navigation rail and pick a 7d/14d/30d/90d window." },
+      {
+        description: "Query target trends over REST:",
+        code: "curl -H \"Authorization: Bearer $READYHAI_TOKEN\" http://127.0.0.1:8080/api/targets",
+      },
+    ],
+    docs: "docs/api.md",
   },
   {
     id: "eval-harness",
@@ -483,16 +527,34 @@ export const DOC_FEATURES: DocFeature[] = [
     docs: "docs/api.md",
   },
   {
-    id: "settings-and-toggles",
-    title: "Settings & toggles system",
-    tagline: "Operator tri-state controls with a per-check decision trace.",
+    id: "section-queues",
+    title: "Per-section task queues & Agent Master Control",
+    tagline: "Isolated ordered queues per section, with Agent-only simultaneous orchestration.",
     category: "Platform",
     whatItDoes: [
+      "Provides persistent ordered task queues, isolated histories and downloadable JSON/HTML/Markdown reports for all 5 operational sections: Agent Studio, UI & UX, Scans, Network Lab and Vulns.",
+      "Operators can batch-enqueue multiple tasks, pause/resume queues, cancel running tasks and reorder sequences via Top/Up/Down/Bottom controls.",
+      "Enforces strict section isolation for human users (403 on cross-section simultaneous runs), while Agents use Agent All-Sections Control Center (/api/agent/orchestrate-sections) to run all 5 sections concurrently.",
+    ],
+    whyItMatters:
+      "Operators can line up sequential scans and audits per view without blocking the UI, while autonomous agents coordinate full-stack verification across every lane.",
+    howToUse: [
+      { description: "Use the Queue / History & Reports panel inside Agent Studio, UI & UX, Scans, Network Lab or Vulns." },
+      { description: "In Agent Studio, use the 5-7 Run budgets & Agent All-Sections Control Center to trigger Run All across every section." },
+    ],
+    docs: "docs/api.md",
+  },
+  {
+    id: "settings-and-toggles",
+    title: "Settings & toggles system",
+    tagline: "02-graphite-refined preferences, tri-state scanner controls and RBAC overview.",
+    category: "Platform",
+    whatItDoes: [
+      "Full-width 2-column layout: This browser (Dark graphite / Light bone / System theme, Compact/Comfortable density, 4 accents, colour-blind safe verdicts) and Access control (RBAC) on the left; Server settings on the right.",
       "Tri-state (auto / on / off) switches for the Tools, Plugins and Intrusive classes; intrusive accepts auto or off only — on is rejected, so it can never override profile or scope gates.",
       "Resolves each check in a fixed order: exact [[toggle]] id > last matching glob > category switch > auto. off skips with a visible reason in the report; on never bypasses --no-tools, profile, scope or Docker-availability gates.",
       "The Settings view shows a searchable per-check table with each check's effective decision and why (by auto, by settings, ...), a custom id/glob field, and Save/Discard/Reset with optimistic-concurrency versioning.",
       "Saving writes settings.toml in the server's data directory (admin role required when RBAC is on); the next scan picks it up.",
-      "Also surfaces the vulnerability-database status panel (flag + path), the Exploitation opt-in card, and a read-only RBAC keyring panel for admins.",
       "The operator's file is authoritative: a scanned repo's own settings file is never read. readyhai scan --settings settings.toml or READYHAI_SETTINGS selects it explicitly.",
     ],
     whyItMatters:
@@ -531,9 +593,10 @@ export const DOC_FEATURES: DocFeature[] = [
     category: "Platform",
     whatItDoes: [
       "Gates on exit codes: scan 0 PASS / 1 WARN / 2 FAIL, qa and agent 0 Go / 1 Conditional Go / 2 No-Go or not evaluated, 3 always operational error — so artifacts still publish under if: always() while failures block the merge.",
+      "Supports batch scanning (readyhai scan --batch FILE, POST /api/scans/batch), distributed hub + pull-mode workers (readyhai worker --hub URL) and the adaptive [runtime] concurrency governor (GET /api/runtime/stats).",
       "Ships a GitHub Actions recipe (install, gate, upload-sarif, archive report) plus pre-built GitLab CI, Jenkins and ArgoCD recipes in ci/.",
       "Combines with baselines so PR pipelines judge only newly introduced findings.",
-      "ReadyHai's own CI enforces version sync, cargo fmt, clippy -D warnings, the Rust and frontend test suites, the Python retriever tests, the readyhai eval quality gate and signed multi-arch image builds.",
+      "ReadyHai's own CI enforces version sync, cargo fmt, clippy -D warnings, the Rust and 564 frontend Vitest cases, the Python retriever tests, the readyhai eval quality gate and signed multi-arch image builds.",
       "The root VERSION file is the single source of truth; scripts/version.sh propagates atomically and images publish only for the matching v<VERSION> tag.",
     ],
     whyItMatters:

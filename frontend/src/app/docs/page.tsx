@@ -47,7 +47,7 @@ function CodeBlock({ code }: { code: string }) {
 function FeatureCard({ feature }: { feature: DocFeature }) {
   const [open, setOpen] = useState(true);
   return (
-    <article id={feature.id} className={`${PANEL} scroll-mt-24`}>
+    <article id={feature.id} className={`${PANEL} rh-glass rh-specular scroll-mt-24`}>
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
@@ -135,14 +135,14 @@ export default function DocsPage() {
 
   return (
     <main className="h-full overflow-y-auto bg-rh-bg" aria-label="ReadyHai documentation">
-      <div className="mx-auto w-full max-w-5xl px-4 pb-16 pt-8">
+      <div className="w-full px-6 pb-16 pt-6">
         {/* Page header */}
         <div className="flex flex-wrap items-center gap-3">
           <BookOpen className="h-6 w-6 shrink-0 text-rh-primary" aria-hidden="true" />
-          <h1 className="text-2xl font-semibold text-rh-text">ReadyHai documentation</h1>
+          <h1 className="text-2xl font-bold tracking-tight text-rh-text">ReadyHai documentation</h1>
           <span className={`${CHIP} bg-rh-primary/15 font-mono text-rh-primary`}>v{DOCS_VERSION}</span>
         </div>
-        <p className="mt-2 max-w-2xl text-sm text-rh-muted">
+        <p className="mt-2 max-w-3xl text-sm text-rh-muted">
           Every ReadyHai feature, what it does and how to use it — generated from the v{DOCS_VERSION}{" "}
           feature registry. Verdicts come from code, never from an LLM.
         </p>
@@ -151,7 +151,7 @@ export default function DocsPage() {
         <div className="mt-5 flex flex-wrap items-center gap-3">
           <Link
             href="/"
-            className={`inline-flex items-center gap-1.5 rounded-[6px] border border-rh-line bg-rh-raised px-2.5 py-1.5 text-xs font-medium text-rh-text transition-colors hover:bg-rh-line ${FOCUS}`}
+            className={`inline-flex min-h-9 items-center gap-1.5 rounded-[6px] border border-rh-line bg-rh-raised px-3 py-1.5 text-xs font-medium text-rh-text transition-colors hover:bg-rh-line ${FOCUS}`}
           >
             <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
             Back to Agent Studio

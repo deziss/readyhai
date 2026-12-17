@@ -24,49 +24,12 @@ interface AgentAllSectionsPanelProps {
 
 const SECTION_ORDER: SectionId[] = ["agent_studio", "ui_ux", "scans", "network_lab", "vulns"];
 
-/**
- * What one lane of the band can honestly be, from the data the overview endpoint actually returns:
- * a task running, the lane paused, or the state of its most recent finished task.
- */
-type LaneState = "running" | "paused" | "done" | "failed" | "cancelled" | "queued";
-
-/** Cell modifier of the shared `.rh-stations` band. A settled lane is calm: no modifier. */
-const LANE_CELL: Record<LaneState, string> = {
-  running: "rh-station--running",
-  paused: "rh-station--queued",
-  done: "",
-  failed: "rh-station--failed",
-  cancelled: "",
-  queued: "rh-station--queued",
-};
-
-/**
- * Chip colour per lane state. Queued and paused lanes take the colourless dashed `.rh-queued` pill
- * instead; verdict tints appear only next to a word that IS the verdict of the last task, and the
- * live lane is the only one allowed to wear the saffron of "this is running now".
- */
-const LANE_CHIP: Record<LaneState, string> = {
-  running: "border-rh-primary/50 bg-rh-primary/10 text-rh-primary",
-  paused: "",
-  done: "border-rh-go/45 bg-rh-go/10 text-rh-go",
-  failed: "border-rh-nogo/45 bg-rh-nogo/10 text-rh-nogo",
-  cancelled: "border-rh-line-strong text-rh-muted",
-  queued: "",
-};
-
-const CHIP_BASE = "inline-flex w-fit items-center gap-1.5 rounded-full border px-2 py-0.5 text-micro font-semibold";
-
 /** Wall-clock "hh:mm" of a task record's own timestamp; unknown stays unstated, never invented. */
 function hhmmOf(iso: string | null | undefined): string | null {
   if (!iso) return null;
   const t = Date.parse(iso);
   if (Number.isNaN(t)) return null;
   return new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
-}
-
-/** Reads "CONDITIONAL_GO" the way an operator reads it. No verdict, no wording. */
-function verdictWord(verdict: string | null | undefined): string | null {
-  return verdict ? verdict.replace(/_/g, " ").toLowerCase() : null;
 }
 
 export function AgentAllSectionsPanel({ defaultTarget = "https://example.com" }: AgentAllSectionsPanelProps) {
@@ -102,16 +65,16 @@ export function AgentAllSectionsPanel({ defaultTarget = "https://example.com" }:
   return (
     <section
       aria-label="Agent Master Control across all sections"
-      className="flex flex-col gap-3 rounded-md border border-rh-primary/40 bg-rh-surface p-3"
+      className="rh-bento-card rh-specular flex flex-col gap-2.5 rounded-md border border-rh-primary/40 bg-rh-surface p-3"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rh-line pb-2.5">
-        <div className="flex items-center gap-2">
-          <Bot className="h-4 w-4 text-rh-primary" aria-hidden="true" />
-          <div>
-            <h3 className="text-xs font-semibold text-rh-text">
+      <div className="flex items-start justify-between gap-2 border-b border-rh-line pb-2">
+        <div className="flex min-w-0 flex-1 items-start gap-2">
+          <Bot className="mt-0.5 h-4 w-4 shrink-0 text-rh-primary" aria-hidden="true" />
+          <div className="min-w-0">
+            <h3 className="truncate text-xs font-semibold text-rh-text">
               Agent All-Sections Control Center
             </h3>
-            <p className="text-micro text-rh-muted">
+            <p className="truncate text-micro text-rh-muted" title="Only Agents have full simultaneous control across Agent studio, UI & UX, Scans, Network lab, and Vulns.">
               Only Agents have full simultaneous control across Agent studio, UI &amp; UX, Scans, Network lab, and Vulns.
             </p>
           </div>
@@ -119,7 +82,7 @@ export function AgentAllSectionsPanel({ defaultTarget = "https://example.com" }:
         <button
           type="button"
           onClick={() => void refresh()}
-          className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[6px] border border-rh-line text-rh-muted hover:bg-rh-raised hover:text-rh-text"
+          className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-[6px] border border-rh-line text-rh-muted hover:bg-rh-raised hover:text-rh-text"
           title="Refresh all sections"
           aria-label="Refresh all sections"
         >
@@ -128,7 +91,7 @@ export function AgentAllSectionsPanel({ defaultTarget = "https://example.com" }:
       </div>
 
       {/* Agent simultaneous batch dispatch */}
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-nowrap items-center gap-2">
         <input
           id="agent-master-target"
           type="text"
@@ -136,21 +99,22 @@ export function AgentAllSectionsPanel({ defaultTarget = "https://example.com" }:
           onChange={(e) => setTarget(e.target.value)}
           placeholder="https://example.com"
           aria-label="Target for Agent simultaneous orchestration"
-          className="min-w-[200px] flex-1 rounded-[6px] border border-rh-line bg-rh-bg px-2.5 py-1.5 font-mono text-xs text-rh-text"
+          className="min-w-0 flex-1 rounded-[6px] border border-rh-line bg-rh-bg px-2.5 py-1.5 font-mono text-xs text-rh-text"
         />
         <button
           id="btn-agent-master-orchestrate"
           type="button"
           disabled={orchestrating}
           onClick={() => void handleOrchestrateAll()}
-          className="inline-flex cursor-pointer items-center gap-1.5 rounded-[6px] bg-rh-primary px-3 py-1.5 text-xs font-semibold text-rh-on-primary hover:bg-rh-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
+          title="Run All 5 Sections Simultaneously"
+          className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[6px] bg-rh-primary px-3 py-1.5 text-xs font-semibold text-rh-on-primary hover:bg-rh-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
         >
           {orchestrating ? (
             <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
           ) : (
             <Rocket className="h-3.5 w-3.5" aria-hidden="true" />
           )}
-          Run All 5 Sections Simultaneously
+          Run All
         </button>
       </div>
 
@@ -172,63 +136,8 @@ export function AgentAllSectionsPanel({ defaultTarget = "https://example.com" }:
         </div>
       )}
 
-      {/*
-        The lanes as one divided band (the comp's StateGraph shape): five cells, one per section, in
-        the fixed order the API sends them — a lane that is not running simply says so, it is never
-        moved out of the way. Each cell states only what the overview returns: what is running and
-        queued now, and the state (and backend timestamp) of the last task that finished. No station
-        count, wave or duration is invented.
-      */}
-      <div className="flex flex-col gap-1.5">
-        <div className="flex flex-wrap items-baseline justify-between gap-x-3">
-          <h4 className="rh-kv__k">Agent lanes, this minute</h4>
-          <span className="text-micro text-rh-faint">last task time shown; the lanes never reorder</span>
-        </div>
-        <div className="rh-stations" role="group" aria-label="Agent lane status by section">
-          {sections.map((sec, i) => {
-            const latest = sec.history[0];
-            const state: LaneState =
-              sec.running.length > 0
-                ? "running"
-                : sec.paused
-                  ? "paused"
-                  : latest?.status === "done" || latest?.status === "failed" || latest?.status === "cancelled"
-                    ? latest.status
-                    : "queued";
-            const word = state === "done" || state === "failed" ? verdictWord(latest?.verdict) ?? state : state;
-            const lastTime = hhmmOf(latest?.finished_at);
-            const facts: string[] = [
-              ...(sec.running.length > 0 ? [`${sec.running.length} running`] : []),
-              ...(sec.running.length === 0 && sec.queue.length > 0
-                ? [`${sec.queue.length} queued`]
-                : []),
-              ...(lastTime ? [`last ${lastTime}`] : []),
-            ];
-            return (
-              <div key={sec.section} className={`rh-station ${LANE_CELL[state]}`}>
-                <span className="rh-station__no">{String(i + 1).padStart(2, "0")}</span>
-                <span className="rh-station__name">
-                  <span className="min-w-0 truncate">{sec.label}</span>
-                </span>
-                <span className={`${CHIP_BASE} ${state === "queued" || state === "paused" ? "rh-queued" : LANE_CHIP[state]}`}>
-                  {state === "running" ? <span className="rh-dot rh-dot--running" aria-hidden="true" /> : null}
-                  {word}
-                </span>
-                {state === "running" ? (
-                  /* Indeterminate sweep: a lane reports no total, only that it is in flight. */
-                  <span className="rh-bar" aria-hidden="true">
-                    <span className="rh-bar__fill rh-bar__fill--anim block w-full" />
-                  </span>
-                ) : null}
-                <span className="rh-station__detail">{facts.join(" · ")}</span>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-
       {/* All 5 section cards */}
-      <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 xl:grid-cols-3">
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
         {sections.map((sec) => {
           const paused = !!sec.paused;
           const latestHistory = sec.history[0];
@@ -236,13 +145,23 @@ export function AgentAllSectionsPanel({ defaultTarget = "https://example.com" }:
             <div
               key={sec.section}
               data-testid={`agent-section-card-${sec.section}`}
-              className="flex flex-col gap-2 rounded-[6px] border border-rh-line bg-rh-bg p-2.5 text-xs"
+              className="rh-bento-card rh-specular flex flex-col gap-2 rounded-[6px] border border-rh-line bg-rh-bg p-2.5 text-xs transition-colors hover:border-rh-line-strong"
             >
               <div className="flex items-center justify-between gap-2 border-b border-rh-line/70 pb-1.5">
-                <div className="truncate font-semibold text-rh-text">{sec.label}</div>
+                <div className="flex min-w-0 items-center gap-1.5">
+                  {sec.running.length > 0 && (
+                    <span className="rh-dot rh-dot--running shrink-0" aria-hidden="true" />
+                  )}
+                  <span className="truncate font-semibold text-rh-text">{sec.label}</span>
+                </div>
                 <div className="flex shrink-0 items-center gap-1.5">
-                  <span className="rh-kv__k tnum">
-                    {sec.running.length} run / {sec.queue.length} q
+                  {sec.running.length > 0 && (
+                    <span className="inline-flex items-center rounded-full border border-rh-primary/40 bg-rh-primary/10 px-1.5 py-px font-mono text-micro font-semibold tabular-nums text-rh-primary">
+                      {sec.running.length} run
+                    </span>
+                  )}
+                  <span className="rh-queued font-mono tabular-nums">
+                    {sec.queue.length} q
                   </span>
                   <button
                     type="button"
@@ -253,10 +172,10 @@ export function AgentAllSectionsPanel({ defaultTarget = "https://example.com" }:
                         section: sec.section,
                       })
                     }
-                    className={`inline-flex h-6 cursor-pointer items-center gap-1 rounded-sm border px-1.5 text-micro font-medium ${
+                    className={`inline-flex h-6 cursor-pointer items-center gap-1 rounded-sm border px-1.5 text-micro font-medium transition-all duration-150 active:scale-95 ${
                       paused
-                        ? "border-rh-cond/50 bg-rh-cond/10 text-rh-cond"
-                        : "border-rh-line text-rh-muted hover:text-rh-text"
+                        ? "border-rh-cond/50 bg-rh-cond/10 text-rh-cond hover:bg-rh-cond/15"
+                        : "border-rh-line text-rh-muted hover:border-rh-line-strong hover:bg-rh-raised hover:text-rh-text"
                     }`}
                   >
                     {paused ? <Play className="h-3 w-3" /> : <Pause className="h-3 w-3" />}
@@ -272,7 +191,7 @@ export function AgentAllSectionsPanel({ defaultTarget = "https://example.com" }:
                           section: sec.section,
                         })
                       }
-                      className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-sm border border-rh-nogo/40 px-1.5 text-micro font-medium text-rh-nogo hover:bg-rh-nogo/10"
+                      className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-sm border border-rh-nogo/40 px-1.5 text-micro font-medium text-rh-nogo transition-all duration-150 hover:bg-rh-nogo/10 active:scale-95"
                     >
                       <Square className="h-2.5 w-2.5 fill-current" />
                       Stop all
@@ -284,26 +203,34 @@ export function AgentAllSectionsPanel({ defaultTarget = "https://example.com" }:
               {sec.running.map((t) => (
                 <div
                   key={t.id}
-                  className="flex items-center justify-between gap-1 rounded-sm border border-rh-info/30 bg-rh-info/10 px-2 py-1 text-micro"
+                  className="flex flex-col gap-1.5 rounded-sm border border-rh-primary/35 bg-rh-primary/[0.06] px-2 py-1.5 text-micro"
                 >
-                  <span className="truncate font-medium text-rh-text">{t.title}</span>
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    <span className="font-semibold text-rh-info">RUNNING</span>
-                    <button
-                      type="button"
-                      aria-label={`Agent stop ${t.id}`}
-                      onClick={() =>
-                        void control({
-                          action: "stop",
-                          section: sec.section,
-                          task_id: t.id,
-                        })
-                      }
-                      className="inline-flex h-5 cursor-pointer items-center gap-1 rounded-sm border border-rh-nogo/40 bg-rh-surface px-1.5 text-micro font-medium text-rh-nogo hover:bg-rh-nogo/10"
-                    >
-                      <Square className="h-2.5 w-2.5 fill-current" />
-                      Stop
-                    </button>
+                  <div className="flex items-center justify-between gap-1">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <span className="rh-dot rh-dot--running shrink-0" aria-hidden="true" />
+                      <span className="truncate font-medium text-rh-text">{t.title}</span>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <span className="font-mono font-semibold text-rh-primary">RUNNING</span>
+                      <button
+                        type="button"
+                        aria-label={`Agent stop ${t.id}`}
+                        onClick={() =>
+                          void control({
+                            action: "stop",
+                            section: sec.section,
+                            task_id: t.id,
+                          })
+                        }
+                        className="inline-flex h-5 cursor-pointer items-center gap-1 rounded-sm border border-rh-nogo/40 bg-rh-surface px-1.5 text-micro font-medium text-rh-nogo transition-all duration-150 hover:bg-rh-nogo/10 active:scale-95"
+                      >
+                        <Square className="h-2.5 w-2.5 fill-current" />
+                        Stop
+                      </button>
+                    </div>
+                  </div>
+                  <div className="h-[2px] w-full overflow-hidden rounded-full bg-rh-line/50" aria-hidden="true">
+                    <div className="rh-progress-swept h-full w-full rounded-full bg-rh-primary" />
                   </div>
                 </div>
               ))}
@@ -315,11 +242,13 @@ export function AgentAllSectionsPanel({ defaultTarget = "https://example.com" }:
                   {sec.queue.slice(0, 4).map((t, idx) => (
                     <div
                       key={t.id}
-                      className="flex items-center justify-between gap-1 rounded-sm border border-rh-line/70 bg-rh-surface px-2 py-1 text-micro"
+                      className="flex items-center justify-between gap-1 rounded-sm border border-rh-line/70 bg-rh-surface px-2 py-1 text-micro transition-colors hover:border-rh-line-strong hover:bg-rh-raised/60"
                     >
-                      <span className="min-w-0 truncate text-rh-text">
-                        <span className="mr-1 font-mono text-rh-primary">#{idx + 1}</span>
-                        {t.target}
+                      <span className="flex min-w-0 items-center gap-1.5 truncate text-rh-text">
+                        <span className="inline-flex shrink-0 items-center rounded-full border border-dashed border-rh-line-strong px-1.5 py-px font-mono text-micro tabular-nums text-rh-muted">
+                          #{idx + 1}
+                        </span>
+                        <span className="truncate font-mono">{t.target}</span>
                       </span>
                       <div className="flex shrink-0 items-center gap-0.5">
                         <button
@@ -334,7 +263,7 @@ export function AgentAllSectionsPanel({ defaultTarget = "https://example.com" }:
                               direction: "up",
                             })
                           }
-                          className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-sm border border-rh-line text-rh-muted hover:text-rh-text disabled:opacity-40"
+                          className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-sm border border-rh-line text-rh-muted transition-all duration-150 hover:border-rh-line-strong hover:bg-rh-raised hover:text-rh-text active:scale-95 disabled:opacity-40"
                         >
                           <ArrowUp className="h-3 w-3" />
                         </button>
@@ -350,7 +279,7 @@ export function AgentAllSectionsPanel({ defaultTarget = "https://example.com" }:
                               direction: "down",
                             })
                           }
-                          className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-sm border border-rh-line text-rh-muted hover:text-rh-text disabled:opacity-40"
+                          className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-sm border border-rh-line text-rh-muted transition-all duration-150 hover:border-rh-line-strong hover:bg-rh-raised hover:text-rh-text active:scale-95 disabled:opacity-40"
                         >
                           <ArrowDown className="h-3 w-3" />
                         </button>
@@ -364,7 +293,7 @@ export function AgentAllSectionsPanel({ defaultTarget = "https://example.com" }:
                               task_id: t.id,
                             })
                           }
-                          className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-sm border border-rh-line text-rh-muted hover:text-rh-nogo"
+                          className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-sm border border-rh-line text-rh-muted transition-all duration-150 hover:border-rh-nogo/50 hover:bg-rh-nogo/10 hover:text-rh-nogo active:scale-95"
                         >
                           <X className="h-3 w-3" />
                         </button>

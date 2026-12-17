@@ -260,7 +260,7 @@ describe("TrendsView", () => {
     expect(buttons[2].getAttribute("aria-pressed")).toBe("true");
     expect(buttons[1].getAttribute("aria-pressed")).toBe("false");
     // The group's styling hook (chip track) is present.
-    expect(container.querySelector("[aria-label='Trend window'] .rounded-full")).toBeTruthy();
+    expect(container.querySelector("[aria-label='Trend window'] button.rounded-\\[4px\\]")).toBeTruthy();
   });
 
   it("keys the verdict-history chart with words, never colour alone", async () => {

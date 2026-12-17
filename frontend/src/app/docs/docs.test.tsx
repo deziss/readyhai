@@ -83,11 +83,11 @@ describe("DocsPage", () => {
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.queryByText(/46 built-in native readiness rules/)).toBeNull();
+    expect(screen.queryByText(/47 built-in native readiness rules/)).toBeNull();
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
     expect(
-      within(document.getElementById("repo-scanning")!).getByText(/46 built-in native readiness rules/)
+      within(document.getElementById("repo-scanning")!).getByText(/47 built-in native readiness rules/)
     ).toBeTruthy();
   });
 });

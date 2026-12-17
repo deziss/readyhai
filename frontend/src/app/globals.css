@@ -158,6 +158,7 @@
   --color-rh-primary: var(--rh-primary);
   --color-rh-primary-hover: var(--rh-primary-hover);
   --color-rh-primary-ink: var(--rh-primary-ink);
+  --color-rh-on-primary: var(--rh-on-primary);
   --color-rh-go: var(--rh-go);
   --color-rh-cond: var(--rh-cond);
   --color-rh-nogo: var(--rh-nogo);
@@ -1293,11 +1294,13 @@ tr.rh-density-row > td {
   overflow: hidden;
 }
 .rh-station {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  align-content: start;
+  gap: 4px 6px;
   min-width: 0;
-  padding: 12px;
+  padding: 6px 10px;
   border-right: 1px solid var(--rh-line);
 }
 .rh-station:last-child {
@@ -1312,16 +1315,17 @@ tr.rh-density-row > td {
 .rh-station__name {
   display: flex;
   align-items: baseline;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--rh-text);
 }
 .rh-station__detail {
+  grid-column: 1 / -1;
   font-family: var(--font-mono), ui-monospace, monospace;
-  font-size: 11px;
-  line-height: 1.45;
+  font-size: 10px;
+  line-height: 1.3;
   color: var(--rh-muted);
   overflow-wrap: anywhere;
 }
@@ -1449,4 +1453,120 @@ tr.rh-density-row > td {
     max-height: none;
     overflow: visible;
   }
+}
+
+/* ===========================================================================
+   02-graphite-refined 2026 polish: frosted glass, specular highlights,
+   bento cards, staggered mount delays, live status rings, and tactile press.
+   =========================================================================== */
+
+.rh-glass {
+  background: color-mix(in oklab, var(--rh-surface) 84%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+.rh-specular {
+  box-shadow: inset 0 1px 0 0 color-mix(in oklab, var(--rh-text) 6%, transparent);
+}
+
+.rh-bento-card {
+  box-shadow: inset 0 1px 0 0 color-mix(in oklab, var(--rh-text) 6%, transparent);
+  transition:
+    border-color 160ms var(--rh-ease),
+    transform 160ms var(--rh-ease),
+    box-shadow 160ms var(--rh-ease);
+}
+.rh-bento-card:hover {
+  border-color: var(--rh-line-strong);
+}
+
+.rh-stagger-1 { animation-delay: 40ms; }
+.rh-stagger-2 { animation-delay: 80ms; }
+.rh-stagger-3 { animation-delay: 120ms; }
+.rh-stagger-4 { animation-delay: 160ms; }
+
+@keyframes rh-live-ring {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in oklab, var(--rh-live-ring-color, var(--rh-primary)) 45%, transparent);
+  }
+  70% {
+    box-shadow: 0 0 0 6px color-mix(in oklab, var(--rh-live-ring-color, var(--rh-primary)) 0%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in oklab, var(--rh-live-ring-color, var(--rh-primary)) 0%, transparent);
+  }
+}
+.rh-live-ring {
+  animation: rh-live-ring 2s var(--rh-ease) infinite;
+}
+
+.rh-tactile {
+  transition:
+    transform 100ms var(--rh-ease),
+    background-color 140ms var(--rh-ease),
+    border-color 140ms var(--rh-ease),
+    color 140ms var(--rh-ease);
+}
+.rh-tactile:active {
+  transform: scale(0.985);
+}
+
+.rh-progress-swept {
+  position: relative;
+  overflow: hidden;
+}
+.rh-progress-swept::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in oklab, var(--rh-text) 24%, transparent) 50%,
+    transparent 100%
+  );
+  animation: rh-sweep 1.6s infinite linear;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rh-live-ring,
+  .rh-progress-swept::after {
+    animation: none !important;
+  }
+  .rh-tactile:active,
+  .rh-bento-card {
+    transform: none !important;
+    transition-duration: 0.01ms !important;
+  }
+  .rh-stagger-1,
+  .rh-stagger-2,
+  .rh-stagger-3,
+  .rh-stagger-4 {
+    animation-delay: 0ms !important;
+  }
+}
+
+[data-motion="off"] .rh-live-ring,
+[data-motion="off"] .rh-progress-swept::after,
+[data-motion="reduced"] .rh-live-ring,
+[data-motion="reduced"] .rh-progress-swept::after {
+  animation: none !important;
+}
+[data-motion="off"] .rh-tactile:active,
+[data-motion="off"] .rh-bento-card,
+[data-motion="reduced"] .rh-tactile:active,
+[data-motion="reduced"] .rh-bento-card {
+  transform: none !important;
+  transition-duration: 0.01ms !important;
+}
+[data-motion="off"] .rh-stagger-1,
+[data-motion="off"] .rh-stagger-2,
+[data-motion="off"] .rh-stagger-3,
+[data-motion="off"] .rh-stagger-4,
+[data-motion="reduced"] .rh-stagger-1,
+[data-motion="reduced"] .rh-stagger-2,
+[data-motion="reduced"] .rh-stagger-3,
+[data-motion="reduced"] .rh-stagger-4 {
+  animation-delay: 0ms !important;
 }

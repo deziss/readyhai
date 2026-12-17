@@ -7,9 +7,9 @@
 **Ready hai?** *(रेड्डी है? / "Is it ready?")* — Self-hosted security scanner, autonomous pentest & QA agent, and production-readiness gate.
 
 [![License](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-3.11.0-brightgreen.svg)](VERSION)
+[![Version](https://img.shields.io/badge/version-3.13.0-brightgreen.svg)](VERSION)
 [![Rust](https://img.shields.io/badge/rust-2024%20edition-orange.svg)](Cargo.toml)
-[![Tests](https://img.shields.io/badge/tests-1167%20Rust%20%7C%20251%20Vitest-informational.svg)](#testing)
+[![Tests](https://img.shields.io/badge/tests-1167%20Rust%20%7C%20564%20Vitest-informational.svg)](#testing)
 [![Author](https://img.shields.io/badge/maintainer-Anshu%20Kushawaha-blueviolet.svg)](mailto:kushwahaanshu8858@gmail.com)
 
 Point ReadyHai at a codebase, a container image, an API/web app, an SSH host, or an Android APK.  
@@ -387,20 +387,19 @@ REST: `GET /api/toolbox/tools|sources`, `POST /api/toolbox/install|uninstall|upd
 
 ### Web Interface (Port 3000)
 
-The Next.js interface (IBM Plex, dark theme, `rh-*` design tokens) has five top-level views:
+The Next.js interface uses the **02-graphite-refined** dark/light design system (`rh-*` tokens, `IBM Plex Sans` & `JetBrains Mono`) with a 11-view navigation rail, full-width layouts, per-section persistent task queues, pagination, and `https://example.com` as the default target:
 
-1. **Agent studio**
+1. **Dashboard**: latest-only overview with **View more** drill-downs across recent runs and posture metrics.
+2. **Agent studio**:
    - *Command center* (left): mode switch and header pinned at the top, **Run agent** pinned at the bottom, controls (target, OpenAPI spec, directives, profile, steps, model tier, reasoning budget, discovery and crawl) scroll in between. The token key button sits in the header.
    - *Six-stage pipeline stepper* (Recon, Discovery, Plan, Execute, Verify, Gate): click or keyboard a stage for its details; the layout never shifts. The Gate stage shows the backend's verdict.
-   - *Workspace* (right): tabs for Scenarios and inspector (cURL, response, in-place retest), Discovered routes, Evidence ledger, Threat triage and Runs history, with the **Release gate** sign-off card (approve or block, recorded as the authenticated principal).
-   - *Runs history*: every past agent run with its lifecycle chip (running, cancelled, failed), a **Cancel** button for running runs, report downloads (HTML in a sandboxed iframe, Markdown, SARIF, JSON, JUnit), and "load into studio".
-2. **Scans**: master-detail archive of static scans (repositories, images, hosts) with verdict, kind and severity filters, a check execution grid, and report downloads (HTML, SARIF 2.1.0, JSON, JUnit).
-3. **Network lab** (flakiness and intermittent-failure diagnostics):
-   - **Regressive testing**: N iterations with separate private sessions (no connection pooling) to catch flapping endpoints, socket leaks and proxy drops, with throttling presets (Unthrottled, Fast 3G, Slow 3G, flaky jitter, custom latency).
-   - **Root-cause diagnosis**: DNS, TCP, TLS, TTFB and gateway status stages; classification into `STABLE`, `TIMEOUT`, `5XX_FLAPPING`, `CONNECTION_RESET`, `HTTP_ERRORS`, `HIGH_JITTER`; copyable reproduction cURLs. Anything that cannot be measured is shown as not measured.
-   - **Deep audit** (six pillars: dual-stack, sub-resources, protocol matrix, TLS, CORS preflight, MTU) and a **cURL runner** with stage timings.
-4. **Settings** (server tool integrations and access control): tri-state (auto/on/off) controls for the Tools, Plugins and Intrusive classes, a searchable per-check toggle table showing each check's effective decision and why (`by auto`, `by settings`, …), a custom id/glob field, Save/Discard/Reset with optimistic-concurrency versioning, a vulnerability-database status panel (enabled flag + file path, backend-sourced), an **Exploitation** card (enable safe verification runs + `max_probes` budget, off by default), and a read-only RBAC keyring panel (names, roles, key fingerprint prefixes; admins only — other roles see a muted note). Saving writes `settings.toml` in the server's data directory; the next scan picks it up. Requires the admin role when RBAC is on.
-5. **Vulns** (cross-target vulnerability database): every warn/fail finding ReadyHai recorded on this server, fed automatically by scans; a severity/target/rule/status table with open/accepted/forgotten and severity filters plus a debounced target search, open/accepted/forgotten counts, per-row **Accept** / **Forget** triage backed by `GET /api/vulns` and `POST /api/vulns/{fingerprint}` (status changes need the admin role when RBAC is on; viewers get a plain 403 explanation), plus a verification badge and a per-row **Verify** button that re-checks the finding with its safe template (`POST /api/exploits/run`, admin role; hidden entirely on backends without the feature).
+   - *Workspace* (right): tabs for Scenarios and inspector (cURL, response, in-place retest), Discovered routes, Evidence ledger, Threat triage and unified **Agent History** summary cards, with the **Release gate** sign-off card (approve or block, recorded as the authenticated principal) and **Agent Master Control** across all 5 section queues.
+3. **UI & UX**: dedicated studio to configure and launch Playwright cross-browser (`Chromium`, `Firefox`, `WebKit`), Lighthouse, interactive browser testing, and reasoning Browser Agent audits.
+4. **Scans**: master-detail archive of static scans (repositories, images, hosts) with unified summary cards, verdict/kind/severity filters, a check execution grid, per-section queue, and report downloads (HTML, SARIF 2.1.0, JSON, JUnit).
+5. **Network lab** (flakiness and intermittent-failure diagnostics): underline tabs and 6-6 layouts for **Regressive testing**, **Root-cause diagnosis** (`STABLE`, `TIMEOUT`, `5XX_FLAPPING`, `CONNECTION_RESET`, `HTTP_ERRORS`, `HIGH_JITTER`), **Deep audit** (six pillars), and a **cURL runner** with stage timings.
+6. **Vulns** (cross-target vulnerability database): every warn/fail finding recorded on this server, with pagination, sticky action columns, multi-select header bulk triage (**Accept** / **Forget**), severity/status filters, debounced target search, and opt-in safe exploitation **Verify** (`POST /api/exploits/run`, admin role).
+7. **Fleet** (and additional operational views in the 11-view rail incl. **Eval**, **Memory**, **Toolbox**, **Reports**): fleet trends and multi-target monitoring with pagination and sticky actions.
+8. **Settings** (server tool integrations and access control): 2-column RBAC layout with tri-state (`auto`/`on`/`off`) controls for Tools, Plugins and Intrusive classes, searchable per-check toggle table, optimistic-concurrency Save/Discard/Reset, vulnerability-database status, **Exploitation** card, and read-only RBAC keyring panel. Saving writes `settings.toml` in the server's data directory.
 
 The UI shows only what the backend reported; a missing verdict, score or measurement is "not evaluated", never a default.
 
@@ -606,7 +605,7 @@ jobs:
 
 ## Testing
 
-ReadyHai has a large automated test suite: 1161 passing Rust `#[test]` functions in `src/` (3 more are `#[ignore]`d; the ignored ones need python3 end-to-end fixtures or the Playwright Docker image), 243 frontend vitest tests across 22 test files (incl. the Vulns view, the dashboard derivation layer, the fleet-trends readers, the UI/UX rating tab, the localStorage cache contract), 18 Python tests for the context retriever (`1` skipped if `numpy` is absent), and 9 node tests for the Playwright runner (`runners/playwright`). On top of unit tests, `readyhai eval` scores detection against seeded defects across 10 suites (`agent-*`, `qa-*`, `security-deep`, `whitebox-exploit`) — measured results in [docs/eval.md](docs/eval.md#measured-results-2026-12-01). They cover golden fixtures, snapshotting, AST taint/auth auditing, OAST & browser security, policy evaluation, redaction, the scope guard, the oracle, verifier, lead and memory, contract testing, and tool parsers.
+ReadyHai has a large automated test suite: 1161 passing Rust `#[test]` functions in `src/` (3 more are `#[ignore]`d; the ignored ones need python3 end-to-end fixtures or the Playwright Docker image), 564 frontend vitest tests across 46 test files (incl. the Vulns view, the dashboard derivation layer, the fleet-trends readers, the UI/UX rating tab, the localStorage cache contract), 18 Python tests for the context retriever (`1` skipped if `numpy` is absent), and 9 node tests for the Playwright runner (`runners/playwright`). On top of unit tests, `readyhai eval` scores detection against seeded defects across 10 suites (`agent-*`, `qa-*`, `security-deep`, `whitebox-exploit`) — measured results in [docs/eval.md](docs/eval.md#measured-results-2026-12-01). They cover golden fixtures, snapshotting, AST taint/auth auditing, OAST & browser security, policy evaluation, redaction, the scope guard, the oracle, verifier, lead and memory, contract testing, and tool parsers.
 
 ```bash
 export PATH=$PATH:$HOME/.cargo/bin

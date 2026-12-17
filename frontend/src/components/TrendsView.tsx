@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import { ArrowDownRight, ArrowUpRight, Minus, RefreshCw, TrendingUp } from "lucide-react";
+import { ArrowDownRight, ArrowUpRight, ChevronLeft, ChevronRight, Minus, RefreshCw, TrendingUp } from "lucide-react";
 import { apiRequest, notify, useApiTokenVersion } from "@/lib/api";
 import { VerdictBadge } from "./VerdictBadge";
 import { ViewSubbar } from "./ViewSubbar";
@@ -22,13 +22,13 @@ import {
 
 // Shared control styles, mirroring VulnsView / SettingsView.
 const FOCUS = "focus-visible:outline-2 focus-visible:outline-rh-primary";
-const BTN_SECONDARY = `inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[6px] bg-rh-raised hover:bg-rh-line text-rh-text text-xs font-medium transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS}`;
+const BTN_SECONDARY = `inline-flex min-h-9 items-center gap-1.5 px-3 py-1.5 rounded-[6px] bg-rh-raised hover:bg-rh-line text-rh-text text-xs font-medium transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS}`;
 /**
  * Time-range switch, in the comp's chip idiom (app.css `.chip`): 22px pill inside a 1px
  * bordered group, selected pill tinted with the action token and `aria-pressed` stating it.
  * 44px hit height stays at phone width.
  */
-const WINDOW_BTN = `inline-flex min-h-11 items-center rounded-full px-3 text-xs font-semibold whitespace-nowrap tabular-nums transition-colors cursor-pointer sm:min-h-7 ${FOCUS}`;
+const WINDOW_BTN = `inline-flex min-h-11 items-center rounded-[4px] px-3 text-xs font-semibold whitespace-nowrap tabular-nums transition-colors cursor-pointer sm:min-h-7 ${FOCUS}`;
 /** The switch's segmented container: the comp's `.chip` track (bg + hairline + 4px inset). */
 const WINDOW_GROUP = "flex flex-wrap items-center gap-1 rounded-[6px] border border-rh-line bg-rh-bg p-1";
 const MUTED_NOTE = "text-xs text-rh-muted";
@@ -139,6 +139,8 @@ export function TrendsView() {
   const [loading, setLoading] = useState(true);
   const [days, setDays] = useState<number>(14);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
 
   const load = useCallback(() => {
     return apiRequest<FleetTargetsResponse>("/api/targets", { label: "Loading fleet" }).then(
@@ -173,6 +175,13 @@ export function TrendsView() {
     setLoading(true);
     load();
   }
+
+  const totalPages = Math.max(1, Math.ceil(sorted.length / pageSize));
+  const safePage = Math.max(1, Math.min(page, totalPages));
+  const pagedTargets = useMemo(() => {
+    const start = (safePage - 1) * pageSize;
+    return sorted.slice(start, start + pageSize);
+  }, [sorted, safePage, pageSize]);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-rh-bg">
@@ -293,13 +302,13 @@ export function TrendsView() {
                     <th scope="col" className={TH}>
                       Last seen
                     </th>
-                    <th scope="col" className={`${TH} pr-[var(--rh-pad-panel)] text-right`}>
+                    <th scope="col" className={`${TH} sticky right-0 z-[2] bg-rh-surface/95 pr-[var(--rh-pad-panel)] text-right backdrop-blur-xs`}>
                       <span className="sr-only">Trend detail</span>
                     </th>
                   </tr>
                 </thead>
                 <tbody>
-                  {sorted.map((t) => (
+                  {pagedTargets.map((t) => (
                     <TargetRow
                       key={t.key}
                       target={t}
@@ -311,6 +320,62 @@ export function TrendsView() {
                 </tbody>
               </table>
             </div>
+            {sorted.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-rh-line px-[var(--rh-pad-panel)] py-2.5 text-xs text-rh-muted">
+                <div className="flex items-center gap-3 tabular-nums">
+                  <span>
+                    Showing{" "}
+                    <span className="font-semibold text-rh-text">
+                      {(safePage - 1) * pageSize + 1}–{Math.min(safePage * pageSize, sorted.length)}
+                    </span>{" "}
+                    of <span className="font-semibold text-rh-text">{sorted.length}</span> targets
+                  </span>
+                  <label className="inline-flex items-center gap-1.5">
+                    <span>Rows</span>
+                    <select
+                      aria-label="Rows per page"
+                      value={pageSize}
+                      onChange={(e) => {
+                        setPageSize(Number(e.target.value));
+                        setPage(1);
+                      }}
+                      className={`rounded-[6px] border border-rh-line bg-rh-bg px-2 py-1 text-xs text-rh-text ${FOCUS}`}
+                    >
+                      {[10, 25, 50, 100].map((size) => (
+                        <option key={size} value={size}>
+                          {size}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+                <div className="flex items-center gap-1.5 tabular-nums">
+                  <button
+                    type="button"
+                    disabled={safePage <= 1}
+                    onClick={() => setPage((p) => Math.max(1, p - 1))}
+                    className={`${BTN_SECONDARY} px-2 py-1`}
+                    aria-label="Previous page"
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                    Prev
+                  </button>
+                  <span className="px-2 text-xs font-medium text-rh-text">
+                    Page {safePage} of {totalPages}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={safePage >= totalPages}
+                    onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                    className={`${BTN_SECONDARY} px-2 py-1`}
+                    aria-label="Next page"
+                  >
+                    Next
+                    <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+            )}
           </Panel>
         )}
       </div>
@@ -406,7 +471,7 @@ function TargetRow({
         <td className={`${CELL} whitespace-nowrap font-mono text-xs tabular-nums text-rh-muted`}>
           {seenText(target.last_seen)}
         </td>
-        <td className={`${CELL} pr-[var(--rh-pad-panel)] text-right`}>
+        <td className={`${CELL} sticky right-0 z-[1] bg-rh-surface/95 pr-[var(--rh-pad-panel)] text-right backdrop-blur-xs`}>
           <button
             type="button"
             onClick={onToggle}

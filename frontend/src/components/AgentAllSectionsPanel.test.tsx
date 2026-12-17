@@ -69,7 +69,7 @@ describe("AgentAllSectionsPanel", () => {
       );
     });
 
-    fireEvent.click(screen.getByRole("button", { name: /Run All 5 Sections Simultaneously/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Run All$/i }));
     await waitFor(() => {
       expect(mockApiRequest).toHaveBeenCalledWith(
         "/api/agent/orchestrate-sections",

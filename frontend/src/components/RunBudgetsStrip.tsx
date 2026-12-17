@@ -58,7 +58,7 @@ function Meter({ label, value, cap, unit }: { label: string; value: number; cap:
  */
 function BudgetRow({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="rh-kv px-4">
+    <div className="rh-kv !px-4">
       <span className="rh-kv__k min-w-0 flex-1">{label}</span>
       <span className="rh-kv__v w-[10rem] shrink-0">{children}</span>
     </div>
@@ -116,7 +116,7 @@ export function RunBudgetsStrip({
   return (
     <section
       aria-labelledby={titleId}
-      className="flex flex-none self-stretch flex-col overflow-hidden rounded-md border border-rh-line bg-rh-surface"
+      className="rh-bento-card rh-specular flex flex-none self-stretch flex-col overflow-hidden rounded-md border border-rh-line bg-rh-surface"
     >
       {/* Panel head, the comp's `panel__head`: title, the one live chip, and who owns the numbers. */}
       <div className="flex min-h-6 flex-wrap items-center gap-x-2 gap-y-1 border-b border-rh-line px-4 py-2.5">

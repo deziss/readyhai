@@ -124,7 +124,7 @@ export function FloatingTaskWidget({
             key={task.instanceId}
             id={`floating-task-${task.id}`}
             role="status"
-            className={`p-3.5 rounded-[10px] border border-rh-line border-l-4 bg-rh-surface shadow-lg ${tone.edge}`}
+            className={`rh-glass rh-specular rh-rise relative overflow-hidden p-3.5 rounded-[10px] border border-rh-line border-l-4 bg-rh-surface/90 backdrop-blur-md shadow-popover transition-all duration-200 ${tone.edge}`}
           >
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-2.5 min-w-0">
@@ -176,7 +176,7 @@ export function FloatingTaskWidget({
                   type="button"
                   id={`btn-jump-to-${task.view}`}
                   onClick={() => onJumpToView(task.view)}
-                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-[6px] bg-rh-primary/15 hover:bg-rh-primary/25 text-rh-primary text-xs font-semibold shrink-0 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-rh-primary"
+                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-[6px] bg-rh-primary/15 hover:bg-rh-primary/25 text-rh-primary text-xs font-semibold shrink-0 transition-all duration-150 active:scale-95 cursor-pointer focus-visible:outline-2 focus-visible:outline-rh-primary"
                 >
                   <span>Return</span>
                   <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
@@ -185,6 +185,12 @@ export function FloatingTaskWidget({
                 <span className="text-xs text-rh-muted px-2 py-1 rounded-[6px] bg-rh-raised shrink-0">Viewing</span>
               )}
             </div>
+
+            {isRunning && (
+              <div className="mt-2.5 h-[2px] w-full overflow-hidden rounded-full bg-rh-line/50" aria-hidden="true">
+                <div className="rh-progress-swept h-full w-full rounded-full bg-rh-info" />
+              </div>
+            )}
           </div>
         );
       })}

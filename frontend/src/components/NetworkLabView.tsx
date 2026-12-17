@@ -45,7 +45,7 @@ export interface NetworkLabViewProps {
 }
 
 export function NetworkLabView({
-  initialTarget = "https://app-prod.nuhire.in/",
+  initialTarget = "https://example.com",
   onRunningChange,
   ledgerScore = null,
 }: NetworkLabViewProps) {
@@ -565,7 +565,7 @@ export function NetworkLabView({
               : "flex-1 min-h-0 overflow-y-auto"
           } ${LAB_PAD_X} py-4 space-y-4 lg:space-y-6`}
         >
-          <div className="max-w-6xl mx-auto space-y-4 lg:space-y-6">
+          <div className="w-full space-y-4 lg:space-y-6">
             {labError && (
               <section className="w-full max-w-full min-w-0 rounded-md border border-rh-nogo/40 bg-rh-nogo/10 px-[var(--rh-pad-panel)] py-3">
                 {/* The failure names itself before it explains itself: a muted eyebrow for the
@@ -695,47 +695,59 @@ export function NetworkLabView({
               />
             )}
 
-            {/* cURL diagnostic probe */}
-            {(activeTab === "regress" || curlResult) && (
-              <CurlProbeCard
-                target={target}
-                curlResult={curlResult}
-                isCurlRunning={isCurlRunning}
-                handleRunCurl={handleRunCurl}
-                copyToClipboard={copyToClipboard}
-                copiedText={copiedText}
-              />
-            )}
+            {/* cURL diagnostic probe + Network Lab Queue / History & Reports */}
+            <div
+              className={
+                activeTab === "regress" || curlResult
+                  ? "grid grid-cols-1 gap-4 lg:grid-cols-12 items-start"
+                  : undefined
+              }
+            >
+              {(activeTab === "regress" || curlResult) && (
+                <div className="min-w-0 lg:col-span-6">
+                  <CurlProbeCard
+                    target={target}
+                    curlResult={curlResult}
+                    isCurlRunning={isCurlRunning}
+                    handleRunCurl={handleRunCurl}
+                    copyToClipboard={copyToClipboard}
+                    copiedText={copiedText}
+                  />
+                </div>
+              )}
 
-            <SectionTaskQueuePanel
-              section="network_lab"
-              sectionLabel="Network Lab"
-              queue={networkQueue.queue}
-              running={networkQueue.running}
-              history={networkQueue.history}
-              policy={networkQueue.policy}
-              paused={networkQueue.paused}
-              onReorder={networkQueue.reorder}
-              onSetPosition={networkQueue.setPosition}
-              onTogglePause={networkQueue.togglePause}
-              onBatchEnqueue={networkQueue.enqueue}
-              onRemove={networkQueue.remove}
-              onRefresh={() => void networkQueue.refresh()}
-              onOpenTask={(task) => void loadNetworkTaskReport(task)}
-              defaultKind="network_regress"
-              defaultPayload={{
-                method,
-                headers: getParsedHeaders(),
-                payload: customPayload.trim() ? customPayload.trim() : null,
-                iterations,
-                timeout_ms: timeoutMs,
-                throttle_profile: throttleProfile,
-                simulated_latency_ms: throttleProfile === "custom" ? customLatency : 0,
-                separate_sessions: separateSessions,
-                delay_between_ms: delayBetweenMs,
-              }}
-              compact
-            />
+              <div className={activeTab === "regress" || curlResult ? "min-w-0 lg:col-span-6" : undefined}>
+                <SectionTaskQueuePanel
+                  section="network_lab"
+                  sectionLabel="Network Lab"
+                  queue={networkQueue.queue}
+                  running={networkQueue.running}
+                  history={networkQueue.history}
+                  policy={networkQueue.policy}
+                  paused={networkQueue.paused}
+                  onReorder={networkQueue.reorder}
+                  onSetPosition={networkQueue.setPosition}
+                  onTogglePause={networkQueue.togglePause}
+                  onBatchEnqueue={networkQueue.enqueue}
+                  onRemove={networkQueue.remove}
+                  onRefresh={() => void networkQueue.refresh()}
+                  onOpenTask={(task) => void loadNetworkTaskReport(task)}
+                  defaultKind="network_regress"
+                  defaultPayload={{
+                    method,
+                    headers: getParsedHeaders(),
+                    payload: customPayload.trim() ? customPayload.trim() : null,
+                    iterations,
+                    timeout_ms: timeoutMs,
+                    throttle_profile: throttleProfile,
+                    simulated_latency_ms: throttleProfile === "custom" ? customLatency : 0,
+                    separate_sessions: separateSessions,
+                    delay_between_ms: delayBetweenMs,
+                  }}
+                  compact
+                />
+              </div>
+            </div>
           </div>
         </main>
       </div>

@@ -48,8 +48,8 @@ const INPUT =
   FOCUS;
 /** Field label above a control (comp `.field`): heading weight, never an uppercase kicker. */
 const FIELD_LABEL = "text-ui font-semibold text-rh-text";
-const BTN_PRIMARY = `inline-flex min-h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-sm bg-rh-primary px-4 text-ui font-semibold text-rh-bg transition-colors hover:bg-rh-primary-hover active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-0 sm:h-9 sm:py-0 ${FOCUS}`;
-const BTN_GHOST = `inline-flex min-h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-sm border border-rh-line bg-transparent px-3 py-2 text-xs font-semibold text-rh-muted transition-colors hover:bg-rh-hover hover:text-rh-text active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-0 sm:h-9 sm:py-0 ${FOCUS}`;
+const BTN_PRIMARY = `inline-flex min-h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-[6px] bg-rh-primary px-4 text-xs font-semibold text-rh-on-primary transition-colors hover:bg-rh-primary-hover active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-9 sm:py-1.5 ${FOCUS}`;
+const BTN_GHOST = `inline-flex min-h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-[6px] border border-rh-line bg-transparent px-3 py-1.5 text-xs font-medium text-rh-muted transition-colors hover:bg-rh-hover hover:text-rh-text active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-9 ${FOCUS}`;
 
 /**
  * Task/run lifecycle as the shared status vocabulary: a dot plus the word, so colour never carries
@@ -363,7 +363,7 @@ export function UiUxStudioView({ initialTarget, onSelectTarget }: UiUxStudioView
                 <label
                   key={b.id}
                   htmlFor={`uiux-browser-${b.id}`}
-                  className={`flex min-h-11 cursor-pointer items-center justify-center gap-1.5 rounded-sm border px-2 py-1 text-xs font-medium transition-colors hover:bg-rh-hover ${
+                  className={`flex min-h-11 cursor-pointer items-center justify-center gap-1.5 rounded-sm border px-2 py-1 text-xs font-medium transition-colors hover:bg-rh-hover has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-1 has-[:focus-visible]:outline-rh-primary ${
                     checked
                       ? "border-rh-primary/60 bg-rh-primary/12 text-rh-text"
                       : "border-rh-line bg-rh-bg text-rh-muted hover:text-rh-text"
@@ -374,7 +374,7 @@ export function UiUxStudioView({ initialTarget, onSelectTarget }: UiUxStudioView
                     type="checkbox"
                     checked={checked}
                     onChange={() => toggleBrowser(b.id)}
-                    className="h-3.5 w-3.5 shrink-0 accent-rh-primary"
+                    className="sr-only"
                   />
                   <Globe className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                   {/* Labels here are one word (browser names): never break them mid-word. */}

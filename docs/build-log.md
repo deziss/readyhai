@@ -495,3 +495,18 @@ Release notes: [../CHANGELOG.md](../CHANGELOG.md) (`Unreleased` after `v3.11.0`)
 - Frontend `npx tsc --noEmit && npm test`: **0 TS errors; 26 test files, 251 passed, 0 failed**.
 - Playwright runner unit tests `node --test interact.test.mjs devtools.test.mjs`: **11 passed, 0 failed**.
 - Live Docker E2E suite `node runners/playwright/e2e_readyhai.mjs`: **21/21 passed, 0 failed** (0 console errors, 0 hydration errors, `28x28` header toggles with `gap=7.0px`, `403` vs `202` policy enforcement, queue reordering across all 5 nav sections, and `POST /api/agent/browser/run` with `qwen3.8-flash-next` returning `source=llm`, `verdict=pass`).
+
+## Round 18: Graphite Refined UI Revamp, Full-Width Layouts, Pagination & Bulk Triage (2026-12-17)
+
+Release notes: [../CHANGELOG.md](../CHANGELOG.md) (`v3.13.0`).
+
+### What landed
+- **`02-graphite-refined` design system overhaul**: Applied across all 11 views (`NavRail`, `ViewSubbar`, `DashboardView`, `Composer`, `RunBudgetsStrip`, `AgentAllSectionsPanel`, `UiUxStudioView`, `AgentHistoryView`, `ScansHistoryView`, `VulnsView`, `NetworkLabView`, `TrendsView`, `SettingsView`) with `--color-rh-on-primary` contrast fix, consistent `BTN_PRIMARY` / `BTN_SECONDARY` / `BTN_GHOST` (`rounded-[6px]`, `min-h-9`), and `https://example.com` default target.
+- **Unified history summaries & route strip**: Unified single summary cards on `AgentHistoryView` and `ScansHistoryView`, scenario filter counts, Discovered routes API summary strip, and compact inline requester IP pill.
+- **Pagination & bulk triage**: Client-side pagination (`10 / 25 / 50 / 100` rows/page) and sticky right action columns on `VulnsView` and `TrendsView` (Fleet), plus `VulnsView` select-all header checkbox and bulk actions (`Verify selected`, `Accept selected`, `Forget selected`, `Clear`) activated when multiple findings are selected.
+- **Network Lab & Settings layout polish**: Network Lab underline tabs, 6-6 side-by-side layouts (`MultiRegionView` single-host, `PrGateView`, `CurlProbeCard` + `SectionTaskQueuePanel`), and Settings 2-column layout (`This browser` + `Access control (RBAC)` on left, `Server settings` on right).
+
+### Verification status
+- `npx tsc --noEmit`: **0 errors**.
+- `npm test`: **46 test files, 564/564 passed**.
+- `readyhai-frontend:3.13.0`: Docker build & startup verified.

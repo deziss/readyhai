@@ -365,7 +365,7 @@ export function CommandPalette({ onClose, ctx }: CommandPaletteProps) {
       }}
     >
       <div
-        className="flex max-h-[75dvh] w-full max-w-xl flex-col overflow-hidden rounded-lg border border-rh-line bg-rh-surface shadow-popover"
+        className="rh-glass rh-specular rh-view-enter flex max-h-[75dvh] w-full max-w-xl flex-col overflow-hidden rounded-lg border border-rh-line shadow-popover"
         onKeyDown={onKeyDown}
       >
         <div className="flex shrink-0 items-center gap-2 border-b border-rh-line px-3">
@@ -430,7 +430,7 @@ export function CommandPalette({ onClose, ctx }: CommandPaletteProps) {
                     data-testid={`palette-item-${item.id}`}
                     onMouseEnter={() => setActiveIndex(index)}
                     onClick={() => runItem(item)}
-                    className={`rh-nav-item rh-lift rounded-md px-2.5 text-ui font-medium text-rh-text ${active ? "bg-rh-primary/12" : "hover:bg-rh-raised"}`}
+                    className={`rh-nav-item rh-lift rh-tactile rounded-md px-2.5 text-ui font-medium text-rh-text ${active ? "bg-rh-primary/12" : "hover:bg-rh-raised"}`}
                   >
                     <span className="min-w-0 flex-1 truncate">{item.label}</span>
                     {isCurrent ? (

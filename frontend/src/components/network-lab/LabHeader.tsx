@@ -52,10 +52,10 @@ export function LabHeader({
   handleExportHar,
 }: LabHeaderProps) {
   return (
-    <div className="border-b border-rh-line bg-rh-surface px-[var(--rh-pad-panel)] lg:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 shrink-0">
-      <div className="flex min-w-0 items-center gap-3">
+    <div className="border-b border-rh-line bg-rh-surface px-[var(--rh-pad-panel)] lg:px-6 flex flex-wrap items-center justify-between gap-3 shrink-0">
+      <div className="flex min-w-0 items-center">
         {/* Tab rail: scrolls inside its own strip at 390px instead of pushing the page wide. */}
-        <div className="flex max-w-full items-center gap-1 overflow-x-auto p-1 bg-rh-bg rounded-[10px] border border-rh-line">
+        <div className="flex max-w-full items-center gap-1 overflow-x-auto overflow-y-hidden">
           <button
             id="tab-regress-stress"
             onClick={() => setActiveTab("regress")}
@@ -117,7 +117,7 @@ export function LabHeader({
         </div>
       </div>
 
-      <div className="flex min-w-0 items-center gap-2 sm:gap-3 flex-wrap">
+      <div className="flex min-w-0 items-center gap-2 sm:gap-3 flex-wrap py-1.5">
         <div className="flex min-w-0 max-w-full items-center gap-2 px-3 py-1 rounded-[6px] bg-rh-surface border border-rh-line text-xs">
           <Globe className="w-3.5 h-3.5 shrink-0 text-rh-muted" aria-hidden="true" />
           <span className="rh-eyebrow shrink-0">Active URL</span>

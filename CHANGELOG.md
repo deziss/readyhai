@@ -4,6 +4,8 @@ All notable changes to ReadyHai are recorded here. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+## [3.13.0] - 2026-12-17
+
 ### Added
 
 - **Adaptive Concurrency Governor (`src/engine/governor.rs`, `[runtime]` in settings.toml, `GET /api/runtime/stats`)**: in-flight admission caps for checks and scan sections plus a load/memory pressure gate that *delays* admission instead of rejecting work. `READYHAI_GOVERNOR=off` is the kill switch; counters and pressure samples are readable live at `/api/runtime/stats` and `/api/worker/status`.
@@ -13,6 +15,16 @@ All notable changes to ReadyHai are recorded here. The format follows [Keep a Ch
 ### Fixed
 
 - **Governor tests asserted the opposite of what they checked**: three admission tests dropped their `Permit`s before asserting on `in_flight`, and `/api/jobs` + `/api/jobs/batch` `POST` were unclassified (Admin) rather than `Operate`.
+
+### Changed
+
+- **Frontend Revamp (`02-graphite-refined` UI & UX)**:
+  - Adopted the `02-graphite-refined` dark/light design system across all Studio views with an 11-view navigation rail and full-width layouts.
+  - Updated **Dashboard** to latest-only summaries with **View more** drill-downs, and unified **Agent History** and **Scans** into consistent summary cards.
+  - Added pagination and sticky action columns to **Vulns** and **Fleet**, plus multi-select header bulk actions (**Accept** / **Forget**) in **Vulns**.
+  - Redesigned **Network Lab** with underline tabs and 6-6 layouts, and updated **Settings** to a 2-column RBAC layout.
+  - Changed the default target URL to `https://example.com`.
+  - Expanded frontend test coverage to 564 Vitest cases across 46 test files.
 
 ## [3.12.0] - 2026-12-10
 

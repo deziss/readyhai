@@ -240,8 +240,9 @@ export function PrGateView({
         </div>
       </div>
 
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 items-stretch">
       {/* PR Status Comment Preview & Copy */}
-      <div className="space-y-4 rounded-[10px] border border-rh-line bg-rh-surface p-[var(--rh-pad-panel)] lg:p-5">
+      <div className="flex flex-col space-y-4 rounded-[10px] border border-rh-line bg-rh-surface p-[var(--rh-pad-panel)] lg:col-span-6 lg:p-5">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rh-line pb-3">
           <div>
             <h4 className="text-sm font-semibold text-rh-text">Pull request comment markdown</h4>
@@ -301,7 +302,7 @@ export function PrGateView({
       </div>
 
       {/* GitHub Actions workflow */}
-      <div className="space-y-3 rounded-[10px] border border-rh-line bg-rh-surface p-[var(--rh-pad-panel)] lg:p-5">
+      <div className="flex flex-col space-y-3 rounded-[10px] border border-rh-line bg-rh-surface p-[var(--rh-pad-panel)] lg:col-span-6 lg:p-5">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rh-line pb-3">
           <div>
             <h4 className="text-sm font-semibold text-rh-text">
@@ -331,9 +332,10 @@ export function PrGateView({
           </button>
         </div>
 
-        <pre className="overflow-auto rounded-[6px] border border-rh-line bg-rh-bg p-3 font-mono text-xs leading-relaxed text-rh-text lg:p-4">
+        <pre className="flex-1 overflow-auto rounded-[6px] border border-rh-line bg-rh-bg p-3 font-mono text-xs leading-relaxed text-rh-text lg:p-4">
           {WORKFLOW_SNIPPET}
         </pre>
+      </div>
       </div>
     </div>
   );

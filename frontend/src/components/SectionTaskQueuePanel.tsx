@@ -175,23 +175,27 @@ export function SectionTaskQueuePanel({
   return (
     <section
       aria-label={`${sectionLabel} queue and history`}
-      className="flex flex-col rounded-md border border-rh-line bg-rh-surface"
+      className="rh-bento-card rh-specular flex flex-col overflow-hidden rounded-md border border-rh-line bg-rh-surface"
     >
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rh-line px-3 py-2">
-        <div className="flex items-center gap-1.5">
+        <div
+          role="tablist"
+          aria-label={`${sectionLabel} queue views`}
+          className="inline-flex items-center gap-0.5 rounded-full border border-rh-line bg-rh-bg/80 p-0.5"
+        >
           <button
             type="button"
             id={`section-tab-queue-${section}`}
             onClick={() => setTab("queue")}
-            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-[6px] px-2.5 py-1 text-xs font-medium transition-colors ${
+            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition-all duration-150 ${
               tab === "queue"
-                ? "bg-rh-primary/15 text-rh-text"
-                : "text-rh-muted hover:bg-rh-raised hover:text-rh-text"
+                ? "border border-rh-line-strong/70 bg-rh-raised text-rh-text shadow-xs"
+                : "border border-transparent text-rh-muted hover:text-rh-text"
             }`}
           >
             <ListOrdered className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Queue</span>
-            <span className="rounded-sm bg-rh-raised px-1.5 py-px text-micro tabular-nums text-rh-text">
+            <span className="rounded-full bg-rh-surface/90 px-1.5 py-px font-mono text-micro tabular-nums text-rh-text">
               {running.length + queue.length}
             </span>
           </button>
@@ -200,15 +204,15 @@ export function SectionTaskQueuePanel({
             type="button"
             id={`section-tab-history-${section}`}
             onClick={() => setTab("history")}
-            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-[6px] px-2.5 py-1 text-xs font-medium transition-colors ${
+            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition-all duration-150 ${
               tab === "history"
-                ? "bg-rh-primary/15 text-rh-text"
-                : "text-rh-muted hover:bg-rh-raised hover:text-rh-text"
+                ? "border border-rh-line-strong/70 bg-rh-raised text-rh-text shadow-xs"
+                : "border border-transparent text-rh-muted hover:text-rh-text"
             }`}
           >
             <History className="h-3.5 w-3.5" aria-hidden="true" />
             <span>History &amp; Reports</span>
-            <span className="rounded-sm bg-rh-raised px-1.5 py-px text-micro tabular-nums text-rh-text">
+            <span className="rounded-full bg-rh-surface/90 px-1.5 py-px font-mono text-micro tabular-nums text-rh-text">
               {history.length}
             </span>
           </button>
@@ -229,7 +233,7 @@ export function SectionTaskQueuePanel({
               type="button"
               id={`section-btn-batch-${section}`}
               onClick={() => setShowBatch((v) => !v)}
-              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[6px] border border-rh-line px-2 text-micro font-medium text-rh-text hover:bg-rh-raised"
+              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[6px] border border-rh-line px-2 text-micro font-medium text-rh-text transition-all duration-150 hover:border-rh-line-strong hover:bg-rh-raised active:scale-95"
               title={`Add multiple tasks to ${sectionLabel} queue`}
             >
               <ListPlus className="h-3.5 w-3.5 text-rh-primary" aria-hidden="true" />
@@ -241,10 +245,10 @@ export function SectionTaskQueuePanel({
               type="button"
               id={`section-btn-pause-${section}`}
               onClick={() => void onTogglePause(!paused)}
-              className={`inline-flex h-7 cursor-pointer items-center gap-1 rounded-[6px] border px-2 text-micro font-medium ${
+              className={`inline-flex h-7 cursor-pointer items-center gap-1 rounded-[6px] border px-2 text-micro font-medium transition-all duration-150 active:scale-95 ${
                 paused
                   ? "border-rh-cond/50 bg-rh-cond/10 text-rh-cond hover:bg-rh-cond/15"
-                  : "border-rh-line text-rh-muted hover:bg-rh-raised hover:text-rh-text"
+                  : "border-rh-line text-rh-muted hover:border-rh-line-strong hover:bg-rh-raised hover:text-rh-text"
               }`}
               title={paused ? `Resume ${sectionLabel} queue` : `Pause ${sectionLabel} queue`}
               aria-label={paused ? `Resume ${sectionLabel} queue` : `Pause ${sectionLabel} queue`}
@@ -266,7 +270,7 @@ export function SectionTaskQueuePanel({
             <button
               type="button"
               onClick={() => void handleCancelAll()}
-              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[6px] border border-rh-nogo/40 px-2 text-micro font-medium text-rh-nogo hover:bg-rh-nogo/10"
+              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[6px] border border-rh-nogo/40 px-2 text-micro font-medium text-rh-nogo transition-all duration-150 hover:bg-rh-nogo/10 active:scale-95"
               title={`Stop running and cancel all queued tasks in ${sectionLabel}`}
               aria-label={`Stop and cancel all ${sectionLabel} tasks`}
             >
@@ -278,7 +282,7 @@ export function SectionTaskQueuePanel({
             <button
               type="button"
               onClick={onRefresh}
-              className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[6px] border border-rh-line text-rh-muted hover:bg-rh-raised hover:text-rh-text"
+              className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[6px] border border-rh-line text-rh-muted transition-all duration-150 hover:border-rh-line-strong hover:bg-rh-raised hover:text-rh-text active:scale-95"
               title={`Refresh ${sectionLabel} queue and history`}
               aria-label={`Refresh ${sectionLabel} queue`}
             >
@@ -351,42 +355,61 @@ export function SectionTaskQueuePanel({
 
       {tab === "queue" ? (
         <div className={`flex flex-col gap-1.5 p-2.5 ${compact ? "max-h-60" : "max-h-80"} overflow-y-auto`}>
-          {running.map((task) => (
-            <div
-              key={task.id}
-              className="flex items-center justify-between gap-2 rounded-[6px] border border-rh-info/40 bg-rh-info/10 px-2.5 py-2 text-xs"
-            >
-              <div className="flex min-w-0 items-center gap-2">
-                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-rh-info" aria-hidden="true" />
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5">
-                    <span className="truncate font-medium text-rh-text">{task.title}</span>
-                    {task.actor === "agent" && (
-                      <span className="rounded-sm bg-rh-primary/15 px-1 text-micro font-medium text-rh-primary">
-                        Agent
-                      </span>
-                    )}
+          {running.map((task) => {
+            const startedAt = task.started_at || task.created_at;
+            const parsedStart = startedAt ? Date.parse(startedAt) : NaN;
+            const hhmm = Number.isNaN(parsedStart)
+              ? null
+              : new Date(parsedStart).toLocaleTimeString([], {
+                  hour: "2-digit",
+                  minute: "2-digit",
+                  hour12: false,
+                });
+            return (
+              <div
+                key={task.id}
+                className="flex flex-col gap-2 rounded-[6px] border border-rh-primary/35 bg-rh-primary/[0.06] px-2.5 py-2 text-xs transition-colors"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="rh-dot rh-dot--running shrink-0" aria-hidden="true" />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate font-medium text-rh-text">{task.title}</span>
+                        {task.actor === "agent" && (
+                          <span className="rounded-sm bg-rh-primary/15 px-1 text-micro font-medium text-rh-primary">
+                            Agent
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 truncate font-mono text-micro tabular-nums text-rh-muted">
+                        <span className="truncate">{task.target}</span>
+                        {hhmm && <span className="shrink-0 text-rh-faint">{hhmm}</span>}
+                      </div>
+                    </div>
                   </div>
-                  <div className="truncate font-mono text-micro text-rh-muted">{task.target}</div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <span className="rounded-full border border-rh-primary/40 bg-rh-primary/10 px-2 py-0.5 font-mono text-micro font-semibold text-rh-primary">
+                      RUNNING
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void (onStop ? onStop(task.id) : onRemove(task.id))}
+                      title="Stop running task"
+                      aria-label="Stop running task"
+                      className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-sm border border-rh-nogo/50 bg-rh-surface px-1.5 text-micro font-medium text-rh-nogo transition-all duration-150 hover:bg-rh-nogo/10 active:scale-95"
+                    >
+                      <Square className="h-2.5 w-2.5 fill-current" aria-hidden="true" />
+                      <span>Stop</span>
+                    </button>
+                  </div>
+                </div>
+                <div className="h-[2px] w-full overflow-hidden rounded-full bg-rh-line/50" aria-hidden="true">
+                  <div className="rh-progress-swept h-full w-full rounded-full bg-rh-primary" />
                 </div>
               </div>
-              <div className="flex shrink-0 items-center gap-1.5">
-                <span className="rounded-sm bg-rh-info/20 px-1.5 py-0.5 text-micro font-semibold text-rh-info">
-                  RUNNING
-                </span>
-                <button
-                  type="button"
-                  onClick={() => void (onStop ? onStop(task.id) : onRemove(task.id))}
-                  title="Stop running task"
-                  aria-label="Stop running task"
-                  className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-sm border border-rh-nogo/50 bg-rh-surface px-1.5 text-micro font-medium text-rh-nogo hover:bg-rh-nogo/10"
-                >
-                  <Square className="h-2.5 w-2.5 fill-current" aria-hidden="true" />
-                  <span>Stop</span>
-                </button>
-              </div>
-            </div>
-          ))}
+            );
+          })}
 
           {queue.length === 0 && running.length === 0 ? (
             <p className="py-3 text-center text-xs text-rh-muted">
@@ -403,13 +426,13 @@ export function SectionTaskQueuePanel({
                 onDrop={(e) => handleDrop(e, idx)}
                 onKeyDown={(e) => onRowKeyDown(e, task)}
                 aria-label={`Queued task #${idx + 1}: ${task.title}`}
-                className={`flex items-center justify-between gap-2 rounded-[6px] border bg-rh-bg px-2.5 py-1.5 text-xs focus-visible:outline-2 focus-visible:outline-rh-primary ${
+                className={`flex items-center justify-between gap-2 rounded-[6px] border bg-rh-bg px-2.5 py-1.5 text-xs transition-colors hover:border-rh-line-strong hover:bg-rh-raised/60 focus-visible:outline-2 focus-visible:outline-rh-primary ${
                   dragTaskId === task.id ? "border-rh-primary opacity-70" : "border-rh-line"
                 }`}
               >
-                <div className="flex min-w-0 items-center gap-1.5">
+                <div className="flex min-w-0 items-center gap-2">
                   <GripVertical className="h-3.5 w-3.5 shrink-0 cursor-grab text-rh-muted" aria-hidden="true" />
-                  <span className="shrink-0 rounded-sm bg-rh-raised px-1.5 py-0.5 font-mono text-micro font-semibold tabular-nums text-rh-primary">
+                  <span className="inline-flex shrink-0 items-center justify-center rounded-full border border-dashed border-rh-line-strong px-2 py-0.5 font-mono text-micro font-semibold tabular-nums text-rh-muted">
                     #{idx + 1}
                   </span>
                   <div className="min-w-0">
@@ -421,7 +444,7 @@ export function SectionTaskQueuePanel({
                         </span>
                       )}
                     </div>
-                    <div className="truncate font-mono text-micro text-rh-muted">{task.target}</div>
+                    <div className="truncate font-mono text-micro tabular-nums text-rh-muted">{task.target}</div>
                   </div>
                 </div>
 
@@ -432,7 +455,7 @@ export function SectionTaskQueuePanel({
                     onClick={() => void onReorder(task.id, "top")}
                     title="Move to top of queue"
                     aria-label="Move task to top"
-                    className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-sm border border-rh-line text-rh-muted hover:bg-rh-raised hover:text-rh-text disabled:cursor-not-allowed disabled:opacity-40"
+                    className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-sm border border-rh-line text-rh-muted transition-all duration-150 hover:border-rh-line-strong hover:bg-rh-raised hover:text-rh-text active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     <ChevronsUp className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
@@ -442,7 +465,7 @@ export function SectionTaskQueuePanel({
                     onClick={() => void onReorder(task.id, "up")}
                     title="Move up"
                     aria-label="Move task up"
-                    className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-sm border border-rh-line text-rh-muted hover:bg-rh-raised hover:text-rh-text disabled:cursor-not-allowed disabled:opacity-40"
+                    className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-sm border border-rh-line text-rh-muted transition-all duration-150 hover:border-rh-line-strong hover:bg-rh-raised hover:text-rh-text active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
@@ -452,7 +475,7 @@ export function SectionTaskQueuePanel({
                     onClick={() => void onReorder(task.id, "down")}
                     title="Move down"
                     aria-label="Move task down"
-                    className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-sm border border-rh-line text-rh-muted hover:bg-rh-raised hover:text-rh-text disabled:cursor-not-allowed disabled:opacity-40"
+                    className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-sm border border-rh-line text-rh-muted transition-all duration-150 hover:border-rh-line-strong hover:bg-rh-raised hover:text-rh-text active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
@@ -462,7 +485,7 @@ export function SectionTaskQueuePanel({
                     onClick={() => void onReorder(task.id, "bottom")}
                     title="Move to bottom of queue"
                     aria-label="Move task to bottom"
-                    className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-sm border border-rh-line text-rh-muted hover:bg-rh-raised hover:text-rh-text disabled:cursor-not-allowed disabled:opacity-40"
+                    className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-sm border border-rh-line text-rh-muted transition-all duration-150 hover:border-rh-line-strong hover:bg-rh-raised hover:text-rh-text active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     <ChevronsDown className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
@@ -471,7 +494,7 @@ export function SectionTaskQueuePanel({
                     onClick={() => void onRemove(task.id)}
                     title="Cancel and remove from queue"
                     aria-label="Cancel queued task"
-                    className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-sm border border-rh-line text-rh-muted hover:border-rh-nogo/50 hover:bg-rh-nogo/10 hover:text-rh-nogo"
+                    className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-sm border border-rh-line text-rh-muted transition-all duration-150 hover:border-rh-nogo/50 hover:bg-rh-nogo/10 hover:text-rh-nogo active:scale-95"
                   >
                     <X className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>

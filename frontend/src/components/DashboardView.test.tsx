@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, fireEvent, within } from "@testing-library/react";
 import DashboardView from "./DashboardView";
 import { apiRequest, setApiToken } from "@/lib/api";
 import { clearCache } from "@/lib/cache";
@@ -361,5 +361,226 @@ describe("DashboardView honest blanks", () => {
     expect(head?.textContent).toContain("idle");
     expect(head?.querySelector(".rh-dot--running")).toBeNull();
     expect(head?.querySelector(".rh-queued")).toBeNull();
+  });
+});
+
+describe("DashboardView Queues bento panel", () => {
+  it("renders all 5 operational sections with running, queued, idle states and Open navigation", async () => {
+    vi.mocked(apiRequest).mockImplementation(((url: string) => {
+      if (url === CACHE_KEYS.runs) return Promise.resolve({ ok: true, data: RUNS_BODY, status: 200 });
+      if (url === CACHE_KEYS.scans) return Promise.resolve({ ok: true, data: { scans: [] }, status: 200 });
+      if (url.startsWith(CACHE_KEYS.vulns)) {
+        return Promise.resolve({ ok: true, data: { count: 0, vulns: [] }, status: 200 });
+      }
+      if (url === "/api/agent/sections/overview") {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          data: {
+            sections: [
+              {
+                section: "agent_studio",
+                label: "Agent studio",
+                paused: false,
+                running: [
+                  {
+                    id: "t-1",
+                    section: "agent_studio",
+                    title: "api-gateway · wave 3",
+                    target: "http://api.local",
+                    kind: "agent",
+                    actor: "agent",
+                    sequence: 1,
+                    status: "running",
+                    created_at: iso(5),
+                  },
+                ],
+                queue: [],
+                history: [],
+              },
+              {
+                section: "scans",
+                label: "Scans",
+                paused: false,
+                running: [],
+                queue: [
+                  {
+                    id: "t-2",
+                    section: "scans",
+                    title: "repo-billing",
+                    target: "http://billing.local",
+                    kind: "scan",
+                    actor: "user",
+                    sequence: 2,
+                    status: "queued",
+                    created_at: iso(3),
+                  },
+                  {
+                    id: "t-3",
+                    section: "scans",
+                    title: "repo-auth",
+                    target: "http://auth.local",
+                    kind: "scan",
+                    actor: "user",
+                    sequence: 3,
+                    status: "queued",
+                    created_at: iso(2),
+                  },
+                ],
+                history: [],
+              },
+              {
+                section: "ui_ux",
+                label: "UI & UX",
+                paused: false,
+                running: [],
+                queue: [],
+                history: [],
+              },
+              {
+                section: "network_lab",
+                label: "Network lab",
+                paused: false,
+                running: [],
+                queue: [],
+                history: [],
+              },
+              {
+                section: "vulns",
+                label: "Vulns",
+                paused: false,
+                running: [],
+                queue: [],
+                history: [],
+              },
+            ],
+          },
+        });
+      }
+      return Promise.resolve({ ok: false, error: "not mocked", status: 0, unauthorized: false });
+    }) as unknown as typeof apiRequest);
+
+    const onOpenView = vi.fn();
+    render(<DashboardView onOpenView={onOpenView} />);
+    const queuesPanel = (await screen.findByRole("heading", { name: "Queues" })).closest("section");
+    expect(queuesPanel).toBeTruthy();
+
+    // Busy count in panel header
+    expect(queuesPanel?.textContent).toContain("1 busy");
+
+    // Agent studio: running state with pulsing dot, swept progress bar, and task title
+    const studioRow = queuesPanel?.querySelector('[data-testid="queue-row-agent_studio"]');
+    expect(studioRow?.textContent).toContain("Agent studio");
+    expect(studioRow?.textContent).toContain("1 running");
+    expect(studioRow?.textContent).toContain("api-gateway · wave 3");
+    expect(studioRow?.querySelector(".rh-dot--running")).toBeTruthy();
+    expect(studioRow?.querySelector(".rh-progress-swept")).toBeTruthy();
+
+    // Scans: queued state with dashed pill and next task title
+    const scansRow = queuesPanel?.querySelector('[data-testid="queue-row-scans"]');
+    expect(scansRow?.textContent).toContain("Scans");
+    expect(scansRow?.querySelector(".rh-queued")?.textContent).toContain("2 queued");
+    expect(scansRow?.textContent).toContain("repo-billing");
+
+    // Idle sections
+    const uiUxRow = queuesPanel?.querySelector('[data-testid="queue-row-ui_ux"]');
+    expect(uiUxRow?.textContent).toContain("UI & UX");
+    expect(uiUxRow?.textContent).toContain("idle");
+
+    const netRow = queuesPanel?.querySelector('[data-testid="queue-row-network_lab"]');
+    expect(netRow?.textContent).toContain("Network lab");
+    expect(netRow?.textContent).toContain("idle");
+
+    const vulnsRow = queuesPanel?.querySelector('[data-testid="queue-row-vulns"]');
+    expect(vulnsRow?.textContent).toContain("Vulns");
+    expect(vulnsRow?.textContent).toContain("idle");
+
+    // Navigation buttons jump directly to each section
+    const qScope = within(queuesPanel!);
+    fireEvent.click(qScope.getByRole("button", { name: "Open Agent studio" }));
+    fireEvent.click(qScope.getByRole("button", { name: "Open UI & UX" }));
+    fireEvent.click(qScope.getByRole("button", { name: "Open Scans" }));
+    fireEvent.click(qScope.getByRole("button", { name: "Open Network lab" }));
+    fireEvent.click(qScope.getByRole("button", { name: "Open Vulns" }));
+
+    expect(onOpenView).toHaveBeenCalledWith("studio");
+    expect(onOpenView).toHaveBeenCalledWith("ui_ux");
+    expect(onOpenView).toHaveBeenCalledWith("scans_history");
+    expect(onOpenView).toHaveBeenCalledWith("network_lab");
+    expect(onOpenView).toHaveBeenCalledWith("vulns");
+  });
+
+  it("falls back gracefully to idle rows when /api/agent/sections/overview returns 403", async () => {
+    vi.mocked(apiRequest).mockImplementation(((url: string) => {
+      if (url === CACHE_KEYS.runs) return Promise.resolve({ ok: true, data: RUNS_BODY, status: 200 });
+      if (url === CACHE_KEYS.scans) return Promise.resolve({ ok: true, data: { scans: [] }, status: 200 });
+      if (url.startsWith(CACHE_KEYS.vulns)) {
+        return Promise.resolve({ ok: true, data: { count: 0, vulns: [] }, status: 200 });
+      }
+      if (url === "/api/agent/sections/overview") {
+        return Promise.resolve({ ok: false, error: "Forbidden", status: 403, unauthorized: true });
+      }
+      return Promise.resolve({ ok: false, error: "not mocked", status: 0, unauthorized: false });
+    }) as unknown as typeof apiRequest);
+
+    render(<DashboardView />);
+    const queuesPanel = (await screen.findByRole("heading", { name: "Queues" })).closest("section");
+    expect(queuesPanel?.querySelectorAll('[data-testid^="queue-row-"]')).toHaveLength(5);
+    expect(queuesPanel?.textContent).toContain("5 sections");
+    expect(queuesPanel?.textContent).not.toMatch(/undefined|NaN/);
+  });
+
+  it("shows only the latest target by default and expands on View more", async () => {
+    vi.mocked(apiRequest).mockImplementation(((url: string) => {
+      if (url === CACHE_KEYS.runs) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          data: {
+            runs: [
+              {
+                id: "run-new",
+                run_id: "run-new",
+                target: "https://newest.example",
+                status: "completed",
+                started_at: iso(10),
+                finished_at: iso(5),
+                gate_verdict: "GO",
+              },
+              {
+                id: "run-old",
+                run_id: "run-old",
+                target: "https://older.example",
+                status: "completed",
+                started_at: iso(60),
+                finished_at: iso(55),
+                gate_verdict: "NO_GO",
+              },
+            ],
+          },
+        });
+      }
+      if (url === CACHE_KEYS.scans) return Promise.resolve({ ok: true, data: { scans: [] }, status: 200 });
+      if (url.startsWith(CACHE_KEYS.vulns)) {
+        return Promise.resolve({ ok: true, data: { count: 0, vulns: [] }, status: 200 });
+      }
+      return Promise.resolve({ ok: false, error: "not mocked", status: 0, unauthorized: false });
+    }) as unknown as typeof apiRequest);
+
+    render(<DashboardView />);
+    const targetsPanel = (await screen.findByRole("heading", { name: "Targets" })).closest("section");
+    expect(targetsPanel).toBeTruthy();
+
+    expect(targetsPanel?.textContent).toContain("newest.example");
+    expect(targetsPanel?.textContent).not.toContain("older.example");
+    expect(targetsPanel?.textContent).toContain("Showing 1 of 2 targets");
+
+    const tScope = within(targetsPanel!);
+    fireEvent.click(tScope.getByRole("button", { name: /^View more \(1\)$/i }));
+    expect(targetsPanel?.textContent).toContain("older.example");
+    expect(targetsPanel?.textContent).toContain("Showing 2 of 2 targets");
+
+    fireEvent.click(tScope.getAllByRole("button", { name: /^Show latest only$/i })[0]);
+    expect(targetsPanel?.textContent).not.toContain("older.example");
   });
 });

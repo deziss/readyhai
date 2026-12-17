@@ -6,7 +6,7 @@ import type {
   FocusEvent as ReactFocusEvent,
   MouseEvent as ReactMouseEvent,
 } from "react";
-import { Ban, ChevronDown, ChevronRight, FlaskConical, ListPlus, Loader2, RefreshCw, Search, ShieldCheck } from "lucide-react";
+import { Ban, ChevronDown, ChevronLeft, ChevronRight, FlaskConical, ListPlus, Loader2, RefreshCw, Search, ShieldCheck } from "lucide-react";
 import { apiRequest, notify, useApiTokenVersion } from "@/lib/api";
 import {
   activateGridCell,
@@ -123,8 +123,8 @@ const GRID_CELL_BASE_BY_NAME: Record<(typeof GRID_COLS)[number], string> = {
   first_seen: "hidden px-3 py-0 font-mono whitespace-nowrap text-rh-muted tnum lg:table-cell",
   last_seen: "hidden px-3 py-0 font-mono whitespace-nowrap text-rh-muted tnum lg:table-cell",
   occurrences: "hidden px-3 py-0 text-right font-mono text-rh-text tnum lg:table-cell",
-  actions: "px-3 py-0",
-  detail: "py-0 pl-1 pr-[var(--rh-pad-panel)] text-right",
+  actions: "sticky right-12 z-[1] bg-rh-surface/95 px-3 py-0 whitespace-nowrap backdrop-blur-xs",
+  detail: "sticky right-0 z-[1] bg-rh-surface/95 py-0 pl-1 pr-[var(--rh-pad-panel)] text-right backdrop-blur-xs",
 };
 /** Cell classes, by column index (order of GRID_COLS). */
 const GRID_CELL_BASE: string[] = GRID_COLS.map((c) => GRID_CELL_BASE_BY_NAME[c]);
@@ -479,6 +479,50 @@ export function VulnsView() {
     }
   }
 
+  async function setStatusBulk(fingerprints: string[], next: VulnStatus) {
+    if (fingerprints.length === 0) return;
+    setBusyFingerprint(fingerprints[0]);
+    setActionError(null);
+    setActionMessage(null);
+    const succeeded: string[] = [];
+    let forbidden = false;
+    let lastError: string | null = null;
+    for (const fp of fingerprints) {
+      const r = await apiRequest<{ ok?: boolean }>(`/api/vulns/${encodeURIComponent(fp)}`, {
+        method: "POST",
+        json: { status: next },
+        label: "Updating findings",
+      });
+      if (r.ok) {
+        succeeded.push(fp);
+      } else if (r.status === 403) {
+        forbidden = true;
+        break;
+      } else {
+        lastError = r.error;
+      }
+    }
+    setBusyFingerprint(null);
+    if (succeeded.length > 0) {
+      const okSet = new Set(succeeded);
+      setVulns((prev) =>
+        prev.map((v) => (okSet.has(v.fingerprint) ? { ...v, status: next } : v))
+      );
+      setSelectedFingerprints((prev) => prev.filter((fp) => !okSet.has(fp)));
+      const msg = `${succeeded.length} finding${succeeded.length === 1 ? "" : "s"} marked ${sentence(next)}.`;
+      setActionMessage(msg);
+      notify(msg, "info");
+    }
+    if (forbidden) {
+      const msg = "Changing a finding's status requires admin. Your role can view findings but not triage them.";
+      setActionError(msg);
+      notify(msg);
+    } else if (lastError && succeeded.length === 0) {
+      setActionError(lastError);
+      notify(lastError);
+    }
+  }
+
   const counts = useMemo(() => {
     const c = { open: 0, accepted: 0, forgotten: 0 };
     for (const v of vulns) {
@@ -518,6 +562,32 @@ export function VulnsView() {
     });
   }, [vulns, statusFilter, severityFilter, targetText]);
 
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
+  const totalPages = Math.max(1, Math.ceil(rows.length / pageSize));
+  const safePage = Math.max(1, Math.min(page, totalPages));
+  const pagedRows = useMemo(() => {
+    const start = (safePage - 1) * pageSize;
+    return rows.slice(start, start + pageSize);
+  }, [rows, safePage, pageSize]);
+
+  const allPageSelected =
+    pagedRows.length > 0 && pagedRows.every((r) => selectedFingerprints.includes(r.fingerprint));
+
+  function toggleSelectAllPage() {
+    const pageFps = pagedRows.map((r) => r.fingerprint);
+    if (allPageSelected) {
+      const pageSet = new Set(pageFps);
+      setSelectedFingerprints((prev) => prev.filter((fp) => !pageSet.has(fp)));
+    } else {
+      setSelectedFingerprints((prev) => {
+        const next = new Set(prev);
+        for (const fp of pageFps) next.add(fp);
+        return Array.from(next);
+      });
+    }
+  }
+
   const busy = busyFingerprint !== null || verifyingFingerprint !== null;
   const filtersActive = statusFilter !== "open" || severityFilter !== "all" || targetText.trim() !== "";
 
@@ -553,8 +623,8 @@ export function VulnsView() {
     col: GRID_COLS.indexOf("detail"),
   });
 
-  /** Rows/cols the grid currently offers: derived from the already-filtered rows. */
-  const gridShape: GridShape = { rows: rows.length, cols: GRID_COL_COUNT };
+  /** Rows/cols the grid currently offers: derived from the current page of filtered rows. */
+  const gridShape: GridShape = { rows: pagedRows.length, cols: GRID_COL_COUNT };
   /** The roving point, clamped to the current row count (filters can shrink the grid). */
   const activePoint = clampGridPoint(gridFocus, gridShape);
 
@@ -601,7 +671,7 @@ export function VulnsView() {
     const key = event.key;
     const cell = cellOf(point.row, point.col);
     const shape: GridShape = {
-      rows: rows.length,
+      rows: pagedRows.length,
       cols: GRID_COL_COUNT,
       // Below lg, four columns are display:none. Left/Right step over those so focus never
       // lands on a cell a sighted keyboard user cannot see.
@@ -979,6 +1049,68 @@ export function VulnsView() {
                 </span>
               </>
             }
+            actions={
+              <div className="flex flex-wrap items-center gap-1.5">
+                {selectedFingerprints.length > 0 && (
+                  <span className={`${COUNT_CHIP} text-rh-text`}>
+                    {selectedFingerprints.length} selected
+                  </span>
+                )}
+                {templates.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={busy || selectedFingerprints.length < 2}
+                    onClick={() => void handleQueueVerification()}
+                    title={
+                      selectedFingerprints.length < 2
+                        ? "Select 2 or more findings to run bulk actions"
+                        : `Queue verification for ${selectedFingerprints.length} selected findings`
+                    }
+                    className={`${BTN_GHOST} min-h-8 px-2.5 py-1`}
+                  >
+                    <FlaskConical className="h-3.5 w-3.5" aria-hidden="true" />
+                    Verify selected
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={busy || selectedFingerprints.length < 2}
+                  onClick={() => void setStatusBulk(selectedFingerprints, "accepted")}
+                  title={
+                    selectedFingerprints.length < 2
+                      ? "Select 2 or more findings to run bulk actions"
+                      : `Accept ${selectedFingerprints.length} selected findings`
+                  }
+                  className={`${BTN_GHOST} min-h-8 px-2.5 py-1`}
+                >
+                  Accept selected
+                </button>
+                <button
+                  type="button"
+                  disabled={busy || selectedFingerprints.length < 2}
+                  onClick={() => void setStatusBulk(selectedFingerprints, "forgotten")}
+                  title={
+                    selectedFingerprints.length < 2
+                      ? "Select 2 or more findings to run bulk actions"
+                      : `Forget ${selectedFingerprints.length} selected findings`
+                  }
+                  className={`${BTN_GHOST} min-h-8 px-2.5 py-1`}
+                >
+                  <Ban className="h-3.5 w-3.5" aria-hidden="true" />
+                  Forget selected
+                </button>
+                {selectedFingerprints.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedFingerprints([])}
+                    className={`${BTN_GHOST} min-h-8 px-2 py-1`}
+                    title="Clear selection"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            }
             flush
           >
             <div className="overflow-x-auto">
@@ -990,7 +1122,7 @@ export function VulnsView() {
                 ref={gridRef}
                 role="grid"
                 aria-label="Findings. Use arrow keys to move between rows and columns, Home and End for the first and last finding, Enter to open a finding's detail."
-                aria-rowcount={rows.length + 1}
+                aria-rowcount={pagedRows.length + 1}
                 aria-multiselectable
                 onKeyDown={handleGridKeyDown}
                 onMouseDown={handleGridCellMouseDown}
@@ -1004,7 +1136,14 @@ export function VulnsView() {
                     className="border-b border-rh-line text-rh-muted"
                   >
                     <th role="columnheader" scope="col" className={`${TH} w-8 pl-[var(--rh-pad-panel)]`}>
-                      <span className="sr-only">Select</span>
+                      <input
+                        type="checkbox"
+                        tabIndex={-1}
+                        aria-label="Select all findings on this page"
+                        checked={allPageSelected}
+                        onChange={toggleSelectAllPage}
+                        className="h-4 w-4 accent-rh-primary cursor-pointer align-middle"
+                      />
                     </th>
                     {/* Verdict-relevant columns come first (comp 02 3-second rule): severity,
                         triage status, verification, then the reading context. */}
@@ -1035,10 +1174,10 @@ export function VulnsView() {
                     <th role="columnheader" scope="col" className={`${TH} hidden text-right lg:table-cell`}>
                       Occurrences
                     </th>
-                    <th role="columnheader" scope="col" className={TH}>
+                    <th role="columnheader" scope="col" className={`${TH} sticky right-12 z-[2] bg-rh-surface/95 backdrop-blur-xs`}>
                       Actions
                     </th>
-                    <th role="columnheader" scope="col" className={`${TH} w-12 pr-[var(--rh-pad-panel)]`}>
+                    <th role="columnheader" scope="col" className={`${TH} sticky right-0 z-[2] w-12 bg-rh-surface/95 pr-[var(--rh-pad-panel)] backdrop-blur-xs`}>
                       <span className="sr-only">Detail</span>
                     </th>
                   </tr>
@@ -1046,7 +1185,7 @@ export function VulnsView() {
                 {/* aria-live=off: the list is re-fetched on a timer and after every action,
                     and a grid that re-announces itself while you are navigating it is useless. */}
                 <tbody aria-live="off">
-                  {rows.map((v, rowIndex) => {
+                  {pagedRows.map((v, rowIndex) => {
                     const rowBusy = busy;
                     const vTone = verificationTone(String(v.verification));
                     const template = applicableTemplates[v.fingerprint];
@@ -1088,7 +1227,7 @@ export function VulnsView() {
                       "aria-colindex": colIndex + 1,
                       "aria-label": `${GRID_CELL_LABEL[colIndex]}: ${findingTitle}. Finding ${
                         rowIndex + 1
-                      } of ${rows.length}.`,
+                      } of ${pagedRows.length}.`,
                       // Row rhythm and typography stay exactly as before: padding comes from
                       // `tr.rh-density-row > td`, the ring from the global :focus-visible rule.
                       className: `rh-density-row align-top ${GRID_CELL_BASE[colIndex] ?? ""}`.trim(),
@@ -1104,7 +1243,7 @@ export function VulnsView() {
                             String(v.severity).toLowerCase()
                           )}, status ${sentence(String(v.status).toLowerCase())}, finding ${
                             rowIndex + 1
-                          } of ${rows.length}.`}
+                          } of ${pagedRows.length}.`}
                           className="rh-density-row border-b border-rh-line/50 align-top transition-colors last:border-0 hover:bg-rh-hover/50"
                         >
                           <td {...cellProps(0)}>
@@ -1178,14 +1317,14 @@ export function VulnsView() {
                           <td {...cellProps(4)}>
                             {/* min-w-0 + truncate: a long title may never blow out its column. */}
                             <span
-                              className="block max-w-[22rem] min-w-0 truncate font-medium text-rh-text"
+                              className="block max-w-[14rem] xl:max-w-[17rem] min-w-0 truncate font-medium text-rh-text"
                               title={v.title || v.rule || "Untitled finding"}
                             >
                               {v.title || v.rule || "Untitled finding"}
                             </span>
                             {v.message && (
                               <span
-                                className="block max-w-[22rem] min-w-0 truncate text-rh-muted"
+                                className="block max-w-[14rem] xl:max-w-[17rem] min-w-0 truncate text-rh-muted"
                                 title={v.message}
                               >
                                 {v.message}
@@ -1204,14 +1343,14 @@ export function VulnsView() {
                           </td>
                           <td {...cellProps(5)}>
                             <span
-                              className="block max-w-[14rem] min-w-0 truncate font-mono text-rh-text"
+                              className="block max-w-[10rem] xl:max-w-[12rem] min-w-0 truncate font-mono text-rh-text"
                               title={v.target || "—"}
                             >
                               {v.target || "—"}
                             </span>
                             {v.resource && (
                               <span
-                                className="block max-w-[14rem] min-w-0 truncate font-mono text-rh-muted"
+                                className="block max-w-[10rem] xl:max-w-[12rem] min-w-0 truncate font-mono text-rh-muted"
                                 title={v.resource}
                               >
                                 {v.resource}
@@ -1219,7 +1358,7 @@ export function VulnsView() {
                             )}
                           </td>
                           <td {...cellProps(6)}>
-                            <span className="block max-w-[14rem] min-w-0 truncate" title={v.rule}>
+                            <span className="block max-w-[9rem] xl:max-w-[11rem] min-w-0 truncate" title={v.rule}>
                               {v.rule || "—"}
                             </span>
                           </td>
@@ -1227,7 +1366,7 @@ export function VulnsView() {
                           <td {...cellProps(8)}>{formatTs(v.last_seen)}</td>
                           <td {...cellProps(9)}>{v.occurrences}</td>
                           <td {...cellProps(10)}>
-                            <div className="flex flex-wrap items-center gap-1.5">
+                            <div className="flex items-center gap-1 whitespace-nowrap">
                               {template && (
                                 <button
                                   type="button"
@@ -1314,6 +1453,62 @@ export function VulnsView() {
                 </tbody>
               </table>
             </div>
+            {rows.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-rh-line px-[var(--rh-pad-panel)] py-2.5 text-xs text-rh-muted">
+                <div className="flex items-center gap-3 tabular-nums">
+                  <span>
+                    Showing{" "}
+                    <span className="font-semibold text-rh-text">
+                      {(safePage - 1) * pageSize + 1}–{Math.min(safePage * pageSize, rows.length)}
+                    </span>{" "}
+                    of <span className="font-semibold text-rh-text">{rows.length}</span> findings
+                  </span>
+                  <label className="inline-flex items-center gap-1.5">
+                    <span>Rows</span>
+                    <select
+                      aria-label="Rows per page"
+                      value={pageSize}
+                      onChange={(e) => {
+                        setPageSize(Number(e.target.value));
+                        setPage(1);
+                      }}
+                      className={`rounded-[6px] border border-rh-line bg-rh-bg px-2 py-1 text-xs text-rh-text ${FOCUS}`}
+                    >
+                      {[10, 25, 50, 100].map((size) => (
+                        <option key={size} value={size}>
+                          {size}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+                <div className="flex items-center gap-1.5 tabular-nums">
+                  <button
+                    type="button"
+                    disabled={safePage <= 1}
+                    onClick={() => setPage((p) => Math.max(1, p - 1))}
+                    className={`${BTN_GHOST} min-h-8 px-2 py-1`}
+                    aria-label="Previous page"
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                    Prev
+                  </button>
+                  <span className="px-2 text-xs font-medium text-rh-text">
+                    Page {safePage} of {totalPages}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={safePage >= totalPages}
+                    onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                    className={`${BTN_GHOST} min-h-8 px-2 py-1`}
+                    aria-label="Next page"
+                  >
+                    Next
+                    <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+            )}
           </Panel>
         )}
 

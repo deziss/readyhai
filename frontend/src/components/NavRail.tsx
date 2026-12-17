@@ -42,7 +42,7 @@ interface NavRailProps {
 // Height comes from .rh-nav-item (shared with the palette rows), which owns the 44px touch floor
 // at phone width. Everything else stays a utility so the type-scale and density prefs apply.
 const ITEM_BASE =
-  "rh-nav-item relative flex w-full items-center gap-2.5 rounded-md px-2.5 text-ui font-medium text-rh-muted transition-colors hover:bg-rh-raised hover:text-rh-text focus-visible:outline-2 focus-visible:outline-rh-primary [--rh-focus-offset:-2px]";
+  "rh-nav-item rh-tactile relative flex w-full items-center gap-2.5 rounded-md px-2.5 text-ui font-medium text-rh-muted hover:bg-rh-raised hover:text-rh-text focus-visible:outline-2 focus-visible:outline-rh-primary [--rh-focus-offset:-2px]";
 
 function Badge({ count, label }: { count: number; label: string }) {
   if (count <= 0) return null;
@@ -80,9 +80,12 @@ function NavButton({
       title={collapsed ? item.label : undefined}
       className={`${ITEM_BASE} ${active ? "bg-rh-primary/12 text-rh-text" : ""}`}
     >
-      {active && (
-        <span className="absolute left-0 top-1/2 h-4 w-[3px] -translate-y-1/2 rounded-r-sm bg-rh-primary" aria-hidden="true" />
-      )}
+      <span
+        className={`absolute left-0 top-1/2 w-[3px] -translate-y-1/2 rounded-r-sm bg-rh-primary transition-all duration-150 ${
+          active ? "h-4 opacity-100" : "h-0 opacity-0"
+        }`}
+        aria-hidden="true"
+      />
       <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
       {/* sr-only when collapsed: the accessible name survives, and the title carries the hint. */}
       <span className={`truncate ${collapsed ? "sr-only" : ""}`}>{item.label}</span>
@@ -145,7 +148,13 @@ export function NavRail({
     if (view === "vulns") return <Badge count={vulnsCount} label="open findings" />;
     if (view === "scans_history") return <Badge count={scansCount} label="scans" />;
     if (view === "studio" && runningAgentTasks > 0)
-      return <span className="ml-auto h-2 w-2 shrink-0 animate-pulse rounded-full bg-rh-cond" title="Agent is running" aria-label="Agent is running" />;
+      return (
+        <span
+          className="rh-live-ring ml-auto h-2 w-2 shrink-0 rounded-full bg-rh-cond [--rh-live-ring-color:var(--rh-cond)]"
+          title="Agent is running"
+          aria-label="Agent is running"
+        />
+      );
     return null;
   };
 
@@ -166,7 +175,7 @@ export function NavRail({
       {/* Brand: mark only when collapsed, per the spec's icon rail. */}
       <div className={`flex h-14 shrink-0 items-center gap-2.5 border-b border-rh-line ${collapsedEffective ? "justify-center px-2" : "px-3"}`}>
         <span
-          className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-md border border-rh-line bg-rh-raised"
+          className="rh-specular flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-md border border-rh-line bg-rh-raised transition-[border-color,box-shadow] duration-150 hover:border-rh-line-strong hover:shadow-[0_0_12px_color-mix(in_oklab,var(--rh-primary)_18%,transparent)]"
           aria-hidden="true"
         >
           {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -175,8 +184,8 @@ export function NavRail({
         {/* Always rendered; collapsed hides via sr-only. Conditional text nodes would mismatch
             on hydration when the stored rail state differs from the server-rendered default. */}
         <span className={`min-w-0 leading-tight ${collapsedEffective ? "sr-only" : ""}`}>
-          <span className="block truncate text-[15px] font-semibold text-rh-text">ReadyHai</span>
-          <span className="block truncate text-micro text-rh-muted">QA and release readiness</span>
+          <span className="block truncate text-lg font-bold tracking-tight text-rh-text">ReadyHai</span>
+          <span className="block truncate text-[11px] font-medium text-rh-muted">QA and release readiness</span>
         </span>
       </div>
 

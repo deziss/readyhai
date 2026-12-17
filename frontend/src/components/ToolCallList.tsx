@@ -255,7 +255,7 @@ export function ToolCallList({ stages, verdict = null, stats }: ToolCallListProp
   return (
     <section
       aria-labelledby={titleId}
-      className="flex flex-none flex-col gap-3 rounded-md border border-rh-line bg-rh-surface p-4"
+      className="rh-bento-card rh-specular flex flex-none flex-col gap-2 rounded-md border border-rh-line bg-rh-surface p-2.5"
     >
       <div className="flex min-h-6 flex-wrap items-center gap-x-2 gap-y-1">
         <h2 id={titleId} className="shrink-0 text-sm font-semibold text-rh-text">
@@ -310,13 +310,13 @@ export function ToolCallList({ stages, verdict = null, stats }: ToolCallListProp
                 <span className="min-w-0 truncate">{stage.label}</span>
                 {kind ? <span className="shrink-0 font-mono text-micro font-normal text-rh-faint">{kind}</span> : null}
               </span>
-              <span className={`${CHIP_BASE} ${stage.status === "standby" ? "rh-queued" : TONE_CHIP[view.tone]}`}>
+              <span className={`${CHIP_BASE} col-span-2 px-1.5 py-0 text-micro ${stage.status === "standby" ? "rh-queued" : TONE_CHIP[view.tone]}`}>
                 {stage.status === "running" ? <span className="rh-dot rh-dot--running" aria-hidden="true" /> : null}
                 {view.text}
               </span>
               {stage.status === "running" ? (
                 /* Indeterminate: no station reports a total, so this only says "in flight". */
-                <span className="rh-bar opacity-45" aria-hidden="true">
+                <span className="rh-bar col-span-2 opacity-45" aria-hidden="true">
                   <span className="rh-bar__fill rh-bar__fill--anim block w-full" />
                 </span>
               ) : null}
@@ -331,7 +331,7 @@ export function ToolCallList({ stages, verdict = null, stats }: ToolCallListProp
         role="region"
         aria-label="Stage details"
         aria-live="polite"
-        className="h-20 overflow-y-auto rounded-sm border sm:h-16 border-rh-line bg-rh-bg px-3 py-2"
+        className="h-12 overflow-y-auto rounded-sm border border-rh-line bg-rh-bg px-2.5 py-1.5 text-xs sm:h-11"
       >
         {selectedStage && selectedView ? (
           <>

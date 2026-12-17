@@ -40,7 +40,7 @@ export function Panel({
 }: PanelProps) {
   return (
     <section
-      className={`flex min-h-0 flex-col overflow-hidden rounded-md border border-rh-line bg-rh-surface ${className}`}
+      className={`rh-bento-card flex min-h-0 flex-col overflow-hidden rounded-md border border-rh-line bg-rh-surface ${className}`}
     >
       <header className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-rh-line px-[var(--rh-pad-panel)] py-2">
         <h2 className="text-ui font-semibold tracking-[-0.01em] text-rh-text">{title}</h2>

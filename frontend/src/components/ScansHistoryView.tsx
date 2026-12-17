@@ -752,7 +752,7 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
 
         {/* Scan inspector */}
         <div className="flex-1 flex flex-col bg-rh-bg min-h-0 min-w-0 overflow-y-auto">
-          <div className="px-6 pt-5 pb-2 max-w-6xl w-full mx-auto space-y-3 shrink-0">
+          <div className="px-6 pt-5 pb-2 w-full space-y-3 shrink-0">
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -838,7 +838,7 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
             </div>
           ) : isLoadingDetail && !selectedScanDetail ? (
             // Designed loading state for the inspector: skeleton blocks, not a centred spinner.
-            <div className="p-6 max-w-6xl w-full mx-auto space-y-3" role="status" aria-label="Loading scan detail">
+            <div className="p-6 w-full space-y-3" role="status" aria-label="Loading scan detail">
               <span className="sr-only">Loading scan detail</span>
               <span className="rh-skeleton block h-3.5 w-[42%]" />
               <span className="rh-skeleton block h-5 w-[58%]" />
@@ -852,7 +852,7 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
               <span className="rh-skeleton block h-3 w-[55%]" />
             </div>
           ) : detailError && !selectedScanDetail ? (
-            <div className="p-6 max-w-6xl w-full mx-auto" role="alert">
+            <div className="p-6 w-full" role="alert">
               <div className="rh-empty">
                 <p className="rh-rowmsg font-semibold text-sm">Could not load this scan</p>
                 <p className="rh-empty__detail break-words">{detailError}</p>
@@ -860,38 +860,44 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
               </div>
             </div>
           ) : selectedScanDetail ? (
-            <div className="p-6 space-y-5 max-w-6xl w-full mx-auto">
-              {/* Summary panel */}
-              <div className="p-5 rounded-[10px] bg-rh-surface border border-rh-line">
-                <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-                  <div className="space-y-1.5 min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="rh-type">{sentence(selectedScanDetail.target.kind || "repo")} audit</span>
-                      <span className="rh-type">Profile {selectedScanDetail.profile}</span>
-                      <span className="text-xs text-rh-muted">
-                        ID: <span className="font-mono tabular-nums">{selectedScanDetail.id}</span>
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => handleCopy(selectedScanDetail.id, "id")}
-                        className={`min-h-11 min-w-11 inline-flex items-center justify-center text-rh-muted hover:text-rh-text cursor-pointer p-1 rounded-[6px] ${focusRing}`}
-                        title="Copy session ID"
-                        aria-label="Copy session ID"
-                      >
-                        {copiedId === "id" ? (
-                          <Check className="w-3.5 h-3.5 text-rh-go" aria-hidden="true" />
-                        ) : (
-                          <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                        )}
-                      </button>
+            <div className="p-4 sm:p-5 space-y-4 w-full">
+              {/* Unified Summary Card */}
+              <div className="rounded-[10px] bg-rh-surface border border-rh-line rh-glass rh-specular overflow-hidden">
+                <div className="p-4 sm:p-5 grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                  <div className="lg:col-span-7 space-y-2 min-w-0">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="rh-type">{sentence(selectedScanDetail.target.kind || "repo")} audit</span>
+                        <span className="rh-type">Profile {selectedScanDetail.profile}</span>
+                        <span className="inline-flex items-center gap-1 text-xs text-rh-muted">
+                          ID: <span className="font-mono tabular-nums">{selectedScanDetail.id}</span>
+                          <button
+                            type="button"
+                            onClick={() => handleCopy(selectedScanDetail.id, "id")}
+                            className={`inline-flex items-center justify-center text-rh-muted hover:text-rh-text cursor-pointer p-1 rounded-[6px] ${focusRing}`}
+                            title="Copy session ID"
+                            aria-label="Copy session ID"
+                          >
+                            {copiedId === "id" ? (
+                              <Check className="w-3.5 h-3.5 text-rh-go" aria-hidden="true" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                            )}
+                          </button>
+                        </span>
+                      </div>
+                      <div className="shrink-0 flex items-center gap-2">
+                        <span className="text-xs text-rh-muted">Verdict:</span>
+                        {summaryChip(selectedScanDetail.verdict, sentence(String(selectedScanDetail.verdict).toLowerCase()) || "Unknown")}
+                      </div>
                     </div>
 
-                    <h2 className="text-lg font-semibold text-rh-text break-all flex items-center gap-2">
+                    <h2 className="text-lg font-semibold text-rh-text break-all flex items-center gap-2 flex-wrap">
                       <span className="font-mono text-base">{selectedScanDetail.target.raw}</span>
                       <button
                         type="button"
                         onClick={() => handleCopy(selectedScanDetail.target.raw, "target")}
-                        className={`min-h-11 min-w-11 inline-flex items-center justify-center text-rh-muted hover:text-rh-text cursor-pointer p-1 rounded-[6px] shrink-0 ${focusRing}`}
+                        className={`inline-flex items-center justify-center text-rh-muted hover:text-rh-text cursor-pointer p-1 rounded-[6px] shrink-0 ${focusRing}`}
                         title="Copy target URL"
                         aria-label="Copy target URL"
                       >
@@ -912,150 +918,137 @@ export function ScansHistoryView({ onSelectTarget }: ScansHistoryViewProps) {
                       )}
                     </h2>
 
-                    {/* Timestamps: mono tabular value, human age in the row, absolute stamp in the title. */}
-                    <div className="pt-1 max-w-md">
-                      <div className="rh-kv">
-                        <span className="rh-kv__k shrink-0">Started</span>
-                        <span className="rh-kv__v">
-                          {selectedScanDetail.started ? absoluteWord(selectedScanDetail.started) : "not recorded"}
-                          <span className="text-rh-muted">
-                            {selectedScanDetail.started
-                              ? ` · ${formatAge(nowMs - (isoMs(selectedScanDetail.started) ?? nowMs))}`
-                              : ""}
-                          </span>
+                    <div className="flex items-center gap-1.5 flex-wrap pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setShowHtmlModal(true)}
+                        className={`flex items-center gap-1.5 px-2.5 py-1 rounded-[6px] bg-rh-primary hover:bg-rh-primary-hover text-rh-bg text-xs font-semibold transition-colors cursor-pointer ${focusRing}`}
+                      >
+                        <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        View HTML report
+                      </button>
+
+                      <ReportButton
+                        path={`/api/scans/${selectedScanDetail.id}/report/sarif`}
+                        mode="download"
+                        filename={`readyhai-${selectedScanDetail.id}.sarif`}
+                        className={`flex items-center gap-1.5 px-2.5 py-1 rounded-[6px] bg-rh-raised hover:bg-rh-line text-rh-text text-xs font-medium transition-colors cursor-pointer ${focusRing}`}
+                      >
+                        <Download className="w-3.5 h-3.5 text-rh-muted" aria-hidden="true" />
+                        SARIF 2.1.0
+                      </ReportButton>
+
+                      <ReportButton
+                        path={`/api/scans/${selectedScanDetail.id}/report/json`}
+                        mode="download"
+                        filename={`readyhai-${selectedScanDetail.id}.json`}
+                        className={`flex items-center gap-1.5 px-2.5 py-1 rounded-[6px] bg-rh-raised hover:bg-rh-line text-rh-text text-xs font-medium transition-colors cursor-pointer ${focusRing}`}
+                      >
+                        <Download className="w-3.5 h-3.5 text-rh-muted" aria-hidden="true" />
+                        JSON
+                      </ReportButton>
+
+                      <ReportButton
+                        path={`/api/scans/${selectedScanDetail.id}/report/junit`}
+                        mode="download"
+                        filename={`readyhai-${selectedScanDetail.id}.junit.xml`}
+                        className={`flex items-center gap-1.5 px-2.5 py-1 rounded-[6px] bg-rh-raised hover:bg-rh-line text-rh-text text-xs font-medium transition-colors cursor-pointer ${focusRing}`}
+                      >
+                        <Download className="w-3.5 h-3.5 text-rh-muted" aria-hidden="true" />
+                        JUnit XML
+                      </ReportButton>
+
+                      <ReportButton
+                        path={`/api/scans/${selectedScanDetail.id}/report/html`}
+                        mode="tab"
+                        className={`p-1 rounded-[6px] bg-rh-raised hover:bg-rh-line text-rh-muted hover:text-rh-text transition-colors cursor-pointer ${focusRing}`}
+                        title="Open HTML report in a new tab"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" aria-label="Open HTML report in a new tab" />
+                      </ReportButton>
+                    </div>
+
+                    {selectedScanDetail.reasons && selectedScanDetail.reasons.length > 0 && (
+                      <ul
+                        aria-label="Verdict reasons"
+                        className="flex max-h-28 flex-col gap-0.5 overflow-y-auto pt-1 text-xs leading-relaxed text-rh-cond break-words"
+                      >
+                        {selectedScanDetail.reasons.map((reason, idx) => (
+                          <li key={idx} className="break-all sm:break-words">
+                            • {reason}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+
+                  {/* Timestamps: mono tabular value, human age in the row, absolute stamp in the title. */}
+                  <div className="lg:col-span-5 min-w-0 lg:border-l lg:border-rh-line lg:pl-4">
+                    <div className="rh-kv">
+                      <span className="rh-kv__k shrink-0">Started</span>
+                      <span className="rh-kv__v">
+                        {selectedScanDetail.started ? absoluteWord(selectedScanDetail.started) : "not recorded"}
+                        <span className="text-rh-muted">
+                          {selectedScanDetail.started
+                            ? ` · ${formatAge(nowMs - (isoMs(selectedScanDetail.started) ?? nowMs))}`
+                            : ""}
                         </span>
-                      </div>
-                      <div className="rh-kv">
-                        <span className="rh-kv__k shrink-0">Finished</span>
-                        <span className="rh-kv__v">
-                          {selectedScanDetail.finished
-                            ? `${absoluteWord(selectedScanDetail.finished)} · ${formatAge(
-                                nowMs - (isoMs(selectedScanDetail.finished) ?? nowMs)
-                              )}`
-                            : "not finished yet"}
-                        </span>
-                      </div>
-                      <div className="rh-kv">
-                        <span className="rh-kv__k shrink-0">Duration</span>
-                        <span className="rh-kv__v">
-                          {durationWord(elapsedMs(selectedScanDetail.started, selectedScanDetail.finished))}
-                        </span>
-                      </div>
+                      </span>
+                    </div>
+                    <div className="rh-kv">
+                      <span className="rh-kv__k shrink-0">Finished</span>
+                      <span className="rh-kv__v">
+                        {selectedScanDetail.finished
+                          ? `${absoluteWord(selectedScanDetail.finished)} · ${formatAge(
+                              nowMs - (isoMs(selectedScanDetail.finished) ?? nowMs)
+                            )}`
+                          : "not finished yet"}
+                      </span>
+                    </div>
+                    <div className="rh-kv">
+                      <span className="rh-kv__k shrink-0">Duration</span>
+                      <span className="rh-kv__v">
+                        {durationWord(elapsedMs(selectedScanDetail.started, selectedScanDetail.finished))}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* KPI strip */}
+                <div className="border-t border-rh-line grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-rh-line">
+                  <div className="px-4 py-3 sm:px-5">
+                    <div className="text-xs text-rh-muted">Total findings</div>
+                    <div className="text-2xl font-semibold text-rh-text mt-1 tabular-nums">
+                      {selectedScanDetail.findings?.length || 0}
+                    </div>
+                    <div className="text-xs text-rh-muted mt-0.5">Identified defects</div>
+                  </div>
+
+                  <div className="px-4 py-3 sm:px-5">
+                    <div className="text-xs text-rh-muted">Critical / hard fails</div>
+                    <div className={`text-2xl font-semibold mt-1 tabular-nums ${criticalCount > 0 ? "text-rh-nogo" : "text-rh-go"}`}>
+                      {criticalCount}
+                    </div>
+                    <div className="text-xs text-rh-muted mt-0.5">Gate blockers</div>
+                  </div>
+
+                  <div className="px-4 py-3 sm:px-5">
+                    <div className="text-xs text-rh-muted">Security checks</div>
+                    <div className="text-2xl font-semibold text-rh-text mt-1 tabular-nums">
+                      {selectedScanDetail.checks?.length || 0}
+                    </div>
+                    <div className="text-xs text-rh-muted mt-0.5 tabular-nums">
+                      {selectedScanDetail.checks?.filter((c) => c.status.state === "passed").length || 0} passed
                     </div>
                   </div>
 
-                  <div className="shrink-0 flex items-center gap-2 self-start">
-                    <span className="text-xs text-rh-muted">Verdict:</span>
-                    {summaryChip(selectedScanDetail.verdict, sentence(String(selectedScanDetail.verdict).toLowerCase()) || "Unknown")}
+                  <div className="px-4 py-3 sm:px-5">
+                    <div className="text-xs text-rh-muted">Categories scanned</div>
+                    <div className="text-2xl font-semibold text-rh-text mt-1 tabular-nums">
+                      {selectedScanDetail.categories?.length || availableCategories.length || 0}
+                    </div>
+                    <div className="text-xs text-rh-muted mt-0.5">SAST, secrets, dependencies</div>
                   </div>
-                </div>
-
-                {selectedScanDetail.reasons && selectedScanDetail.reasons.length > 0 && (
-                  <ul
-                    aria-label="Verdict reasons"
-                    className="mt-4 flex max-h-44 flex-col gap-1.5 overflow-y-auto rounded-[6px] border border-rh-cond/30 bg-rh-cond/10 px-3 py-2.5 text-xs leading-relaxed text-rh-cond break-words"
-                  >
-                    {selectedScanDetail.reasons.map((reason, idx) => (
-                      <li key={idx} className="break-all sm:break-words">
-                        • {reason}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-
-                {/* Generated reports */}
-                <div className="mt-5 pt-4 border-t border-rh-line flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-2">
-                    <FileText className="w-4 h-4 text-rh-muted" aria-hidden="true" />
-                    <span className="text-xs font-semibold text-rh-text">Generated reports</span>
-                  </div>
-
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <button
-                      type="button"
-                      onClick={() => setShowHtmlModal(true)}
-                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] bg-rh-primary hover:bg-rh-primary-hover text-rh-bg text-xs font-semibold transition-colors cursor-pointer ${focusRing}`}
-                    >
-                      <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
-                      View HTML report
-                    </button>
-
-                    <ReportButton
-                      path={`/api/scans/${selectedScanDetail.id}/report/sarif`}
-                      mode="download"
-                      filename={`readyhai-${selectedScanDetail.id}.sarif`}
-                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] bg-rh-raised hover:bg-rh-line text-rh-text text-xs font-medium transition-colors cursor-pointer ${focusRing}`}
-                    >
-                      <Download className="w-3.5 h-3.5 text-rh-muted" aria-hidden="true" />
-                      SARIF 2.1.0
-                    </ReportButton>
-
-                    <ReportButton
-                      path={`/api/scans/${selectedScanDetail.id}/report/json`}
-                      mode="download"
-                      filename={`readyhai-${selectedScanDetail.id}.json`}
-                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] bg-rh-raised hover:bg-rh-line text-rh-text text-xs font-medium transition-colors cursor-pointer ${focusRing}`}
-                    >
-                      <Download className="w-3.5 h-3.5 text-rh-muted" aria-hidden="true" />
-                      JSON
-                    </ReportButton>
-
-                    <ReportButton
-                      path={`/api/scans/${selectedScanDetail.id}/report/junit`}
-                      mode="download"
-                      filename={`readyhai-${selectedScanDetail.id}.junit.xml`}
-                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] bg-rh-raised hover:bg-rh-line text-rh-text text-xs font-medium transition-colors cursor-pointer ${focusRing}`}
-                    >
-                      <Download className="w-3.5 h-3.5 text-rh-muted" aria-hidden="true" />
-                      JUnit XML
-                    </ReportButton>
-
-                    <ReportButton
-                      path={`/api/scans/${selectedScanDetail.id}/report/html`}
-                      mode="tab"
-                      className={`p-1.5 rounded-[6px] bg-rh-raised hover:bg-rh-line text-rh-muted hover:text-rh-text transition-colors cursor-pointer ${focusRing}`}
-                      title="Open HTML report in a new tab"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" aria-label="Open HTML report in a new tab" />
-                    </ReportButton>
-                  </div>
-                </div>
-              </div>
-
-              {/* KPI cards */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
-                <div className="p-3.5 rounded-[10px] bg-rh-surface border border-rh-line">
-                  <div className="text-xs text-rh-muted">Total findings</div>
-                  <div className="text-2xl font-semibold text-rh-text mt-1 tabular-nums">
-                    {selectedScanDetail.findings?.length || 0}
-                  </div>
-                  <div className="text-xs text-rh-muted mt-0.5">Identified defects</div>
-                </div>
-
-                <div className="p-3.5 rounded-[10px] bg-rh-surface border border-rh-line">
-                  <div className="text-xs text-rh-muted">Critical / hard fails</div>
-                  <div className={`text-2xl font-semibold mt-1 tabular-nums ${criticalCount > 0 ? "text-rh-nogo" : "text-rh-go"}`}>
-                    {criticalCount}
-                  </div>
-                  <div className="text-xs text-rh-muted mt-0.5">Gate blockers</div>
-                </div>
-
-                <div className="p-3.5 rounded-[10px] bg-rh-surface border border-rh-line">
-                  <div className="text-xs text-rh-muted">Security checks</div>
-                  <div className="text-2xl font-semibold text-rh-text mt-1 tabular-nums">
-                    {selectedScanDetail.checks?.length || 0}
-                  </div>
-                  <div className="text-xs text-rh-muted mt-0.5 tabular-nums">
-                    {selectedScanDetail.checks?.filter((c) => c.status.state === "passed").length || 0} passed
-                  </div>
-                </div>
-
-                <div className="p-3.5 rounded-[10px] bg-rh-surface border border-rh-line">
-                  <div className="text-xs text-rh-muted">Categories scanned</div>
-                  <div className="text-2xl font-semibold text-rh-text mt-1 tabular-nums">
-                    {selectedScanDetail.categories?.length || availableCategories.length || 0}
-                  </div>
-                  <div className="text-xs text-rh-muted mt-0.5">SAST, secrets, dependencies</div>
                 </div>
               </div>
 

@@ -26,8 +26,8 @@ const FOCUS = "focus-visible:outline-2 focus-visible:outline-rh-primary";
 const INPUT =
   "px-3 py-1.5 min-h-11 sm:min-h-0 rounded-sm bg-rh-bg border border-rh-line text-[16px] sm:text-xs text-rh-text placeholder:text-rh-muted transition-colors hover:border-rh-line-strong focus-visible:border-rh-primary " +
   FOCUS;
-const BTN_GHOST = `inline-flex min-h-11 sm:min-h-0 items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-sm border border-rh-line bg-transparent text-rh-muted text-xs font-medium transition-colors hover:bg-rh-hover hover:text-rh-text cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS}`;
-const BTN_PRIMARY = `inline-flex min-h-11 sm:min-h-0 items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-sm bg-rh-primary hover:bg-rh-primary-hover active:scale-[0.98] text-rh-bg text-xs font-semibold transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS}`;
+const BTN_GHOST = `inline-flex min-h-11 sm:min-h-9 items-center justify-center gap-1.5 px-3 py-1.5 rounded-[6px] border border-rh-line bg-transparent text-rh-muted text-xs font-medium transition-colors hover:bg-rh-hover hover:text-rh-text cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS}`;
+const BTN_PRIMARY = `inline-flex min-h-11 sm:min-h-9 items-center justify-center gap-1.5 px-3 py-1.5 rounded-[6px] bg-rh-primary hover:bg-rh-primary-hover active:scale-[0.98] text-rh-on-primary text-xs font-semibold transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS}`;
 const BTN_DANGER = `inline-flex min-h-11 sm:min-h-0 items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-sm border border-rh-nogo/60 bg-transparent text-rh-nogo hover:bg-rh-nogo/10 text-xs font-medium transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS}`;
 /**
  * Small status pill: 22px, fully round, word always present (colour never carries it alone). No
@@ -684,30 +684,163 @@ export function SettingsView({ onBackToStudio }: SettingsViewProps) {
 
       {/* Body */}
       <div className="flex-1 min-h-0 overflow-y-auto p-4 lg:p-6">
-        {/*
-          Browser preferences sit above the server document on purpose: they need no backend, so
-          they must stay reachable when the settings file is missing or unreadable.
-        */}
-        <div className="mx-auto mb-4 flex w-full max-w-4xl flex-col gap-4">
-          <AppearanceSettings />
-        </div>
+        <div className="grid w-full grid-cols-1 items-start gap-4 xl:grid-cols-12">
+          {/*
+            Browser preferences sit alongside/above the server document on purpose: they need no backend, so
+            they must stay reachable when the settings file is missing or unreadable.
+          */}
+          <div className="flex w-full flex-col gap-4 xl:col-span-5">
+            <AppearanceSettings />
+            {doc && (
+              <Panel
+                title="Access control (RBAC)"
+                hint="Read-only view of the server RBAC status. Editing rbac.toml requires access to the server."
+              >
+                {rbacLoading && !rbac && !rbacDenied && !rbacError ? (
+                  <Skeleton rows={4} />
+                ) : rbacDenied ? (
+                  <p className={`${MUTED_NOTE} min-w-0 max-w-prose`}>
+                    RBAC details require admin. Your role can see settings but not keys.
+                  </p>
+                ) : rbacError ? (
+                  <p role="alert" className="rh-rowmsg max-w-full min-w-0 overflow-wrap-anywhere">
+                    {rbacError}
+                  </p>
+                ) : rbac ? (
+                  <div className="flex flex-col gap-3">
+                    {/* Read-only permission summary: same kv idiom as the file card above. */}
+                    <div className="flex flex-col">
+                      <div className="rh-kv flex-wrap">
+                        <span className="rh-kv__k">Status</span>
+                        <span className="inline-flex min-w-0 items-center justify-end gap-2">
+                          <span
+                            className={`rh-dot ${rbac.enabled ? "rh-dot--go" : ""}`}
+                            aria-hidden="true"
+                          />
+                          <span
+                            className={CHIP + (rbac.enabled ? " bg-rh-go/15 text-rh-go" : " bg-rh-raised text-rh-muted")}
+                          >
+                            {rbac.enabled ? "RBAC enabled" : "RBAC disabled"}
+                          </span>
+                        </span>
+                      </div>
+                      <div className="rh-kv flex-wrap">
+                        <span className="rh-kv__k">Mode</span>
+                        <span className={KV_V}>{rbac.mode}</span>
+                      </div>
+                      <div className="rh-kv flex-wrap">
+                        <span className="rh-kv__k">File</span>
+                        {rbac.file ? (
+                          <span className={KV_V}>{rbac.file}</span>
+                        ) : (
+                          // Never set: an em dash with the reason, not "not configured" in prose.
+                          <span className="rh-ne max-w-full">
+                            <span className="rh-ne__value" aria-hidden="true">
+                              —
+                            </span>
+                            <span className="rh-ne__caption break-words">not configured</span>
+                          </span>
+                        )}
+                      </div>
+                      {rbac.boot_admin ? (
+                        <div className="rh-kv flex-wrap">
+                          <span className="rh-kv__k">Boot admin</span>
+                          <span className="inline-flex min-w-0 items-center justify-end gap-2">
+                            <span className="rh-dot rh-dot--cond" aria-hidden="true" />
+                            <span
+                              className={CHIP + " bg-rh-cond/15 text-rh-cond"}
+                              title="A bootstrap admin route is active on this server"
+                            >
+                              boot admin enabled
+                            </span>
+                          </span>
+                        </div>
+                      ) : null}
+                      {(["viewer", "operator", "admin"] as const).map((role) => (
+                        <div key={role} className="rh-kv flex-wrap">
+                          <span className="rh-kv__k">{role} keys</span>
+                          <span className="flex w-24 min-w-0 items-center justify-end gap-2 sm:w-32">
+                            {/* Share of the registered keys; a bar per role so the roster reads as a
+                                distribution instead of three loose numbers. */}
+                            <span className="rh-bar flex-1" role="presentation" aria-hidden="true">
+                              <span
+                                className="rh-bar__fill"
+                                style={{
+                                  width: `${
+                                    totalKeys ? (rbac.counts[role] / totalKeys) * 100 : 0
+                                  }%`,
+                                }}
+                              />
+                            </span>
+                            <span className={KV_V}>{rbac.counts[role]}</span>
+                          </span>
+                        </div>
+                      ))}
+                    </div>
 
-        {loading && !doc ? (
-          <Panel
-            title="Server settings"
-            hint="Loading the settings document, the checks list and the RBAC status."
-            className="mx-auto w-full max-w-4xl"
-          >
-            <Skeleton rows={5} />
-          </Panel>
-        ) : loadError && !doc ? (
-          <Panel title="Server settings" className="mx-auto w-full max-w-4xl">
-            <p role="alert" className="rh-rowmsg max-w-full min-w-0 overflow-wrap-anywhere">
-              {loadError}
-            </p>
-          </Panel>
-        ) : doc ? (
-          <div className="mx-auto flex w-full max-w-4xl flex-col gap-4">
+                    {rbac.keys.length === 0 ? (
+                      <EmptyState
+                        title="No API keys are registered."
+                        detail="The RBAC file this server loaded contains no keys, so only the boot admin route can write."
+                      />
+                    ) : (
+                      /* Scrolling inside the panel keeps a long fingerprint from widening the page. */
+                      <div className="overflow-x-auto">
+                        <table className="w-full min-w-[420px] text-left text-xs">
+                          <thead>
+                            <tr className="border-b border-rh-line text-rh-muted">
+                              <th className={TH}>Name</th>
+                              <th className={TH}>Role</th>
+                              <th className={TH}>Fingerprint</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {rbac.keys.map((k) => (
+                              <tr key={`${k.name}-${k.fingerprint}`} className={ROW}>
+                                <td className={`${CELL} min-w-0 break-words text-rh-text`}>{k.name}</td>
+                                <td className={CELL}>
+                                  <span className={`${CHIP} bg-rh-raised text-rh-muted`}>{k.role}</span>
+                                </td>
+                                <td className={`${CELL} min-w-0 break-words font-mono text-rh-muted`}>{k.fingerprint}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+
+                    <p className={`${MUTED_NOTE} min-w-0 max-w-prose`}>
+                      Read-only here: edit rbac.toml on the server and restart it to change keys.
+                    </p>
+                  </div>
+                ) : (
+                  <span className="rh-ne max-w-full">
+                    <span className="rh-ne__value" aria-hidden="true">
+                      —
+                    </span>
+                    <span className="rh-ne__caption break-words">RBAC status unavailable.</span>
+                  </span>
+                )}
+              </Panel>
+            )}
+          </div>
+
+          {loading && !doc ? (
+            <Panel
+              title="Server settings"
+              hint="Loading the settings document, the checks list and the RBAC status."
+              className="w-full xl:col-span-7"
+            >
+              <Skeleton rows={5} />
+            </Panel>
+          ) : loadError && !doc ? (
+            <Panel title="Server settings" className="w-full xl:col-span-7">
+              <p role="alert" className="rh-rowmsg max-w-full min-w-0 overflow-wrap-anywhere">
+                {loadError}
+              </p>
+            </Panel>
+          ) : doc ? (
+            <div className="flex w-full flex-col gap-4 xl:col-span-7">
             {/* File status: read-only facts, so they are kv rows rather than a prose line. */}
             <Panel
               title="Settings file"
@@ -1130,144 +1263,13 @@ export function SettingsView({ onBackToStudio }: SettingsViewProps) {
               </div>
             </Panel>
 
-            {/* Section 3: Access control (RBAC) */}
-            <Panel
-              title="Access control (RBAC)"
-              hint="Read-only view of the server RBAC status. Editing rbac.toml requires access to the server."
-            >
-              {rbacLoading && !rbac && !rbacDenied && !rbacError ? (
-                <Skeleton rows={4} />
-              ) : rbacDenied ? (
-                <p className={`${MUTED_NOTE} min-w-0 max-w-prose`}>
-                  RBAC details require admin. Your role can see settings but not keys.
-                </p>
-              ) : rbacError ? (
-                <p role="alert" className="rh-rowmsg max-w-full min-w-0 overflow-wrap-anywhere">
-                  {rbacError}
-                </p>
-              ) : rbac ? (
-                <div className="flex flex-col gap-3">
-                  {/* Read-only permission summary: same kv idiom as the file card above. */}
-                  <div className="flex flex-col">
-                    <div className="rh-kv flex-wrap">
-                      <span className="rh-kv__k">Status</span>
-                      <span className="inline-flex min-w-0 items-center justify-end gap-2">
-                        <span
-                          className={`rh-dot ${rbac.enabled ? "rh-dot--go" : ""}`}
-                          aria-hidden="true"
-                        />
-                        <span
-                          className={CHIP + (rbac.enabled ? " bg-rh-go/15 text-rh-go" : " bg-rh-raised text-rh-muted")}
-                        >
-                          {rbac.enabled ? "RBAC enabled" : "RBAC disabled"}
-                        </span>
-                      </span>
-                    </div>
-                    <div className="rh-kv flex-wrap">
-                      <span className="rh-kv__k">Mode</span>
-                      <span className={KV_V}>{rbac.mode}</span>
-                    </div>
-                    <div className="rh-kv flex-wrap">
-                      <span className="rh-kv__k">File</span>
-                      {rbac.file ? (
-                        <span className={KV_V}>{rbac.file}</span>
-                      ) : (
-                        // Never set: an em dash with the reason, not "not configured" in prose.
-                        <span className="rh-ne max-w-full">
-                          <span className="rh-ne__value" aria-hidden="true">
-                            —
-                          </span>
-                          <span className="rh-ne__caption break-words">not configured</span>
-                        </span>
-                      )}
-                    </div>
-                    {rbac.boot_admin ? (
-                      <div className="rh-kv flex-wrap">
-                        <span className="rh-kv__k">Boot admin</span>
-                        <span className="inline-flex min-w-0 items-center justify-end gap-2">
-                          <span className="rh-dot rh-dot--cond" aria-hidden="true" />
-                          <span
-                            className={CHIP + " bg-rh-cond/15 text-rh-cond"}
-                            title="A bootstrap admin route is active on this server"
-                          >
-                            boot admin enabled
-                          </span>
-                        </span>
-                      </div>
-                    ) : null}
-                    {(["viewer", "operator", "admin"] as const).map((role) => (
-                      <div key={role} className="rh-kv flex-wrap">
-                        <span className="rh-kv__k">{role} keys</span>
-                        <span className="flex w-24 min-w-0 items-center justify-end gap-2 sm:w-32">
-                          {/* Share of the registered keys; a bar per role so the roster reads as a
-                              distribution instead of three loose numbers. */}
-                          <span className="rh-bar flex-1" role="presentation" aria-hidden="true">
-                            <span
-                              className="rh-bar__fill"
-                              style={{
-                                width: `${
-                                  totalKeys ? (rbac.counts[role] / totalKeys) * 100 : 0
-                                }%`,
-                              }}
-                            />
-                          </span>
-                          <span className={KV_V}>{rbac.counts[role]}</span>
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-
-                  {rbac.keys.length === 0 ? (
-                    <EmptyState
-                      title="No API keys are registered."
-                      detail="The RBAC file this server loaded contains no keys, so only the boot admin route can write."
-                    />
-                  ) : (
-                    /* Scrolling inside the panel keeps a long fingerprint from widening the page. */
-                    <div className="overflow-x-auto">
-                      <table className="w-full min-w-[420px] text-left text-xs">
-                        <thead>
-                          <tr className="border-b border-rh-line text-rh-muted">
-                            <th className={TH}>Name</th>
-                            <th className={TH}>Role</th>
-                            <th className={TH}>Fingerprint</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {rbac.keys.map((k) => (
-                            <tr key={`${k.name}-${k.fingerprint}`} className={ROW}>
-                              <td className={`${CELL} min-w-0 break-words text-rh-text`}>{k.name}</td>
-                              <td className={CELL}>
-                                <span className={`${CHIP} bg-rh-raised text-rh-muted`}>{k.role}</span>
-                              </td>
-                              <td className={`${CELL} min-w-0 break-words font-mono text-rh-muted`}>{k.fingerprint}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-
-                  <p className={`${MUTED_NOTE} min-w-0 max-w-prose`}>
-                    Read-only here: edit rbac.toml on the server and restart it to change keys.
-                  </p>
-                </div>
-              ) : (
-                <span className="rh-ne max-w-full">
-                  <span className="rh-ne__value" aria-hidden="true">
-                    —
-                  </span>
-                  <span className="rh-ne__caption break-words">RBAC status unavailable.</span>
-                </span>
-              )}
-            </Panel>
-
             <div className="flex items-start gap-2 text-xs text-rh-muted">
               <SlidersHorizontal className="mt-0.5 w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span className="min-w-0 break-words">Changes stay local until Save writes the whole document with PUT /api/settings.</span>
             </div>
           </div>
         ) : null}
+        </div>
       </div>
     </div>
   );

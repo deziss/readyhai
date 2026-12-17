@@ -41,11 +41,11 @@ export function ViewSubbar({
     countLabel ?? `${count} ${countNoun}${count === 1 ? "" : "s"}`;
 
   return (
-    <div className="flex min-h-11 shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-rh-line bg-rh-surface px-6 py-2 text-xs text-rh-muted">
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
-        {Icon ? <Icon className="h-4 w-4 shrink-0 text-rh-muted" aria-hidden="true" /> : null}
-        <h2 className="text-sm font-semibold tracking-[-0.01em] text-rh-text">{title}</h2>
-        {description ? <span className="min-w-0 truncate">{description}</span> : null}
+    <div className="flex min-h-11 shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-rh-line bg-rh-surface px-6 py-2.5 text-xs text-rh-muted">
+      <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+        {Icon ? <Icon className="h-5 w-5 shrink-0 text-rh-primary" aria-hidden="true" /> : null}
+        <h2 className="text-base font-bold tracking-[-0.015em] text-rh-text">{title}</h2>
+        {description ? <span className="min-w-0 truncate text-[13px] text-rh-muted">{description}</span> : null}
         {hasCount ? (
           <span className="rounded-[6px] bg-rh-raised px-2 py-0.5 text-xs font-medium tabular-nums text-rh-text">
             {label}

@@ -179,7 +179,7 @@ export default function Home() {
   }, [toggleRail]);
 
   // Studio Form state
-  const [target, setTarget] = useState("https://app-prod.nuhire.in/");
+  const [target, setTarget] = useState("https://example.com");
   const [specUrl, setSpecUrl] = useState("");
   const [directives, setDirectives] = useState("Strict QA and verify resilience, contracts, and authz");
   const [profile, setProfile] = useState("standard");
@@ -858,7 +858,7 @@ export default function Home() {
           and scrolls inside its own panel. min-h-0 is lg-only on purpose: on a grid item in a
           fixed-height grid it would let the stacked rows shrink and overlap.
         */}
-        <main className="relative mx-auto grid min-h-0 w-full max-w-[1920px] flex-1 grid-cols-1 gap-4 overflow-y-auto p-4 lg:grid-cols-12 lg:grid-rows-1 lg:overflow-hidden">
+        <main className="relative grid min-h-0 w-full flex-1 grid-cols-1 gap-4 overflow-y-auto p-4 lg:grid-cols-12 lg:grid-rows-1 lg:overflow-hidden">
           {/* Left: command center. Mode tabs pinned top, Run agent pinned bottom, controls scroll between. */}
           <div className="flex flex-col lg:col-span-5 lg:min-h-0 lg:overflow-y-auto">
             <div className="flex flex-col lg:min-h-[24rem] lg:flex-1 lg:[&>*]:min-h-0 lg:[&>*]:flex-1">
@@ -905,16 +905,31 @@ export default function Home() {
                 execute: testCases.length > 0 ? `${testCases.length} cases` : undefined,
               }}
             />
-            <RunBudgetsStrip
-              isRunning={isRunning}
-              maxSteps={maxSteps}
-              modelTier={modelTier}
-              thinking={thinking}
-              thinkingBudget={thinkingBudget}
-              directivesBytes={directivesByteLength(directives)}
-              startedAt={launchStartedAt}
-              caseCount={testCases.length}
-            />
+            <div
+              className={
+                activeView === "studio"
+                  ? "grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch"
+                  : undefined
+              }
+            >
+              <div className={activeView === "studio" ? "xl:col-span-5 [&>*]:h-full" : undefined}>
+                <RunBudgetsStrip
+                  isRunning={isRunning}
+                  maxSteps={maxSteps}
+                  modelTier={modelTier}
+                  thinking={thinking}
+                  thinkingBudget={thinkingBudget}
+                  directivesBytes={directivesByteLength(directives)}
+                  startedAt={launchStartedAt}
+                  caseCount={testCases.length}
+                />
+              </div>
+              {activeView === "studio" && (
+                <div className="xl:col-span-7 [&>*]:h-full">
+                  <AgentAllSectionsPanel defaultTarget={target} />
+                </div>
+              )}
+            </div>
 
             {evidenceLedger && (
               <ApprovalCard
@@ -944,8 +959,6 @@ export default function Home() {
               defaultKind="agent_run"
               compact
             />
-
-            {activeView === "studio" && <AgentAllSectionsPanel defaultTarget={target} />}
 
             {/* SideCanvas fills its parent (h-full), so this wrapper gives it a definite height. */}
             <div className="flex min-h-[28rem] flex-1 flex-col lg:min-h-[24rem] [&>*]:min-h-0 [&>*]:flex-1">

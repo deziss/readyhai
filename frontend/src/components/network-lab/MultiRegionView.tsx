@@ -143,7 +143,8 @@ export function MultiRegionView({
 
       {/* Regional cards — one column at phone width so the kv rows keep their room */}
       {multiRegionReport ? (
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 md:gap-4">
+        <div className={multiRegionReport.regions.length === 1 ? "grid grid-cols-1 gap-4 lg:grid-cols-2 items-stretch" : "space-y-4"}>
+          <div className={multiRegionReport.regions.length === 1 ? "grid grid-cols-1" : "grid grid-cols-1 gap-3 md:grid-cols-2 md:gap-4"}>
           {multiRegionReport.regions.map((reg) => (
             <div key={reg.region_id} className={`${PANEL} space-y-3`}>
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rh-line pb-2.5">
@@ -224,6 +225,28 @@ export function MultiRegionView({
               </p>
             </div>
           ))}
+          </div>
+          {/* Agent verdict — placed beside the single region card when only 1 host was measured */}
+          <div className="space-y-3 rounded-[10px] border border-rh-line bg-rh-surface p-4 lg:p-5">
+            <Eyebrow icon={<BrainCircuit className="h-4 w-4" />}>
+              Agent verdict and routing insights
+            </Eyebrow>
+            <p className="rounded-[6px] border border-rh-line bg-rh-bg p-3 text-xs leading-relaxed text-rh-text overflow-wrap-anywhere">
+              {multiRegionReport.agent_verdict}
+            </p>
+            {multiRegionReport.recommendations.length > 0 && (
+              <div className="space-y-1.5 pt-2">
+                <Eyebrow>Recommended optimizations</Eyebrow>
+                <ol className="list-decimal space-y-1.5 pl-5 text-xs text-rh-text">
+                  {multiRegionReport.recommendations.map((rec, idx) => (
+                    <li key={idx} className="min-w-0 leading-relaxed overflow-wrap-anywhere">
+                      {rec}
+                    </li>
+                  ))}
+                </ol>
+              </div>
+            )}
+          </div>
         </div>
       ) : (
         <div className="space-y-3 rounded-[10px] border border-dashed border-rh-line bg-rh-surface p-6 text-center lg:p-8">
@@ -241,30 +264,6 @@ export function MultiRegionView({
           >
             {isMultiRegionRunning ? "Probing global nodes..." : "Run 4-region edge probe"}
           </button>
-        </div>
-      )}
-
-      {/* Agent verdict */}
-      {multiRegionReport && (
-        <div className="space-y-3 rounded-[10px] border border-rh-line bg-rh-surface p-4 lg:p-5">
-          <Eyebrow icon={<BrainCircuit className="h-4 w-4" />}>
-            Agent verdict and routing insights
-          </Eyebrow>
-          <p className="rounded-[6px] border border-rh-line bg-rh-bg p-3 text-xs leading-relaxed text-rh-text overflow-wrap-anywhere">
-            {multiRegionReport.agent_verdict}
-          </p>
-          {multiRegionReport.recommendations.length > 0 && (
-            <div className="space-y-1.5 pt-2">
-              <Eyebrow>Recommended optimizations</Eyebrow>
-              <ol className="list-decimal space-y-1.5 pl-5 text-xs text-rh-text">
-                {multiRegionReport.recommendations.map((rec, idx) => (
-                  <li key={idx} className="min-w-0 leading-relaxed overflow-wrap-anywhere">
-                    {rec}
-                  </li>
-                ))}
-              </ol>
-            </div>
-          )}
         </div>
       )}
     </div>

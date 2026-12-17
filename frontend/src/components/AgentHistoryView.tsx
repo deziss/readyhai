@@ -88,7 +88,7 @@ function absoluteWord(iso: string | undefined | null): string {
 const FOCUS = "focus-visible:outline-2 focus-visible:outline-rh-primary";
 const INPUT =
   "w-full px-3 py-1.5 rounded-[6px] bg-rh-bg border border-rh-line text-xs text-rh-text placeholder:text-rh-muted focus:outline-none focus-visible:border-rh-primary focus-visible:ring-1 focus-visible:ring-rh-primary";
-const BTN_SECONDARY = `inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[6px] bg-rh-raised hover:bg-rh-line text-rh-text text-xs font-medium transition-colors cursor-pointer ${FOCUS}`;
+const BTN_SECONDARY = `inline-flex min-h-9 items-center gap-1.5 px-3 py-1.5 rounded-[6px] bg-rh-raised hover:bg-rh-line text-rh-text text-xs font-medium transition-colors cursor-pointer ${FOCUS}`;
 
 const VERDICT_FILTER_LABEL = {
   ALL: "All",
@@ -725,7 +725,7 @@ export function AgentHistoryView({ onLoadRunInStudio, onRetestCase, onBackToStud
               </div>
             </div>
           ) : !selectedRun && detailError ? (
-            <div className="p-6 max-w-6xl w-full mx-auto" role="alert">
+            <div className="p-6 w-full" role="alert">
               <div className="rh-empty">
                 <p className="rh-rowmsg font-semibold">Could not load this run</p>
                 <p className="rh-empty__detail break-words">{detailError}</p>
@@ -734,7 +734,7 @@ export function AgentHistoryView({ onLoadRunInStudio, onRetestCase, onBackToStud
             </div>
           ) : !selectedRun ? (
             // Designed loading state for the inspector: skeleton blocks, not a centred spinner.
-            <div className="p-6 max-w-6xl w-full mx-auto space-y-3" role="status" aria-label="Loading run details">
+            <div className="p-6 w-full space-y-3" role="status" aria-label="Loading run details">
               <span className="sr-only">Loading run details...</span>
               <div className="flex gap-2">
                 <span className="rh-skeleton h-5 w-24 rounded-full" />
@@ -750,16 +750,31 @@ export function AgentHistoryView({ onLoadRunInStudio, onRetestCase, onBackToStud
               </div>
             </div>
           ) : (
-            <div className="p-6 space-y-5 max-w-6xl w-full mx-auto">
-              {/* Hero */}
-              <div className="p-5 rounded-[10px] bg-rh-surface border border-rh-line">
-                <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
-                  <div className="space-y-2 min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <RunStatusBadge status={selectedRun.status} />
-                      {!selectedActive && <VerdictBadge verdict={selectedVerdict} />}
-                      <span className="rh-type">4-agent QA swarm</span>
-                      <span className="rh-type">Profile {selectedRun.profile || "unknown"}</span>
+            <div className="p-4 sm:p-5 space-y-4 w-full">
+              {/* Unified Run Summary Card */}
+              <div className="rounded-[10px] bg-rh-surface border border-rh-line rh-glass rh-specular overflow-hidden">
+                {/* Hero + Metadata */}
+                <div className="p-4 sm:p-5 grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                  <div className="lg:col-span-7 space-y-2 min-w-0">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <RunStatusBadge status={selectedRun.status} />
+                        {!selectedActive && <VerdictBadge verdict={selectedVerdict} />}
+                        <span className="rh-type">4-agent QA swarm</span>
+                        <span className="rh-type">Profile {selectedRun.profile || "unknown"}</span>
+                      </div>
+                      {selectedActive && (
+                        <button
+                          type="button"
+                          onClick={() => handleCancel(selectedId)}
+                          disabled={selectedCancelPending}
+                          className={`px-3 py-1.5 rounded-[6px] bg-rh-cond/15 hover:bg-rh-cond/25 text-rh-cond text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 disabled:opacity-50 disabled:cursor-not-allowed ${FOCUS}`}
+                          title="Stop this run at its next step; it keeps what it already did"
+                        >
+                          <Ban className="w-3.5 h-3.5" aria-hidden="true" />
+                          {selectedCancelPending ? "Cancelling..." : "Cancel run"}
+                        </button>
+                      )}
                     </div>
 
                     <h3 className="text-lg font-semibold text-rh-text break-all flex items-center gap-2 font-mono">
@@ -767,7 +782,7 @@ export function AgentHistoryView({ onLoadRunInStudio, onRetestCase, onBackToStud
                       <button
                         type="button"
                         onClick={() => handleCopy(selectedRun.target ?? "", "target")}
-                        className={`text-rh-muted hover:text-rh-text cursor-pointer p-1 rounded-[6px] ${FOCUS}`}
+                        className={`text-rh-muted hover:text-rh-text cursor-pointer p-1 rounded-[6px] shrink-0 ${FOCUS}`}
                         title="Copy target URL"
                         aria-label="Copy target URL"
                       >
@@ -775,242 +790,187 @@ export function AgentHistoryView({ onLoadRunInStudio, onRetestCase, onBackToStud
                       </button>
                     </h3>
 
-                    <div className="max-w-xl">
-                      <div className="rh-kv">
-                        <span className="rh-kv__k shrink-0">Run ID</span>
-                        <span className="rh-kv__v flex items-center gap-1 justify-end">
-                          <span className="break-all">{selectedRun.id}</span>
-                          <button
-                            type="button"
-                            onClick={() => handleCopy(selectedId, "id")}
-                            className={`text-rh-muted hover:text-rh-text cursor-pointer p-1 rounded-[6px] shrink-0 ${FOCUS}`}
-                            title="Copy run ID"
-                            aria-label="Copy run ID"
-                          >
-                            {copiedId === "id" ? <Check className="w-3.5 h-3.5 text-rh-go" aria-hidden="true" /> : <Copy className="w-3.5 h-3.5" aria-hidden="true" />}
-                          </button>
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      <div
+                        className="inline-flex items-center gap-1.5 rounded-sm border border-rh-line bg-rh-bg px-2 py-0.5 text-[11px]"
+                        title={
+                          selectedRun.requester_ip
+                            ? selectedRun.allowlist_guidance ||
+                              "Allowlist this IP on your target firewall, AWS security group or Cloudflare WAF if you are testing a private network."
+                            : "No requester IP was recorded for this run."
+                        }
+                      >
+                        <Globe className="h-3 w-3 shrink-0 text-rh-muted" aria-hidden="true" />
+                        <span className="shrink-0 text-rh-muted">Requester egress IP:</span>
+                        <span className="font-mono font-semibold text-rh-text">
+                          {selectedRun.requester_ip || "unknown"}
                         </span>
-                      </div>
-                      <div className="rh-kv">
-                        <span className="rh-kv__k shrink-0">Started</span>
-                        <span className="rh-kv__v" title={absoluteWord(selectedRun.started_at)}>
-                          {selectedRun.started_at
-                            ? `${absoluteWord(selectedRun.started_at)} · ${formatAge(nowMs - (isoMs(selectedRun.started_at) ?? nowMs))}`
-                            : "not recorded"}
-                        </span>
-                      </div>
-                      <div className="rh-kv">
-                        <span className="rh-kv__k shrink-0">Model</span>
-                        <span className="rh-kv__v">
-                          <span className="inline-flex items-center gap-1.5 justify-end">
-                            <Cpu className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                            {selectedRun.model || "model not reported"} · {selectedRun.provider || "provider not reported"}
+                        {selectedRun.requester_ip_type && (
+                          <span className="rounded bg-rh-raised px-1.5 py-px text-[10px] text-rh-muted">
+                            {selectedRun.requester_ip_type}
                           </span>
-                        </span>
+                        )}
+                        <button
+                          type="button"
+                          disabled={!selectedRun.requester_ip}
+                          onClick={() => handleCopy(selectedRun.requester_ip ?? "", "ip")}
+                          className={`inline-flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded-sm text-rh-muted transition-colors hover:bg-rh-raised hover:text-rh-text disabled:cursor-not-allowed disabled:opacity-40 ${FOCUS}`}
+                          title={copiedId === "ip" ? "Copied IP" : "Copy the requester egress IP for firewall allowlisting"}
+                          aria-label="Copy requester egress IP"
+                        >
+                          {copiedId === "ip" ? <Check className="h-3 w-3 text-rh-go" aria-hidden="true" /> : <Copy className="h-3 w-3" aria-hidden="true" />}
+                        </button>
                       </div>
                     </div>
                   </div>
-                  {selectedActive && (
-                    <button
-                      type="button"
-                      onClick={() => handleCancel(selectedId)}
-                      disabled={selectedCancelPending}
-                      className={`px-3 py-1.5 rounded-[6px] bg-rh-cond/15 hover:bg-rh-cond/25 text-rh-cond text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 disabled:opacity-50 disabled:cursor-not-allowed ${FOCUS}`}
-                      title="Stop this run at its next step; it keeps what it already did"
-                    >
-                      <Ban className="w-3.5 h-3.5" aria-hidden="true" />
-                      {selectedCancelPending ? "Cancelling..." : "Cancel run"}
-                    </button>
-                  )}
-                </div>
-              </div>
 
-              {selectedActive && (
-                <div className="p-3 rounded-[10px] bg-rh-info/15 border-l-2 border-rh-info text-xs text-rh-text" role="status">
-                  This run is still running. The list refreshes every few seconds; the gate verdict appears when it finishes.
-                </div>
-              )}
-              {selectedLifecycle === "cancelled" && (
-                <div className="p-3 rounded-[10px] bg-rh-cond/15 border-l-2 border-rh-cond text-xs text-rh-text" role="status">
-                  This run was cancelled before it finished. The cases and defects below are partial and no gate decision was made.
-                  {selectedRun.error ? ` ${selectedRun.error}` : ""}
-                </div>
-              )}
-              {selectedLifecycle === "failed" && (
-                <div className="p-3 rounded-[10px] bg-rh-nogo/15 border-l-2 border-rh-nogo text-xs text-rh-text break-words" role="alert">
-                  <p className="rh-rowmsg">
-                    {selectedRun.error ? (
-                      <>
-                        failed: <code>{selectedRun.error}</code>
-                      </>
-                    ) : (
-                      <>failed: <code>the backend gave no reason</code></>
-                    )}
-                  </p>
-                  <p className="mt-1">Any results below are partial.</p>
-                </div>
-              )}
-
-              {/* Requester egress IP / allowlist */}
-              <div className="p-3.5 rounded-[10px] bg-rh-surface border border-rh-line flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="w-8 h-8 rounded-[6px] bg-rh-raised flex items-center justify-center text-rh-muted shrink-0" aria-hidden="true">
-                    <Globe className="w-4 h-4" />
-                  </div>
-                  <div>
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-xs font-semibold text-rh-muted">Requester egress public IP</span>
-                      <span className="text-xs font-semibold text-rh-text bg-rh-bg px-2 py-0.5 rounded-[6px] border border-rh-line font-mono">
-                        {selectedRun.requester_ip || "unknown"}
+                  <div className="lg:col-span-5 min-w-0 lg:border-l lg:border-rh-line lg:pl-4">
+                    <div className="rh-kv">
+                      <span className="rh-kv__k shrink-0">Run ID</span>
+                      <span className="rh-kv__v flex items-center gap-1 justify-end min-w-0">
+                        <span className="truncate">{selectedRun.id}</span>
+                        <button
+                          type="button"
+                          onClick={() => handleCopy(selectedId, "id")}
+                          className={`text-rh-muted hover:text-rh-text cursor-pointer p-1 rounded-[6px] shrink-0 ${FOCUS}`}
+                          title="Copy run ID"
+                          aria-label="Copy run ID"
+                        >
+                          {copiedId === "id" ? <Check className="w-3.5 h-3.5 text-rh-go" aria-hidden="true" /> : <Copy className="w-3.5 h-3.5" aria-hidden="true" />}
+                        </button>
                       </span>
-                      {selectedRun.requester_ip_type && (
-                        <span className="text-xs px-1.5 py-0.5 rounded-[6px] bg-rh-raised text-rh-muted">
-                          {selectedRun.requester_ip_type}
-                        </span>
-                      )}
                     </div>
-                    <p className="text-xs text-rh-muted mt-1">
-                      {selectedRun.requester_ip
-                        ? selectedRun.allowlist_guidance ||
-                          "Allowlist this IP on your target firewall, AWS security group or Cloudflare WAF if you are testing a private network."
-                        : "No requester IP was recorded for this run."}
-                    </p>
+                    <div className="rh-kv">
+                      <span className="rh-kv__k shrink-0">Started</span>
+                      <span className="rh-kv__v" title={absoluteWord(selectedRun.started_at)}>
+                        {selectedRun.started_at
+                          ? `${absoluteWord(selectedRun.started_at)} · ${formatAge(nowMs - (isoMs(selectedRun.started_at) ?? nowMs))}`
+                          : "not recorded"}
+                      </span>
+                    </div>
+                    <div className="rh-kv">
+                      <span className="rh-kv__k shrink-0">Model</span>
+                      <span className="rh-kv__v">
+                        <span className="inline-flex items-center gap-1.5 justify-end">
+                          <Cpu className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          {selectedRun.model || "model not reported"} · {selectedRun.provider || "provider not reported"}
+                        </span>
+                      </span>
+                    </div>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  disabled={!selectedRun.requester_ip}
-                  onClick={() => handleCopy(selectedRun.requester_ip ?? "", "ip")}
-                  className={`${BTN_SECONDARY} shrink-0 disabled:opacity-40 disabled:cursor-not-allowed`}
-                  title="Copy the requester egress IP for firewall allowlisting"
-                >
-                  {copiedId === "ip" ? <Check className="w-3.5 h-3.5 text-rh-go" aria-hidden="true" /> : <Copy className="w-3.5 h-3.5" aria-hidden="true" />}
-                  {copiedId === "ip" ? "Copied IP" : "Copy IP"}
-                </button>
-              </div>
 
-              {/* Reports and exports */}
-              <div className="p-3.5 rounded-[10px] bg-rh-surface border border-rh-line flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2">
-                  <FileText className="w-4 h-4 text-rh-muted" aria-hidden="true" />
-                  <span className="text-xs font-semibold text-rh-text">Reports and exports</span>
-                </div>
+                {selectedActive && (
+                  <div className="px-4 py-2.5 sm:px-5 border-t border-rh-line bg-rh-info/15 border-l-2 border-l-rh-info text-xs text-rh-text" role="status">
+                    This run is still running. The list refreshes every few seconds; the gate verdict appears when it finishes.
+                  </div>
+                )}
+                {selectedLifecycle === "cancelled" && (
+                  <div className="px-4 py-2.5 sm:px-5 border-t border-rh-line bg-rh-cond/15 border-l-2 border-l-rh-cond text-xs text-rh-text" role="status">
+                    This run was cancelled before it finished. The cases and defects below are partial and no gate decision was made.
+                    {selectedRun.error ? ` ${selectedRun.error}` : ""}
+                  </div>
+                )}
+                {selectedLifecycle === "failed" && (
+                  <div className="px-4 py-2.5 sm:px-5 border-t border-rh-line bg-rh-nogo/15 border-l-2 border-l-rh-nogo text-xs text-rh-text break-words" role="alert">
+                    <p className="rh-rowmsg">
+                      {selectedRun.error ? (
+                        <>
+                          failed: <code>{selectedRun.error}</code>
+                        </>
+                      ) : (
+                        <>failed: <code>the backend gave no reason</code></>
+                      )}
+                    </p>
+                    <p className="mt-1">Any results below are partial.</p>
+                  </div>
+                )}
 
-                <div className="flex items-center gap-2 flex-wrap">
-                  {onLoadRunInStudio && (
+                {/* Reports and exports */}
+                <div className="px-4 py-3 sm:px-5 border-t border-rh-line flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <FileText className="w-4 h-4 text-rh-muted" aria-hidden="true" />
+                    <span className="text-xs font-semibold text-rh-text">Reports and exports</span>
+                  </div>
+
+                  <div className="flex items-center gap-2 flex-wrap">
+                    {onLoadRunInStudio && (
+                      <button
+                        type="button"
+                        onClick={() => onLoadRunInStudio(selectedRun)}
+                        className={BTN_SECONDARY}
+                        title="Load this run into Agent Studio"
+                      >
+                        <Terminal className="w-3.5 h-3.5" aria-hidden="true" />
+                        Open in Studio
+                      </button>
+                    )}
+
                     <button
                       type="button"
-                      onClick={() => onLoadRunInStudio(selectedRun)}
+                      onClick={() => setShowReportModal(true)}
+                      className={`px-3 py-1.5 rounded-[6px] bg-rh-primary hover:bg-rh-primary-hover text-rh-bg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${FOCUS}`}
+                    >
+                      <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                      View executive report
+                    </button>
+
+                    <ReportButton
+                      path={`/api/agent/runs/${selectedId}/report/html`}
+                      mode="tab"
                       className={BTN_SECONDARY}
-                      title="Load this run into Agent Studio"
+                      title="Open the HTML report in a full browser tab"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                      Open in tab
+                    </ReportButton>
+
+                    <ReportButton
+                      path={`/api/agent/runs/${selectedId}/report/markdown`}
+                      mode="download"
+                      filename={`readyhai-agent-report-${selectedId}.md`}
+                      className={BTN_SECONDARY}
+                      title="Download a Markdown summary for pull requests"
+                    >
+                      <FileCode className="w-3.5 h-3.5" aria-hidden="true" />
+                      Markdown (PR)
+                    </ReportButton>
+
+                    <ReportButton
+                      path={`/api/agent/runs/${selectedId}/report/sarif`}
+                      mode="download"
+                      filename={`readyhai-agent-report-${selectedId}.sarif`}
+                      className={BTN_SECONDARY}
+                      title="Download OASIS SARIF v2.1.0 for the GitHub or GitLab security tab"
+                    >
+                      <Shield className="w-3.5 h-3.5" aria-hidden="true" />
+                      SARIF
+                    </ReportButton>
+
+                    <ReportButton
+                      path={`/api/agent/runs/${selectedId}/report/json`}
+                      mode="download"
+                      filename={`readyhai-agent-report-${selectedId}.json`}
+                      className={BTN_SECONDARY}
+                      title="Download the complete execution data (JSON)"
+                    >
+                      <FileText className="w-3.5 h-3.5" aria-hidden="true" />
+                      JSON
+                    </ReportButton>
+
+                    <ReportButton
+                      path={`/api/agent/runs/${selectedId}/report/junit`}
+                      mode="download"
+                      filename={`readyhai-agent-report-${selectedId}.junit.xml`}
+                      className={BTN_SECONDARY}
+                      title="Download JUnit XML for CI test results"
                     >
                       <Terminal className="w-3.5 h-3.5" aria-hidden="true" />
-                      Open in Studio
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={() => setShowReportModal(true)}
-                    className={`px-3 py-1.5 rounded-[6px] bg-rh-primary hover:bg-rh-primary-hover text-rh-bg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${FOCUS}`}
-                  >
-                    <Eye className="w-3.5 h-3.5" aria-hidden="true" />
-                    View executive report
-                  </button>
-
-                  <ReportButton
-                    path={`/api/agent/runs/${selectedId}/report/html`}
-                    mode="tab"
-                    className={BTN_SECONDARY}
-                    title="Open the HTML report in a full browser tab"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-                    Open in tab
-                  </ReportButton>
-
-                  <ReportButton
-                    path={`/api/agent/runs/${selectedId}/report/markdown`}
-                    mode="download"
-                    filename={`readyhai-agent-report-${selectedId}.md`}
-                    className={BTN_SECONDARY}
-                    title="Download a Markdown summary for pull requests"
-                  >
-                    <FileCode className="w-3.5 h-3.5" aria-hidden="true" />
-                    Markdown (PR)
-                  </ReportButton>
-
-                  <ReportButton
-                    path={`/api/agent/runs/${selectedId}/report/sarif`}
-                    mode="download"
-                    filename={`readyhai-agent-report-${selectedId}.sarif`}
-                    className={BTN_SECONDARY}
-                    title="Download OASIS SARIF v2.1.0 for the GitHub or GitLab security tab"
-                  >
-                    <Shield className="w-3.5 h-3.5" aria-hidden="true" />
-                    SARIF
-                  </ReportButton>
-
-                  <ReportButton
-                    path={`/api/agent/runs/${selectedId}/report/json`}
-                    mode="download"
-                    filename={`readyhai-agent-report-${selectedId}.json`}
-                    className={BTN_SECONDARY}
-                    title="Download the complete execution data (JSON)"
-                  >
-                    <FileText className="w-3.5 h-3.5" aria-hidden="true" />
-                    JSON
-                  </ReportButton>
-
-                  <ReportButton
-                    path={`/api/agent/runs/${selectedId}/report/junit`}
-                    mode="download"
-                    filename={`readyhai-agent-report-${selectedId}.junit.xml`}
-                    className={BTN_SECONDARY}
-                    title="Download JUnit XML for CI test results"
-                  >
-                    <Terminal className="w-3.5 h-3.5" aria-hidden="true" />
-                    JUnit
-                  </ReportButton>
-                </div>
-              </div>
-
-              {/* KPI cards */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
-                <div className="p-3.5 rounded-[10px] bg-rh-surface border border-rh-line">
-                  <div className="text-xs text-rh-muted">Adversarial tests</div>
-                  <div className="text-2xl font-semibold text-rh-text mt-1 tabular-nums">{allCases.length}</div>
-                  <div className="text-xs text-rh-muted mt-0.5 tabular-nums">
-                    {allCases.filter((c) => c.status === "PASS").length} passing
+                      JUnit
+                    </ReportButton>
                   </div>
                 </div>
 
-                <div className="p-3.5 rounded-[10px] bg-rh-surface border border-rh-line">
-                  <div className="text-xs text-rh-muted">Discovered routes</div>
-                  <div className="text-2xl font-semibold text-rh-text mt-1 tabular-nums">
-                    {selectedRun.discovered_routes?.length || 0}
-                  </div>
-                  <div className="text-xs text-rh-muted mt-0.5 tabular-nums">
-                    {selectedRun.discovered_routes?.filter((r) => r.is_api).length || 0} APIs identified
-                  </div>
-                </div>
-
-                <div className="p-3.5 rounded-[10px] bg-rh-surface border border-rh-line">
-                  <div className="text-xs text-rh-muted">OWASP defects</div>
-                  <div
-                    className={`text-2xl font-semibold mt-1 tabular-nums ${
-                      (runDefectCount(selectedRun) ?? 0) > 0 ? "text-rh-cond" : isGateVerdict(selectedVerdict) ? "text-rh-go" : "text-rh-text"
-                    }`}
-                  >
-                    {runDefectCount(selectedRun) ?? "n/a"}
-                  </div>
-                  <div className="text-xs text-rh-muted mt-0.5">Triaged vulnerabilities</div>
-                </div>
-
-                <div className="p-3.5 rounded-[10px] bg-rh-surface border border-rh-line">
-                  <div className="text-xs text-rh-muted">Agent steps</div>
-                  <div className="text-2xl font-semibold text-rh-text mt-1 tabular-nums">{selectedRun.steps?.length || 0}</div>
-                  <div className="text-xs text-rh-muted mt-0.5">Supervisor and planner traces</div>
-                </div>
               </div>
 
               {/* Detail tabs */}
@@ -1047,21 +1007,25 @@ export function AgentHistoryView({ onLoadRunInStudio, onRetestCase, onBackToStud
                 <div className="space-y-4">
                   <div role="group" aria-label="Filter scenarios by status" className="flex flex-wrap items-center gap-1 bg-rh-surface p-1.5 rounded-[6px] border border-rh-line text-xs">
                     <span className="text-rh-muted px-2">Status</span>
-                    {(["ALL", "PASS", "FAIL", "WARN", "INCONCLUSIVE", "BLOCKED", "NOT_APPLICABLE", "SKIPPED", "PLANNED"] as const).map((s) => (
-                      <button
-                        type="button"
-                        key={s}
-                        onClick={() => setScenarioFilter(s)}
-                        aria-pressed={scenarioFilter === s}
-                        className={`px-2.5 py-1 rounded-[6px] cursor-pointer transition-colors ${FOCUS} ${
-                          scenarioFilter === s
-                            ? "bg-rh-raised text-rh-text font-semibold"
-                            : "text-rh-muted hover:bg-rh-raised hover:text-rh-text"
-                        }`}
-                      >
-                        {sentence(s.replace(/_/g, " "))}
-                      </button>
-                    ))}
+                    {(["ALL", "PASS", "FAIL", "WARN", "INCONCLUSIVE", "BLOCKED", "NOT_APPLICABLE", "SKIPPED", "PLANNED"] as const).map((s) => {
+                      const count = s === "ALL" ? allCases.length : allCases.filter((c) => c.status === s).length;
+                      return (
+                        <button
+                          type="button"
+                          key={s}
+                          onClick={() => setScenarioFilter(s)}
+                          aria-pressed={scenarioFilter === s}
+                          className={`px-2.5 py-1 rounded-[6px] cursor-pointer transition-colors inline-flex items-center gap-1.5 tabular-nums ${FOCUS} ${
+                            scenarioFilter === s
+                              ? "bg-rh-raised text-rh-text font-semibold"
+                              : "text-rh-muted hover:bg-rh-raised hover:text-rh-text"
+                          }`}
+                        >
+                          {sentence(s.replace(/_/g, " "))}
+                          <span className="text-[10px] opacity-75">({count})</span>
+                        </button>
+                      );
+                    })}
                   </div>
 
                   {filteredCases.length === 0 ? (
@@ -1421,7 +1385,21 @@ export function AgentHistoryView({ onLoadRunInStudio, onRetestCase, onBackToStud
                       No routes were discovered for this run. Check that the target is reachable, then run the swarm again.
                     </div>
                   ) : (
-                    <div className="max-h-[60vh] min-h-0 overflow-y-auto">
+                    <>
+                      <div className="px-4 py-2 border-b border-rh-line bg-rh-bg/40 flex flex-wrap items-center gap-2 text-xs tabular-nums">
+                        <span className="font-semibold text-rh-text">
+                          {selectedRun.discovered_routes?.length || 0} routes discovered
+                        </span>
+                        <span className="px-2 py-0.5 rounded-[6px] bg-rh-info/15 text-rh-info font-semibold">
+                          {selectedRun.discovered_routes?.filter((r) => r.is_api).length || 0} APIs identified
+                        </span>
+                        {(selectedRun.discovered_routes?.filter((r) => r.is_spa_shell).length || 0) > 0 && (
+                          <span className="px-2 py-0.5 rounded-[6px] bg-rh-raised text-rh-muted font-medium">
+                            {selectedRun.discovered_routes?.filter((r) => r.is_spa_shell).length || 0} SPA shells
+                          </span>
+                        )}
+                      </div>
+                      <div className="max-h-[60vh] min-h-0 overflow-y-auto">
                       <div className="sticky top-0 z-10 px-4 py-2.5 bg-rh-raised border-b border-rh-line grid grid-cols-[minmax(0,1fr)_4rem_4rem_7rem] items-center gap-4 text-rh-muted font-semibold">
                         <span>Endpoint path</span>
                         <span className="text-right">Method</span>
@@ -1450,6 +1428,7 @@ export function AgentHistoryView({ onLoadRunInStudio, onRetestCase, onBackToStud
                         ))}
                       </div>
                     </div>
+                    </>
                   )}
                 </div>
               )}

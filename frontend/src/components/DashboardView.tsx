@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, type ReactNode } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 import {
   Activity,
   CheckCircle2,
@@ -28,6 +28,7 @@ import {
 import { runId, ledgerVerdict, normalizeVerdict } from "@/lib/runs";
 import type { AgentRunRecord } from "@/types/agent";
 import type { ScanSummary } from "@/types/scans";
+import type { SectionId, SectionPolicyStatus, SectionSnapshot } from "@/types/sectionQueue";
 import type { VulnsResponse } from "./VulnsView";
 import { RunTimeline, type TimelineRun } from "./RunTimeline";
 import { KeyLegend } from "./KeyLegend";
@@ -237,6 +238,8 @@ export default function DashboardView({ onSelectRun, onSelectScan, onOpenView }:
   const pollMs = pollIntervalMs(prefs);
   const focus = prefs.dashboardFocus;
   // One clock per render pass, passed down, so every age on screen agrees and render stays pure.
+  const [showAllTargets, setShowAllTargets] = useState(false);
+  const [showAllSignOff, setShowAllSignOff] = useState(false);
   const now = useNow();
 
   // Neither endpoint promises an envelope in the shared types, so both are unwrapped via asList.
@@ -244,6 +247,10 @@ export default function DashboardView({ onSelectRun, onSelectScan, onOpenView }:
   const scans = useCachedApi<unknown>(CACHE_KEYS.scans, { label: "scans", pollMs });
   const vulns = useCachedApi<VulnsResponse>(`${CACHE_KEYS.vulns}?status=open`, {
     label: "open findings",
+    pollMs,
+  });
+  const sectionsOverview = useCachedApi<SectionsOverviewResponse>("/api/agent/sections/overview", {
+    label: "section queues",
     pollMs,
   });
 
@@ -269,8 +276,14 @@ export default function DashboardView({ onSelectRun, onSelectScan, onOpenView }:
   const reveal = useReveal(!runs.loading && !scans.loading);
 
   const refreshAll = useCallback(
-    () => void Promise.allSettled([runs.refresh(), scans.refresh(), vulns.refresh()]),
-    [runs, scans, vulns]
+    () =>
+      void Promise.allSettled([
+        runs.refresh(),
+        scans.refresh(),
+        vulns.refresh(),
+        sectionsOverview.refresh(),
+      ]),
+    [runs, scans, vulns, sectionsOverview]
   );
 
   const loading = runs.loading && !runs.data;
@@ -282,12 +295,12 @@ export default function DashboardView({ onSelectRun, onSelectScan, onOpenView }:
      * drives, because both are a single `animation` shorthand and the same node can only run one:
      * the wrapper fades the view in, the inner block keeps its first-data rise.
      */
-    <div className="rh-view-enter mx-auto flex w-full min-w-0 max-w-[1400px] flex-col gap-[var(--rh-gap)]">
+    <div className="rh-view-enter flex w-full min-w-0 flex-col gap-[var(--rh-gap)]">
       <div className={`flex min-w-0 flex-col gap-[var(--rh-gap)] ${reveal}`}>
       <Panel
         title="Release gate"
         note={summary.latest?.label}
-        className={focus === "gate" ? "ring-1 ring-rh-primary/30" : ""}
+        className={`rh-bento-card rh-specular rh-stagger-1 ${focus === "gate" ? "ring-1 ring-rh-primary/30" : ""}`}
         /*
          * Flush so the three verdict cells can be separated by the panel's own hairlines instead of
          * floating inside a padded box. Every other branch of this body therefore sets its own
@@ -383,6 +396,7 @@ export default function DashboardView({ onSelectRun, onSelectScan, onOpenView }:
       {!loading && !failed ? (
         <Panel
           title="Run timeline"
+          className="rh-bento-card rh-stagger-2"
           note={
             <span className={COUNT_CHIP} title="Bars in the strip over the last 8 hours">
               <Num>{timelineRuns.length}</Num> runs · last 8 hours
@@ -419,8 +433,24 @@ export default function DashboardView({ onSelectRun, onSelectScan, onOpenView }:
               <span className={COUNT_CHIP}>{`${summary.targetsWithRuns} of ${summary.targetsTotal} with a run`}</span>
             )
           }
+          actions={
+            rows.length > 1 ? (
+              <button
+                type="button"
+                className={BTN_GHOST}
+                aria-expanded={showAllTargets}
+                onClick={() => setShowAllTargets((v) => !v)}
+              >
+                {showAllTargets ? "Show latest only" : `View more (${rows.length - 1})`}
+              </button>
+            ) : onOpenView ? (
+              <button type="button" className={BTN_GHOST} onClick={() => onOpenView("scans_history")}>
+                All history →
+              </button>
+            ) : null
+          }
           flush
-          className={focus === "targets" ? "ring-1 ring-rh-primary/30" : ""}
+          className={`rh-bento-card rh-specular rh-stagger-3 ${focus === "targets" ? "ring-1 ring-rh-primary/30" : ""}`}
         >
           {loading ? (
             <div className="p-[var(--rh-pad-panel)]">
@@ -440,6 +470,7 @@ export default function DashboardView({ onSelectRun, onSelectScan, onOpenView }:
               <div className="p-[var(--rh-pad-panel)] sm:hidden">
                 <TargetList
                   rows={rows}
+                  limit={showAllTargets ? 12 : 1}
                   now={now}
                   showFreshness={prefs.showFreshness}
                   onSelectRun={onSelectRun}
@@ -449,12 +480,34 @@ export default function DashboardView({ onSelectRun, onSelectScan, onOpenView }:
               <div className="hidden sm:block">
                 <TargetTable
                   rows={rows}
+                  limit={showAllTargets ? 12 : 1}
                   now={now}
                   showFreshness={prefs.showFreshness}
                   onSelectRun={onSelectRun}
                   onSelectScan={onSelectScan}
                 />
               </div>
+              {rows.length > 1 && (
+                <div className="flex items-center justify-between border-t border-rh-line/60 px-[var(--rh-pad-panel)] py-2 text-xs text-rh-muted">
+                  <span>
+                    Showing {showAllTargets ? Math.min(rows.length, 12) : 1} of {rows.length} targets
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      className={BTN_GHOST}
+                      onClick={() => setShowAllTargets((v) => !v)}
+                    >
+                      {showAllTargets ? "Show latest only" : `View more (${rows.length - 1} more)`}
+                    </button>
+                    {onOpenView && (
+                      <button type="button" className={BTN_GHOST} onClick={() => onOpenView("scans_history")}>
+                        All history →
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
             </>
           )}
         </Panel>
@@ -462,7 +515,7 @@ export default function DashboardView({ onSelectRun, onSelectScan, onOpenView }:
         <Panel
           title="Evidence integrity"
           note={summary.latest ? `newest run on ${summary.latest.label}` : undefined}
-          className={focus === "evidence" ? "ring-1 ring-rh-primary/30" : ""}
+          className={`rh-bento-card rh-specular rh-stagger-3 ${focus === "evidence" ? "ring-1 ring-rh-primary/30" : ""}`}
         >
           {loading ? (
             <Skeleton rows={5} />
@@ -472,68 +525,96 @@ export default function DashboardView({ onSelectRun, onSelectScan, onOpenView }:
         </Panel>
       </div>
 
-      <Panel
-        title="Open findings"
-        note={
-          vulns.data ? (
-            <span className={COUNT_CHIP} title="Open findings rows the findings endpoint counts">
-              <Num>{vulns.data.count}</Num> open
-            </span>
-          ) : undefined
-        }
-        hint="Verified means exploitation was demonstrated. Unverified means a rule matched and nobody has run an exploit template against it."
-        actions={
-          onOpenView ? (
-            <button type="button" className={BTN} onClick={() => onOpenView("vulns")}>
-              <FileSearch className="h-3.5 w-3.5" aria-hidden="true" />
-              Triage
-            </button>
-          ) : null
-        }
+      <div
+        className={`grid grid-cols-1 gap-[var(--rh-gap)] ${
+          prefs.reduceColumns ? "" : "lg:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)]"
+        }`}
       >
-        {vulns.loading && !vulns.data && vulns.error === null ? (
-          <Skeleton rows={3} />
-        ) : (
-          <div className="flex flex-wrap items-center gap-2">
-            {/*
-             * The findings count is only a number when the findings endpoint answered. Without it the
-             * severity stack is drawn as unknown, never as three zeroes an operator could trust. The
-             * skeleton therefore stops when the request *fails*, not only when it succeeds: a panel
-             * that spins forever on a dead endpoint reads as "still working" rather than "no answer".
-             */}
-            {vulns.data ? (
-              summary.verifiedOpen + summary.unverifiedOpen === 0 ? (
-                <p className="text-ui text-rh-muted">
-                  No open findings across {summary.targetsTotal} target{summary.targetsTotal === 1 ? "" : "s"}.
-                </p>
+        <Panel
+          title="Open findings"
+          className="rh-bento-card rh-specular rh-stagger-4"
+          note={
+            vulns.data ? (
+              <span className={COUNT_CHIP} title="Open findings rows the findings endpoint counts">
+                <Num>{vulns.data.count}</Num> open
+              </span>
+            ) : undefined
+          }
+          hint="Verified means exploitation was demonstrated. Unverified means a rule matched and nobody has run an exploit template against it."
+          actions={
+            onOpenView ? (
+              <button type="button" className={BTN} onClick={() => onOpenView("vulns")}>
+                <FileSearch className="h-3.5 w-3.5" aria-hidden="true" />
+                Triage
+              </button>
+            ) : null
+          }
+        >
+          {vulns.loading && !vulns.data && vulns.error === null ? (
+            <Skeleton rows={3} />
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              {/*
+               * The findings count is only a number when the findings endpoint answered. Without it the
+               * severity stack is drawn as unknown, never as three zeroes an operator could trust. The
+               * skeleton therefore stops when the request *fails*, not only when it succeeds: a panel
+               * that spins forever on a dead endpoint reads as "still working" rather than "no answer".
+               */}
+              {vulns.data ? (
+                summary.verifiedOpen + summary.unverifiedOpen === 0 ? (
+                  <p className="text-ui text-rh-muted">
+                    No open findings across {summary.targetsTotal} target{summary.targetsTotal === 1 ? "" : "s"}.
+                  </p>
+                ) : (
+                  <>
+                    <FindingCount tone="fail" glyph="✕" count={summary.verifiedOpen} label="Exploit demonstrated" />
+                    <FindingCount
+                      tone="neutral"
+                      glyph="?"
+                      count={summary.unverifiedOpen}
+                      label="Rule match, unverified"
+                    />
+                  </>
+                )
               ) : (
-                <>
-                  <FindingCount tone="fail" glyph="✕" count={summary.verifiedOpen} label="Exploit demonstrated" />
-                  <FindingCount
-                    tone="neutral"
-                    glyph="?"
-                    count={summary.unverifiedOpen}
-                    label="Rule match, unverified"
-                  />
-                </>
-              )
-            ) : (
-              <UnknownMetric caption="open findings — the findings endpoint did not answer" />
-            )}
-            <FindingCount tone="warn" glyph="!" count={summary.failingScans} label="Scans failing" />
-          </div>
-        )}
-      </Panel>
+                <UnknownMetric caption="open findings — the findings endpoint did not answer" />
+              )}
+              <FindingCount tone="warn" glyph="!" count={summary.failingScans} label="Scans failing" />
+            </div>
+          )}
+        </Panel>
+
+        <QueuesPanel
+          sections={sectionsOverview.data?.sections ?? []}
+          onOpenView={onOpenView}
+        />
+      </div>
 
       {summary.awaitingSignOff.length > 0 ? (
-        <Panel title="Awaiting sign-off" note="A verdict becomes a release decision when someone signs it">
+        <Panel
+          title="Awaiting sign-off"
+          note="A verdict becomes a release decision when someone signs it"
+          actions={
+            summary.awaitingSignOff.length > 1 ? (
+              <button
+                type="button"
+                className={BTN_GHOST}
+                aria-expanded={showAllSignOff}
+                onClick={() => setShowAllSignOff((v) => !v)}
+              >
+                {showAllSignOff ? "Show latest only" : `View more (${summary.awaitingSignOff.length - 1})`}
+              </button>
+            ) : null
+          }
+          className="rh-bento-card rh-specular rh-stagger-4"
+        >
           {/*
            * One key/value row per target: the verdict word is the value, so it is mono, tabular and
            * right-aligned; the micro label sits left and the divider does the separation. The row is
            * a flex column at 390px so the Review control keeps a full 44px hit area.
            */}
           <div className="flex flex-col">
-            {summary.awaitingSignOff.map((row) => (
+            {(showAllSignOff ? summary.awaitingSignOff : summary.awaitingSignOff.slice(0, 1)).map((row) => (
               <div key={row.key} className="rh-kv flex-wrap">
                 <div className="flex min-w-0 items-center gap-2">
                   <span className="min-w-0 break-words text-ui text-rh-text">{row.label}</span>
@@ -568,7 +649,7 @@ export default function DashboardView({ onSelectRun, onSelectScan, onOpenView }:
       </div>
 
       {/* Wider screens have room for the strip; below xl it would cost a row of vertical space. */}
-      <div className="mx-auto hidden w-full max-w-[1400px] xl:flex">
+      <div className="hidden w-full xl:flex">
         <KeyLegend className="w-full" />
       </div>
     </div>
@@ -1023,12 +1104,14 @@ function gateText(row: TargetRow, light: GateLight): string {
  */
 function TargetList({
   rows,
+  limit = 1,
   now,
   showFreshness,
   onSelectRun,
   onSelectScan,
 }: {
   rows: TargetRow[];
+  limit?: number;
   now: number;
   showFreshness: boolean;
   onSelectRun?: (id: string) => void;
@@ -1036,7 +1119,7 @@ function TargetList({
 }) {
   return (
     <div className="flex flex-col">
-      {rows.slice(0, 12).map((row) => {
+      {rows.slice(0, limit).map((row) => {
         const light = gateLight(row);
         const id = row.run ? runId(row.run) : null;
         return (
@@ -1117,12 +1200,14 @@ function TargetList({
 
 function TargetTable({
   rows,
+  limit = 1,
   now,
   showFreshness,
   onSelectRun,
   onSelectScan,
 }: {
   rows: TargetRow[];
+  limit?: number;
   now: number;
   showFreshness: boolean;
   onSelectRun?: (id: string) => void;
@@ -1158,7 +1243,7 @@ function TargetTable({
           </tr>
         </thead>
         <tbody>
-          {rows.slice(0, 12).map((row) => {
+          {rows.slice(0, limit).map((row) => {
             const light = gateLight(row);
             const id = row.run ? runId(row.run) : null;
             const duration = runDurationSec(row.run);
@@ -1381,16 +1466,11 @@ function EvidenceBlock({ row }: { row: TargetRow | null }) {
        * claiming. A pillar the run could not evaluate gets a dashed card and an em dash — the score
        * is never printed as 0, because 0 reads as "measured, and awful".
        */}
-      <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2">
+      <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-4">
         {pillars.map((p) => (
           <PillarCard key={p.id} pillar={p} />
         ))}
       </div>
-
-      <p className="pt-1 text-micro leading-relaxed text-rh-faint">
-        A bar is drawn only where the backend returned a score. &ldquo;Not evaluated&rdquo; means the run
-        gathered nothing conclusive for that pillar, so there is nothing to draw.
-      </p>
     </div>
   );
 }
@@ -1419,7 +1499,7 @@ function PillarCard({ pillar }: { pillar: LedgerSummary["pillars"][number] }) {
   return (
     <article
       data-testid="pillar-card"
-      className={`flex min-w-0 flex-col gap-1 rounded-md border bg-rh-surface p-3 ${
+      className={`rh-bento-card rh-specular flex min-w-0 flex-col gap-1 rounded-md border bg-rh-surface p-2.5 ${
         unevaluated ? "border-dashed border-rh-line-strong" : "border-rh-line"
       }`}
     >
@@ -1436,23 +1516,14 @@ function PillarCard({ pillar }: { pillar: LedgerSummary["pillars"][number] }) {
         </span>
       ) : (
         <>
-          <p
-            className="text-display font-medium leading-none tabular-nums text-rh-text"
-            title={`Score ${pillar.score} of 100`}
-          >
-            <Num>{pillar.score}</Num>
-            <span className="ms-1 align-top text-micro font-medium text-rh-faint">/100</span>
-          </p>
-          <span className="rh-bar mt-1" role="presentation" title={`Score ${pillar.score} of 100`}>
-            <span
-              className={`rh-bar__fill ${look.fill}`}
-              style={{ width: `${Math.max(2, Math.min(100, pillar.score ?? 0))}%` }}
-            />
-          </span>
-
-          {/* The status word carries the shape trio (pill / notch / square); the em-dash state above
-              needs neither a meter nor a second chip saying the same thing twice. */}
-          <div className="mt-1 min-w-0">
+          <div className="flex items-baseline justify-between gap-2">
+            <p
+              className="text-xl font-medium leading-none tabular-nums text-rh-text"
+              title={`Score ${pillar.score} of 100`}
+            >
+              <Num>{pillar.score}</Num>
+              <span className="ms-0.5 text-micro font-medium text-rh-faint">/100</span>
+            </p>
             <span className={`rh-vchip ${look.chip} ${look.shape}`}>
               <span className="g" aria-hidden="true">
                 {look.glyph}
@@ -1460,12 +1531,18 @@ function PillarCard({ pillar }: { pillar: LedgerSummary["pillars"][number] }) {
               {look.word}
             </span>
           </div>
+          <span className="rh-bar mt-0.5" role="presentation" title={`Score ${pillar.score} of 100`}>
+            <span
+              className={`rh-bar__fill ${look.fill}`}
+              style={{ width: `${Math.max(2, Math.min(100, pillar.score ?? 0))}%` }}
+            />
+          </span>
         </>
       )}
 
       {/* Foot: what the pillar claims, in the comp's `.ledger__foot` voice, plus the arrow affordance. */}
-      <p className="mt-auto flex min-w-0 items-center gap-2 border-t border-rh-line pt-2 text-micro leading-relaxed text-rh-muted">
-        <span className="min-w-0 flex-1 break-words" title={pillar.claim || undefined}>
+      <p className="mt-auto flex min-w-0 items-center gap-1.5 border-t border-rh-line pt-1.5 text-micro text-rh-muted">
+        <span className="min-w-0 flex-1 truncate" title={pillar.claim || undefined}>
           {pillar.claim || "The backend reported no claim for this pillar."}
         </span>
         <svg
@@ -1579,5 +1656,177 @@ function UnknownMetric({ caption }: { caption: string }) {
       </span>
       <span className="rh-ne__caption break-words">{caption}</span>
     </span>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Queues & Activity
+// ---------------------------------------------------------------------------
+
+interface SectionsOverviewResponse {
+  sections?: SectionSnapshot[];
+  policy?: SectionPolicyStatus;
+}
+
+const QUEUE_SECTIONS: ReadonlyArray<{
+  id: SectionId;
+  label: string;
+  view: string;
+}> = [
+  { id: "agent_studio", label: "Agent studio", view: "studio" },
+  { id: "ui_ux", label: "UI & UX", view: "ui_ux" },
+  { id: "scans", label: "Scans", view: "scans_history" },
+  { id: "network_lab", label: "Network lab", view: "network_lab" },
+  { id: "vulns", label: "Vulns", view: "vulns" },
+];
+
+/**
+ * Live Queues Bento Panel: shows the 5 operational sections fetched from
+ * `/api/agent/sections/overview`, falling back to idle when the endpoint is unavailable.
+ */
+function QueuesPanel({
+  sections,
+  onOpenView,
+}: {
+  sections: readonly SectionSnapshot[];
+  onOpenView?: (view: string) => void;
+}) {
+  const byId = useMemo(() => {
+    const map = new Map<SectionId, SectionSnapshot>();
+    for (const s of sections) {
+      map.set(s.section, s);
+    }
+    return map;
+  }, [sections]);
+
+  const busyCount = useMemo(
+    () =>
+      QUEUE_SECTIONS.reduce((acc, def) => {
+        const snap = byId.get(def.id);
+        return acc + ((snap?.running?.length ?? 0) > 0 ? 1 : 0);
+      }, 0),
+    [byId]
+  );
+
+  const queuedTotal = useMemo(
+    () =>
+      QUEUE_SECTIONS.reduce((acc, def) => {
+        const snap = byId.get(def.id);
+        return acc + (snap?.queue?.length ?? 0);
+      }, 0),
+    [byId]
+  );
+
+  return (
+    <Panel
+      title="Queues"
+      flush
+      className="rh-bento-card rh-specular rh-stagger-4"
+      note={
+        busyCount > 0 ? (
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-rh-primary/40 bg-rh-primary/10 px-2 py-0.5 text-micro font-medium text-rh-primary">
+            <span className="rh-dot rh-dot--running" aria-hidden="true" />
+            <Num>{busyCount}</Num> busy
+          </span>
+        ) : queuedTotal > 0 ? (
+          <span className="rh-queued border-dashed border-rh-line">
+            <Num>{queuedTotal}</Num> queued
+          </span>
+        ) : (
+          <span className={COUNT_CHIP}>5 sections</span>
+        )
+      }
+    >
+      <div
+        className="grid grid-cols-1 divide-y divide-rh-line/60 sm:grid-cols-2 sm:divide-x sm:divide-y-0 lg:grid-cols-5"
+        data-testid="queues-list"
+      >
+        {QUEUE_SECTIONS.map((def) => {
+          const snap = byId.get(def.id);
+          const running = snap?.running ?? [];
+          const queue = snap?.queue ?? [];
+          const paused = snap?.paused ?? false;
+          const activeTask = running[0];
+          const nextQueued = queue[0];
+          const activeLabel = activeTask ? activeTask.title || activeTask.target : "";
+          const nextLabel = nextQueued ? nextQueued.title || nextQueued.target : "";
+
+          return (
+            <div
+              key={def.id}
+              data-testid={`queue-row-${def.id}`}
+              className="flex min-w-0 flex-col justify-between gap-1.5 p-2.5 transition-colors hover:bg-rh-raised/50"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="truncate text-xs font-semibold text-rh-text">{def.label}</span>
+                {onOpenView ? (
+                  <button
+                    type="button"
+                    className="shrink-0 cursor-pointer text-micro font-medium text-rh-muted transition-colors hover:text-rh-primary focus-visible:outline-2 focus-visible:outline-rh-primary"
+                    onClick={() => onOpenView(def.view)}
+                    aria-label={`Open ${def.label}`}
+                  >
+                    Open &rarr;
+                  </button>
+                ) : null}
+              </div>
+
+              <div className="flex min-w-0 flex-col gap-1">
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                  {running.length > 0 ? (
+                    <>
+                      <span className="inline-flex items-center gap-1.5 rounded-full border border-rh-primary/40 bg-rh-primary/10 px-1.5 py-px text-micro font-medium text-rh-primary">
+                        <span className="rh-dot rh-dot--running" aria-hidden="true" />
+                        <Num>{running.length}</Num> running
+                      </span>
+                      {activeLabel ? (
+                        <span
+                          className="min-w-0 truncate font-mono text-micro text-rh-muted"
+                          title={activeLabel}
+                        >
+                          {activeLabel}
+                        </span>
+                      ) : null}
+                    </>
+                  ) : null}
+
+                  {queue.length > 0 ? (
+                    <>
+                      <span className="rh-queued border-dashed border-rh-line">
+                        <Num>{queue.length}</Num> queued
+                      </span>
+                      {running.length === 0 && nextLabel ? (
+                        <span
+                          className="min-w-0 truncate font-mono text-micro text-rh-muted"
+                          title={nextLabel}
+                        >
+                          {nextLabel}
+                        </span>
+                      ) : null}
+                    </>
+                  ) : null}
+
+                  {running.length === 0 && queue.length === 0 ? (
+                    <span className="inline-flex items-center gap-1.5 text-micro text-rh-muted">
+                      <span className="rh-dot bg-rh-line-strong" aria-hidden="true" />
+                      {paused ? "paused" : "idle"}
+                    </span>
+                  ) : null}
+                </div>
+
+                {running.length > 0 ? (
+                  <div className="rh-bar rh-progress-swept w-full" role="presentation" aria-hidden="true">
+                    <span
+                      className="rh-bar__fill rh-bar__fill--anim rh-bar__fill--go block"
+                      style={{ width: "55%" }}
+                    />
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </Panel>
   );
 }
