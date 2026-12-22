@@ -4,6 +4,14 @@ All notable changes to ReadyHai are recorded here. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+## [3.14.1] - 2026-12-22
+
+### Fixed
+
+- **Release pipeline repaired (`Cargo.lock`, `runners/playwright/`)**: `serde`, `serde_core` and `serde_derive` were locked at 1.0.229, which crates.io has since yanked, so `cargo-deny` failed the supply-chain gate for every tag; they are locked to 1.0.230.
+- **Playwright runner version missed every release bump (`scripts/version.sh`)**: `version.sh check` compares `runners/playwright/package.json` against `VERSION`, and previous releases left the runner at 3.13.0, so `Build & Test` failed at its very first step. The runner is now current, and `version.sh set` keeps all four manifests plus both npm lockfiles in lockstep.
+- **CI now publishes the release binaries**: the `v3.14.0` tag was red in CI, so `Build & Publish Release` never ran and the release shipped without a tarball. This tag turns the pipeline green, so the Linux binary, its SHA-256 and build provenance are attached automatically. No behaviour change — the code is identical to 3.14.0.
+
 ## [3.14.0] - 2026-12-22
 
 ### Added

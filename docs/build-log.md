@@ -541,3 +541,16 @@ Release notes: [../CHANGELOG.md](../CHANGELOG.md) (`v3.14.0`).
 - `cargo test --bin readyhai`: **1363 passed, 0 failed** (`qa::api::tests::a_1500_operation_spec…` is a wall-clock bound that needs `--test-threads=1` on a loaded box: 3.5 s alone).
 - `cargo clippy --all-targets --locked -- -D warnings` and the `--no-default-features` gate: clean. `cargo fmt --check`: clean.
 - Live self-scan (`readyhai serve` on `127.0.0.1:18099`, `READYHAI_ENVIRONMENT=nonprod`) and live scan of `https://modushi.deziss.com`: 0 defects, and the exploit tally keeps its honesty — refuted only where an experiment really ran, `not_evaluated` for angles the run could not evidence.
+
+## Round 21: 3.14.1 — Release Pipeline Repair
+
+Two pre-existing gate failures stopped the `v3.14.0` tag from ever reaching the publish job; both are fixed here so the release is built by CI, not by hand.
+
+- **Yanked crates (`Cargo.lock`)**: `serde` / `serde_core` / `serde_derive` were at 1.0.229, yanked upstream after this release line started. `cargo-deny` (supply-chain job) failed the tag. Moved to 1.0.230 with a targeted `cargo update -p serde`; no API change.
+- **Playwright runner version drift (`runners/playwright/{package.json,package-lock.json}`)**: `scripts/version.sh check` — the *first* step of `Build & Test` — compares `runners/playwright/package.json` to `VERSION`. v3.13.0 and v3.13.1 shipped without bumping it, so those tags were red from step one. Now bumped with the tree; `./scripts/version.sh set` handles all four manifests plus the frontend lockfile in one pass, and `check` passes for 3.14.1.
+
+### Verification status
+- `scripts/version.sh check`: all version references synchronized at 3.14.1.
+- `cargo test --locked`: **1364 passed, 0 failed** (one additional test landed after Round 20).
+- `cargo clippy --all-targets --locked -- -D warnings` (default and `--no-default-features`): clean.
+- `cargo deny check`: advisories ok, bans ok, licenses ok, sources ok.
