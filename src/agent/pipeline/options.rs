@@ -51,6 +51,11 @@ pub struct RunOptions {
     /// XDG) — production behaviour. Tests point it at a temp dir so a run never
     /// reads or writes the operator's real vulnerability database.
     pub data_dir: Option<PathBuf>,
+    /// The skill-driven exploitation loop (see `exploit::verify`). On by default; it is the part of
+    /// a run that keeps probing after the plan is spent, so an operator who wants exactly one pass
+    /// per planned case, or a test that counts requests, turns it off
+    /// (`READYHAI_EXPLOIT_LOOP=off`, `--dry-run`, or the `quick` profile).
+    pub exploit_loop: bool,
 }
 
 impl Default for RunOptions {
@@ -66,7 +71,20 @@ impl Default for RunOptions {
             workers: super::super::lead::workers_from_env(),
             memory_dir: memory::default_dir(),
             data_dir: None,
+            exploit_loop: exploit_loop_from_env(),
         }
+    }
+}
+
+/// `READYHAI_EXPLOIT_LOOP` (default on). Off for `0|off|false|no`: the loop is the one stage that
+/// generates requests the plan did not name, so it needs a switch an operator can pull.
+pub fn exploit_loop_from_env() -> bool {
+    match std::env::var("READYHAI_EXPLOIT_LOOP") {
+        Ok(v) => !matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "0" | "off" | "false" | "no" | ""
+        ),
+        Err(_) => true,
     }
 }
 
@@ -244,6 +262,9 @@ pub(crate) fn blank_report(
         graph_telemetry: None,
         since_last_run: None,
         qa: None,
+        loaded_skills: vec![],
+        exploit_tally: BTreeMap::new(),
+        exploit_notes: vec![],
     }
 }
 

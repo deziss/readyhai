@@ -19,6 +19,9 @@ pub struct ProbeEvidence {
     pub oast_hit: bool,
     pub oast_detail: Option<String>,
     pub oast_unavailable: bool,
+    /// The callback placeholder was still in the request that went out, so no token was
+    /// ever armed: an absent callback here says nothing about the target.
+    pub oast_placeholder_unsubstituted: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

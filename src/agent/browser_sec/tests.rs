@@ -239,6 +239,9 @@ fn agent_detects_dom_xss_and_stored_xss_with_clean_control_and_verifies_k() {
     };
     let budget = RunBudget::new(90, 240, Duration::from_secs(60), 0.0);
     let opts = RunOptions {
+        // Loop off: these tests count requests against the plan, and the loop deliberately
+        // adds probes of its own. The loop has its own tests in `exploit::tests`.
+        exploit_loop: false,
         budget,
         credentials: Credentials::none()
             .with("alice", "alice-token")

@@ -279,6 +279,9 @@ fn next_data_seq() -> usize {
 
 fn opts() -> RunOptions {
     RunOptions {
+        // Loop off: these tests count requests against the plan, and the loop deliberately
+        // adds probes of its own. The loop has its own tests in `exploit::tests`.
+        exploit_loop: false,
         budget: RunBudget::new(80, 800, Duration::from_secs(120), 0.0),
         credentials: Credentials::none(),
         llm: LlmMode::Off,
@@ -1773,6 +1776,9 @@ fn hostile_report() -> AgentRunReport {
         graph_telemetry: None,
         since_last_run: None,
         qa: None,
+        loaded_skills: vec![],
+        exploit_tally: Default::default(),
+        exploit_notes: vec![],
     };
     let mk = |id: &str, status: &str| CaseExecutionResult {
         blocked_reason: None,

@@ -239,7 +239,12 @@ pub async fn api_worker_claim_post(
     claim_now(&app, &q.identity, q.wait.unwrap_or(0), q.capacity).await
 }
 
-async fn claim_now(app: &Arc<App>, identity: &WorkerIdentity, wait: u64, capacity: Option<u32>) -> Response {
+async fn claim_now(
+    app: &Arc<App>,
+    identity: &WorkerIdentity,
+    wait: u64,
+    capacity: Option<u32>,
+) -> Response {
     if !hub::valid_worker_id(&identity.worker) {
         return err(
             StatusCode::BAD_REQUEST,

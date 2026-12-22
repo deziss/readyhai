@@ -254,6 +254,14 @@ pub(crate) fn probe_oracle_checks(
                     None,
                     "OAST callback listener unavailable during execution",
                 ));
+            } else if ev.oast_placeholder_unsubstituted {
+                checks.push(chk(
+                    "oast_callback",
+                    Verdict::Inconclusive,
+                    None,
+                    "OAST callback token never left this process: the placeholder was \
+                     still present in the request that was sent",
+                ));
             } else if ev.oast_hit {
                 let detail = ev
                     .oast_detail

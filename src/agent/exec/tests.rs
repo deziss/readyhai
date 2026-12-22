@@ -647,3 +647,131 @@ token_env = "PATH"
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+fn spec(url: &str, body: Option<&str>, headers: Vec<(String, String)>) -> RequestSpec {
+    RequestSpec {
+        method: "GET",
+        url: url.into(),
+        path: "/x".into(),
+        body: body.map(|b| ("text/plain".into(), b.to_string())),
+        auth: Auth::None,
+        sent_values: vec![],
+        extra_headers: headers,
+    }
+}
+
+#[test]
+fn oast_substitution_reaches_the_wire_in_every_form_it_was_sent_in() {
+    let ph = "{{readyhai:oob-token}}";
+    let cb = "http://127.0.0.1:9999/oast/abc123";
+
+    // Query surface: the marker was percent-encoded by the case builder, so the executor has to
+    // find it under that encoding too. Missing it is what once produced a fake "no callback".
+    let enc = crate::agent::exploit::probe::urlencode(ph);
+    let url = format!("https://t.test/search?q={enc}&page=1");
+    assert!(enc.contains('%'), "expected an encoded marker");
+    let (s, residual) = probe::substitute_oast_spec(&spec(&url, None, vec![]), ph, cb);
+    assert!(!residual);
+    assert!(s.url.contains("q=http"));
+    assert!(!s.url.contains(&enc) && !s.url.contains(ph));
+    let parsed = reqwest::Url::parse(&s.url).unwrap();
+    let q: Vec<(String, String)> = parsed
+        .query_pairs()
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+    assert!(
+        q.iter().any(|(k, v)| k == "q" && v == cb),
+        "callback must survive URL decoding, got {q:?}"
+    );
+    assert!(
+        q.iter().any(|(k, _)| k == "page"),
+        "the observed parameter must still be present"
+    );
+
+    // Body and header carry the marker raw.
+    let (s, residual) = probe::substitute_oast_spec(
+        &spec(
+            "https://t/test",
+            Some(&format!("<x xmlns:u=\"{ph}\">1</x>")),
+            vec![("X-Callback".into(), ph.into())],
+        ),
+        ph,
+        cb,
+    );
+    assert!(!residual);
+    assert_eq!(
+        s.body.expect("body kept").1,
+        format!("<x xmlns:u=\"{cb}\">1</x>")
+    );
+    assert_eq!(s.extra_headers[0].1, cb);
+
+    // Nothing to replace means the token never left: that is reported, not answered.
+    let (s, residual) =
+        probe::substitute_oast_spec(&spec("https://t.test/search?q=safe", None, vec![]), ph, cb);
+    assert!(residual, "an unmatched placeholder must be visible: {s:?}");
+    assert!(!s.url.contains(cb));
+}
+
+/// The exploit loop's query probes name the parameter they found, so the payload
+/// key usually collides with one the crawler already saw. Appending a second
+/// occurrence leaves the application free to read the *original* value while the
+/// probe reports a negative for the payload, so the payload must win.
+#[test]
+fn a_query_payload_replaces_the_observed_value_for_the_same_parameter() {
+    let s = build_request(
+        &case("GET", "/search?q=term", Some("{\"q\": \"1 AND 1=1\"}")),
+        "http://h",
+    )
+    .unwrap();
+    let parsed = reqwest::Url::parse(&s.url).unwrap();
+    let q: Vec<String> = parsed
+        .query_pairs()
+        .filter(|(k, _)| k == "q")
+        .map(|(_, v)| v.to_string())
+        .collect();
+    assert_eq!(
+        q,
+        vec!["1 AND 1=1".to_string()],
+        "the parameter must appear exactly once with the payload's value: {}",
+        s.url
+    );
+    // The value the probe claims to have tested is the value recorded as sent.
+    assert!(
+        s.sent_values.iter().any(|v| v == "1 AND 1=1"),
+        "{:?}",
+        s.sent_values
+    );
+
+    // A parameter the route never carried is still added, and untouched params survive.
+    let other = build_request(
+        &case("GET", "/search?q=term&page=2", Some("{\"q\": \"x\"}")),
+        "http://h",
+    )
+    .unwrap();
+    let parsed = reqwest::Url::parse(&other.url).unwrap();
+    let got: Vec<(String, String)> = parsed
+        .query_pairs()
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            ("q".to_string(), "x".to_string()),
+            ("page".to_string(), "2".to_string())
+        ],
+        "order preserved, collisions resolved, others kept: {}",
+        other.url
+    );
+
+    // Free text has no key of its own, so it lands in `q` as before and cannot
+    // displace an observed parameter.
+    let free = build_request(&case("GET", "/s?z=1", Some("' OR '1'='1")), "http://h").unwrap();
+    let parsed = reqwest::Url::parse(&free.url).unwrap();
+    let got: Vec<(String, String)> = parsed
+        .query_pairs()
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+    assert_eq!(got[0].0, "z");
+    assert_eq!(got[0].1, "1");
+    assert_eq!(got.len(), 2, "{}", free.url);
+}

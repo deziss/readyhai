@@ -31,6 +31,7 @@ mod budget;
 pub mod change;
 mod discover;
 mod exec;
+pub mod exploit;
 pub mod extensions;
 pub mod lead;
 mod ledger;

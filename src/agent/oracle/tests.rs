@@ -1256,6 +1256,20 @@ fn oast_callback_flags_confirmed_hit_and_inconclusive_when_unavailable() {
     };
     o.probe = Some(&unavail);
     assert_eq!(judge(&c, &o).verdict, Verdict::Inconclusive);
+
+    // A probe whose token never left the process is *not* a clean "no callback".
+    let unsubstituted = ProbeEvidence {
+        oast_placeholder_unsubstituted: true,
+        ..ProbeEvidence::default()
+    };
+    o.probe = Some(&unsubstituted);
+    let out = judge(&c, &o);
+    assert_eq!(out.verdict, Verdict::Inconclusive);
+    assert!(
+        out.checks
+            .iter()
+            .any(|k| k.code == "oast_callback" && k.verdict == Verdict::Inconclusive)
+    );
 }
 
 #[test]

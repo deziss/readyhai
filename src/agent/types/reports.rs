@@ -327,6 +327,20 @@ pub struct AgentRunReport {
     /// keeps its provenance inside; copying it changes no verdict.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub qa: Option<crate::qa::model::QaReport>,
+    /// Ids of the exploitation playbooks (skills) this run loaded, so a reader can tell which
+    /// doctrine the loop actually had in hand. Empty means none were loaded (feature off, gate
+    /// shut, nothing matched) -- NOT that the skills were tried and found clean.
+    #[serde(default)]
+    pub loaded_skills: Vec<String>,
+    /// Outcome-class counts from the exploitation loop, keyed so stored runs can be aggregated
+    /// without parsing prose. An empty map means no loop ran; it is not evidence of a clean
+    /// target ("not tested" and "nothing found" are different facts).
+    #[serde(default)]
+    pub exploit_tally: std::collections::BTreeMap<String, usize>,
+    /// Human-readable notes: gate refusals, doctrine-only skills, budget ceilings. Explains why
+    /// the tally above is small or empty -- a missing attempt is recorded here, never as a pass.
+    #[serde(default)]
+    pub exploit_notes: Vec<String>,
 }
 
 // ---------------------------------------------------------------- the lead and its area workers

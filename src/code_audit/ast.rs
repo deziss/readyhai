@@ -112,12 +112,11 @@ pub fn is_dynamic_expr(n: Node<'_>, src: &[u8], dynamic_vars: &BTreeSet<String>)
         "string" | "template_string" => {
             let mut cur = n.walk();
             n.named_children(&mut cur).any(|c| {
-                matches!(c.kind(), "interpolation" | "template_substitution")
-                    && {
-                        let mut ic = c.walk();
-                        c.named_children(&mut ic)
-                            .any(|inner| is_dynamic_expr(inner, src, dynamic_vars))
-                    }
+                matches!(c.kind(), "interpolation" | "template_substitution") && {
+                    let mut ic = c.walk();
+                    c.named_children(&mut ic)
+                        .any(|inner| is_dynamic_expr(inner, src, dynamic_vars))
+                }
             })
         }
         "encapsed_string"

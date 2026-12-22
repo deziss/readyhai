@@ -315,7 +315,10 @@ pub fn build_router(app: Arc<App>) -> Router {
         .route("/api/exploits/templates", get(api_exploits_templates))
         .route("/api/exploits/run", post(api_exploits_run))
         .route("/api/toolbox/tools", get(toolbox_api::api_toolbox_tools))
-        .route("/api/tools/readiness", get(toolbox_api::api_tools_readiness))
+        .route(
+            "/api/tools/readiness",
+            get(toolbox_api::api_tools_readiness),
+        )
         .route(
             "/api/toolbox/sources",
             get(toolbox_api::api_toolbox_sources),

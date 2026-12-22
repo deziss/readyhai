@@ -35,6 +35,90 @@ use super::options::{
 use super::order::order_and_trim;
 use crate::llm::{call_params, clamp_thinking_budget};
 
+/// Whether this run should enter the skill-driven exploitation loop.
+///
+/// The budget test is on purpose about what the loop *spends* — requests and wall clock — not the
+/// run's remaining **steps**. At run level a step is one executed planned case, and by the time
+/// this stage runs, planning plus first-shot execution have spent every step the operator asked
+/// for. Gating on `steps_left()` here is how the loop shipped compiled, documented and unit-tested
+/// yet never actually ran against a live target: the stage was dead code in every real run.
+/// Can this run actually *receive* an out-of-band callback?
+///
+/// Two honest ways in. `READYHAI_OAST_URL` is the operator asserting an externally
+/// reachable collector. Without it, ReadyHai starts its own collector bound to
+/// loopback, so a callback only ever arrives when the target runs on this same
+/// machine and can reach that loopback address — a target on another host
+/// physically cannot call back to `127.0.0.1`. Claiming the channel exists in that
+/// case is exactly the failure this codebase keeps having to remove: the probe
+/// would go out, nothing could ever come back, and the angle would be reported as
+/// tested-and-clear. So a remote target without a configured URL gets `false`, the
+/// gate records the skills as `not_evaluated`, and the report says the angle was
+/// never tried. `host.docker.internal` is deliberately *not* treated as local: from
+/// inside a container that name reaches the host's stack, while the collector binds
+/// the container's, so callbacks would be lost.
+pub(crate) fn oob_channel_reachable(target: &str) -> bool {
+    if std::env::var("READYHAI_OAST_URL")
+        .ok()
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        return true;
+    }
+    target_is_loopback(target)
+}
+
+/// The host part of `target`, lowercased, with userinfo and port removed. Falls back
+/// to a textual parse because `Url::parse` refuses a bare host.
+fn target_host(target: &str) -> String {
+    if let Ok(u) = reqwest::Url::parse(target)
+        && let Some(h) = u.host_str()
+    {
+        return h.to_ascii_lowercase();
+    }
+    let t = target.trim().to_ascii_lowercase();
+    let after = t.rsplit("//").next().unwrap_or(&t);
+    after
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .rsplit('@')
+        .next()
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_string()
+}
+
+/// True when a collector bound to this machine's loopback address could be reached
+/// by the target, i.e. the target runs here.
+pub(crate) fn target_is_loopback(target: &str) -> bool {
+    let host = target_host(target);
+    if host == "localhost" || host == "::1" || host == "[::1]" {
+        return true;
+    }
+    // 127.0.0.0/8 is loopback in its entirety, not just 127.0.0.1.
+    match host.strip_prefix("127.") {
+        Some(rest) => !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit() || b == b'.'),
+        None => false,
+    }
+}
+
+pub(crate) fn exploit_loop_wanted(
+    enabled: bool,
+    dry_run: bool,
+    depth: Depth,
+    budget: &super::super::budget::RunBudget,
+) -> bool {
+    enabled
+        && !dry_run
+        && depth != Depth::Quick
+        && !budget.is_cancelled()
+        // The loop needs a handful of requests to do anything honest with: baseline, a probe pair,
+        // a control. Below that it would report `not-started` after pretending to try.
+        && budget.requests_left() >= 3
+        && budget.wall_left() >= std::time::Duration::from_secs(2)
+}
+
 pub(crate) fn agent_stages(
     base: &Path,
     req: &AgentRunRequest,
@@ -53,6 +137,7 @@ pub(crate) fn agent_stages(
         workers,
         memory_dir,
         data_dir,
+        exploit_loop,
     } = opts;
     // The run's project-intel root: the process data directory in production, an
     // injected directory in tests, so a run can never touch the operator's own
@@ -1112,6 +1197,135 @@ pub(crate) fn agent_stages(
         );
     }
     checkpoint(base, rep, &budget, &llm_budget);
+
+    // 3a2. exploitation loop: skill playbooks + parallel specialist lanes + an adversarial
+    // critic, thinking between probes. It runs after first-pass execution so the lanes can
+    // read what the run already proved, and before teardown so deep-state it creates is
+    // deleted and reported in the same cleanup pass. Confirmed probes are appended to the
+    // run's executed results and triaged by the stage below — the loop never invents
+    // defect ids of its own, so one report cannot disagree with itself.
+    if exploit_loop_wanted(exploit_loop, req.dry_run, depth, &budget) {
+        use super::super::budget::{BudgetUsage, SliceLimits};
+        use super::super::exploit::ledger::ExploitLedger;
+        use super::super::exploit::policy::{Gates, configured_identities};
+        use super::super::exploit::skills::SkillPack;
+        use super::super::exploit::verify::{self as exploit_verify, LoopOptions};
+
+        let pack = SkillPack::load(None);
+        rep.loaded_skills = pack.ids();
+        let oob_available = oob_channel_reachable(&req.target);
+        let gates = Gates::from_run(
+            &req.target,
+            req.dry_run,
+            oob_available,
+            configured_identities() >= 2,
+        );
+        // Which playbook families the first shot effectively already used, so the bandit
+        // prefers untried angles. Techniques are the closest honest mapping.
+        let tried_skills: Vec<String> = {
+            let mut ids: Vec<String> = plan
+                .cases
+                .iter()
+                .filter_map(|c| {
+                    pack.route(&c.technique, &[], 1)
+                        .first()
+                        .map(|s| s.id.clone())
+                })
+                .collect();
+            ids.sort();
+            ids.dedup();
+            ids
+        };
+        let mut loop_ledger = ExploitLedger::new();
+        let mut loop_opts = LoopOptions {
+            base: &req.target,
+            pack: &pack,
+            ledger: &mut loop_ledger,
+            gates: &gates,
+            credentials: &credentials,
+            exec_opts: &exec_opts,
+            llm: llm_cfg.as_ref(),
+            budget: budget.slice(
+                "exploit-loop",
+                SliceLimits {
+                    steps: 24,
+                    requests: (budget.max_requests() / 3).clamp(6, 90),
+                    wall: budget.wall_left().mul_f64(0.4),
+                    llm_calls: budget.llm_calls_left().min(6),
+                },
+            ),
+            created: created.clone(),
+            tried_skills,
+            max_iterations: if depth == Depth::Deep { 4 } else { 2 },
+        };
+        let loop_rep = exploit_verify::iterate(&mut loop_opts);
+        // Nothing to absorb: `iterate` charges its own requests and provider calls back to the
+        // budget it was handed on every exit path. Steps stay out of that on purpose — at run
+        // level a step is one executed planned case, and `--max-steps` has to keep meaning exactly
+        // that, or a run asked for 5 cases reports a different number than it promised.
+        // Consume nothing further from the LLM budget on the loop's behalf: lanes charge
+        // their own slices through the shared counter.
+        let confirmed_n = loop_rep.proven_results.len();
+        if confirmed_n > 0 {
+            plan.cases.extend(loop_rep.proven_cases.iter().cloned());
+            rep.planned_cases.extend(loop_rep.proven_cases);
+            rep.executed_results.extend(loop_rep.proven_results);
+        }
+        rep.exploit_tally = loop_rep.tally.clone();
+        rep.exploit_notes = loop_rep.notes.clone();
+        for n in loop_rep.notes.iter().take(6) {
+            rep.notes.push(format!("exploit loop: {n}"));
+        }
+        // One note carrying the refusals, so a reader knows why a skill with a loaded playbook
+        // sent nothing. The loop's tally says how much it proved; only the refusals explain the
+        // skills that never got a request out.
+        if !loop_rep.refusals.is_empty() {
+            rep.notes.push(format!(
+                "exploit loop refused: {}",
+                loop_rep
+                    .refusals
+                    .iter()
+                    .take(4)
+                    .map(|r| super::super::exploit::ledger::truncate_chars(r, 90))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ));
+        }
+        let loop_src = if loop_rep.used_model.is_some() {
+            "llm+deterministic"
+        } else {
+            "deterministic"
+        };
+        rep.stage_sources
+            .insert("exploit_loop".into(), loop_src.into());
+        log(
+            &mut rep.steps,
+            "ExploitLoop",
+            "Skill-driven exploitation loop",
+            &format!(
+                "{} after {} round(s): {confirmed_n} confirmed, {} request(s), {} refusal(s). {}",
+                loop_rep
+                    .outcome
+                    .as_ref()
+                    .map(|o| o.as_label())
+                    .unwrap_or("not-started"),
+                loop_rep.iterations.len(),
+                loop_rep.requests_used,
+                loop_rep.refusals.len(),
+                loop_rep
+                    .notes
+                    .first()
+                    .map(|s| s.as_str())
+                    .unwrap_or("no notes")
+            ),
+            if confirmed_n > 0 {
+                "warning"
+            } else {
+                "completed"
+            },
+            Some(loop_src),
+        );
+    }
 
     // 3b. cleanup: delete what the run created (nonprod only), confirm it is gone, report what is left
     let mut unidentified = harvest_created(&rep.executed_results, &plan.cases, &created);

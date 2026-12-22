@@ -83,14 +83,21 @@ pub enum PromptId {
     ReadinessGate,
     /// Vision UI/UX rater (`ui_ux_rater.md`).
     UiUxRater,
+    /// Exploitation thinker (`exploit_thinker.md`): proposes falsifiable hypotheses in the
+    /// controlled exploitation loop ([`crate::agent::exploit`]).
+    ExploitThinker,
+    /// Adversarial critic (`exploit_critic.md`): the rebuttal lane of the same loop.
+    ExploitCritic,
 }
 
 impl PromptId {
     /// Every overridable station prompt, in id order.
-    pub const ALL: [PromptId; 9] = [
+    pub const ALL: [PromptId; 11] = [
         PromptId::AdaptiveMutator,
         PromptId::DagPlanner,
         PromptId::Directives,
+        PromptId::ExploitCritic,
+        PromptId::ExploitThinker,
         PromptId::FactoryAttestation,
         PromptId::ReadinessGate,
         PromptId::ReconProfiler,
@@ -111,6 +118,8 @@ impl PromptId {
             PromptId::SemanticDiscovery => "semantic_discovery",
             PromptId::TaintJuror => "taint_juror",
             PromptId::UiUxRater => "ui_ux_rater",
+            PromptId::ExploitThinker => "exploit_thinker",
+            PromptId::ExploitCritic => "exploit_critic",
         }
     }
 
@@ -126,6 +135,8 @@ impl PromptId {
             PromptId::SemanticDiscovery => "semantic_discovery.md",
             PromptId::TaintJuror => "taint_juror.md",
             PromptId::UiUxRater => "ui_ux_rater.md",
+            PromptId::ExploitThinker => "exploit_thinker.md",
+            PromptId::ExploitCritic => "exploit_critic.md",
         }
     }
 
@@ -159,6 +170,8 @@ impl PromptId {
             }
             PromptId::TaintJuror => super::juror::default_taint_juror_system_prompt(),
             PromptId::UiUxRater => super::ui_ux::default_ui_ux_rater_system_prompt(),
+            PromptId::ExploitThinker => super::exploit::default_exploit_thinker_system_prompt(),
+            PromptId::ExploitCritic => super::exploit::default_exploit_critic_system_prompt(),
         }
     }
 }
@@ -295,7 +308,7 @@ fn provenance_of(id: PromptId, path: Option<PathBuf>, text: &str) -> PromptProve
         sha256_short: sha.chars().take(SHORT_HASH_LEN).collect(),
         sha256: sha,
         bytes: text.len(),
-        fencing_preamble: text.contains(&super::TARGET_CONTENT_TAG_OPEN),
+        fencing_preamble: text.contains(super::TARGET_CONTENT_TAG_OPEN),
     }
 }
 

@@ -14,6 +14,7 @@
 
 pub mod attestation;
 pub mod discovery;
+pub mod exploit;
 pub mod juror;
 pub mod overrides;
 pub mod plan;

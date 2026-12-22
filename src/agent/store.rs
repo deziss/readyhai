@@ -458,6 +458,11 @@ pub fn convert_engine_run_to_agent_report(r: &crate::model::Run) -> AgentRunRepo
         // The QA report goes out verbatim: this endpoint is how a UI/UX rating, a
         // Lighthouse audit or a cross-browser table reaches an API consumer at all.
         qa: r.qa.clone(),
+        // Exploitation-loop fields: an engine run never runs the loop, so these stay empty --
+        // "not tested", which the report renderer must not present as a clean target.
+        loaded_skills: Vec::new(),
+        exploit_tally: Default::default(),
+        exploit_notes: Vec::new(),
     }
 }
 

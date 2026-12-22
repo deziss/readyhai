@@ -40,8 +40,22 @@ fn send_companion(
     })
 }
 
-fn substitute_oast_spec(spec: &RequestSpec, placeholder: &str, cb_url: &str) -> RequestSpec {
+/// Replace every callback placeholder in `spec` with a live OAST token URL.
+///
+/// The same placeholder legitimately appears in two different encodings: raw in a body or
+/// header, and percent-encoded once it has been spliced into a query string by the case
+/// builder. Both have to be rewritten, otherwise the token never leaves this process and
+/// the "no callback" answer the judge turns into a confident *Refuted* is an artefact of
+/// this function rather than evidence about the target. The second return value is `true`
+/// when the placeholder is still present afterwards — the caller reports that honestly
+/// instead of letting it pose as a clean result.
+pub(super) fn substitute_oast_spec(
+    spec: &RequestSpec,
+    placeholder: &str,
+    cb_url: &str,
+) -> (RequestSpec, bool) {
     let mut s = spec.clone();
+    let mut residual = false;
     if !placeholder.is_empty() {
         let mut encoded = reqwest::Url::parse("http://localhost/").ok();
         let cb_enc = if let Some(ref mut u) = encoded {
@@ -53,15 +67,26 @@ fn substitute_oast_spec(spec: &RequestSpec, placeholder: &str, cb_url: &str) -> 
         } else {
             cb_url.to_string()
         };
+        // `urlencode` is the exact encoding the builder applied to query payloads, so
+        // re-deriving the placeholder under it finds markers hiding inside the URL.
+        let ph_enc = crate::agent::exploit::probe::urlencode(placeholder);
         s.url = s.url.replace(placeholder, &cb_enc);
+        if ph_enc != placeholder {
+            s.url = s.url.replace(&ph_enc, &cb_enc);
+        }
         if let Some((_, ref mut b)) = s.body {
             *b = b.replace(placeholder, cb_url);
         }
         for (_, v) in &mut s.extra_headers {
             *v = v.replace(placeholder, cb_url);
         }
+        // The honest test is about the token, not the placeholder: if no part of the
+        // request that goes out carries the callback URL, nothing armed will ever ring.
+        residual = !(s.url.contains(&cb_enc)
+            || s.body.as_ref().is_some_and(|(_, b)| b.contains(cb_url))
+            || s.extra_headers.iter().any(|(_, v)| v.contains(cb_url)));
     }
-    s
+    (s, residual)
 }
 
 /// Send the primary request for `case` plus any companion baseline, control, or OAST wait required
@@ -100,8 +125,15 @@ pub fn send_with_probe_oracle(
         }) => {
             if let Some(col) = oast {
                 let (tok, cb_url) = col.issue_token();
-                active_spec_owned = Some(substitute_oast_spec(spec, placeholder, &cb_url));
-                oast_token = Some((tok, (*wait_ms).min(2000)));
+                let (substituted, residual) = substitute_oast_spec(spec, placeholder, &cb_url);
+                active_spec_owned = Some(substituted);
+                if residual {
+                    // The token never reached the wire, so sitting around waiting for a
+                    // callback would only be theatre. Say so instead of answering.
+                    evidence.oast_placeholder_unsubstituted = true;
+                } else {
+                    oast_token = Some((tok, (*wait_ms).min(2000)));
+                }
             } else {
                 evidence.oast_unavailable = true;
             }

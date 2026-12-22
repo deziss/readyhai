@@ -168,6 +168,9 @@ fn tmp(name: &str) -> std::path::PathBuf {
 
 fn opts() -> RunOptions {
     RunOptions {
+        // Loop off: these tests count requests against the plan, and the loop deliberately
+        // adds probes of its own. The loop has its own tests in `exploit::tests`.
+        exploit_loop: false,
         budget: RunBudget::new(80, 800, Duration::from_secs(120), 0.0),
         credentials: Credentials::none().with("user", "tok-user"),
         llm: LlmMode::Off,
@@ -2668,4 +2671,138 @@ fn attestation_digest_commits_to_findings_and_directives_and_is_order_independen
         super::gate::attestation_digest(&att, &[defect("high")], None)
     );
     assert_eq!(round_trip.attestation_digest, base);
+}
+
+#[test]
+fn the_exploit_loop_is_on_until_an_operator_turns_it_off() {
+    // The loop is the only stage that sends requests the plan did not name, so its switch has to
+    // default to on and be pullable from the environment without a rebuild.
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let saved = std::env::var("READYHAI_EXPLOIT_LOOP").ok();
+    let set = |v: Option<&str>| {
+        // SAFETY: edition 2024 makes env writes unsafe; no other thread in this binary reads
+        // this variable outside this lock.
+        unsafe {
+            match v {
+                Some(s) => std::env::set_var("READYHAI_EXPLOIT_LOOP", s),
+                None => std::env::remove_var("READYHAI_EXPLOIT_LOOP"),
+            }
+        }
+    };
+    set(None);
+    assert!(
+        super::options::exploit_loop_from_env(),
+        "default must be on"
+    );
+    for off in ["0", "off", "OFF", "false", "no", "  "] {
+        set(Some(off));
+        assert!(!super::options::exploit_loop_from_env(), "{off:?}");
+    }
+    set(Some("1"));
+    assert!(super::options::exploit_loop_from_env());
+    set(saved.as_deref());
+}
+
+#[test]
+fn the_exploit_loop_is_gated_on_what_it_spends_not_on_run_steps() {
+    use super::super::budget::RunBudget;
+    use crate::agent::plan::Depth;
+    let std_wall = std::time::Duration::from_secs(60);
+
+    // The regression this guards: planning and first-shot execution spend every *step* the
+    // operator asked for before this stage is reached, so a step-based gate switched the loop off
+    // in every real run while all its unit tests stayed green.
+    let mut planned_out = RunBudget::new(3, 800, std_wall, 0.0);
+    for _ in 0..3 {
+        let _ = planned_out.take_step();
+    }
+    assert_eq!(planned_out.steps_left(), 0, "the run's steps are spent");
+    assert!(
+        super::stages::exploit_loop_wanted(true, false, Depth::Standard, &planned_out),
+        "a run with steps spent but requests left must still run the loop"
+    );
+
+    // What must still stop it.
+    let fresh = RunBudget::new(8, 800, std_wall, 0.0);
+    assert!(super::stages::exploit_loop_wanted(
+        true,
+        false,
+        Depth::Standard,
+        &fresh
+    ));
+    assert!(!super::stages::exploit_loop_wanted(
+        false,
+        false,
+        Depth::Standard,
+        &fresh
+    ));
+    assert!(!super::stages::exploit_loop_wanted(
+        true,
+        true,
+        Depth::Standard,
+        &fresh
+    ));
+    assert!(!super::stages::exploit_loop_wanted(
+        true,
+        false,
+        Depth::Quick,
+        &fresh
+    ));
+
+    let nearly_out = RunBudget::new(8, 2, std_wall, 0.0);
+    assert!(
+        !super::stages::exploit_loop_wanted(true, false, Depth::Standard, &nearly_out),
+        "2 requests left cannot support a baseline plus a probe pair"
+    );
+    let out_of_time = RunBudget::new(8, 800, std::time::Duration::from_millis(500), 0.0);
+    assert!(!super::stages::exploit_loop_wanted(
+        true,
+        false,
+        Depth::Standard,
+        &out_of_time
+    ));
+
+    let cancelled = RunBudget::new(8, 800, std_wall, 0.0);
+    cancelled.cancel_token().cancel();
+    assert!(!super::stages::exploit_loop_wanted(
+        true,
+        false,
+        Depth::Deep,
+        &cancelled
+    ));
+}
+
+/// An out-of-band angle is only honest when a callback could physically come back.
+/// The collector binds loopback, so remote targets cannot reach it and must be
+/// gated off rather than probed into a fake "no callback arrived".
+#[test]
+fn loopback_targets_can_receive_a_callback_and_remote_ones_cannot() {
+    for local in [
+        "http://127.0.0.1:18099/",
+        "http://127.0.0.1:80/api",
+        "http://localhost:3000",
+        "http://127.5.5.5/x",
+        "https://[::1]/api",
+        "127.0.0.1:8080",
+    ] {
+        assert!(
+            super::stages::target_is_loopback(local),
+            "{local} should be local"
+        );
+    }
+    for remote in [
+        "https://modushi.deziss.com",
+        "http://api.internal.svc:8080",
+        "http://192.168.1.10",
+        "http://10.0.0.5",
+        "http://host.docker.internal:3000",
+        "https://example.com/.well-known",
+        "",
+    ] {
+        assert!(
+            !super::stages::target_is_loopback(remote),
+            "{remote:?} must not be treated as able to reach this machine's loopback"
+        );
+    }
 }

@@ -529,7 +529,11 @@ pub(crate) fn classify(
     // `[INF] Nuclei Engine Version: …` is one, verified live against the pinned image). Parse
     // stdout first, then stderr; a version on either stream means the binary works.
     let out = c.stdout_lossy();
-    let sample = if out.trim().is_empty() { stderr.trim() } else { out.trim() };
+    let sample = if out.trim().is_empty() {
+        stderr.trim()
+    } else {
+        out.trim()
+    };
     match parse_version(&out, spec.prefix()).or_else(|| parse_version(&stderr, spec.prefix())) {
         Some(v) => ToolStatus::new(
             Readiness::Ready,

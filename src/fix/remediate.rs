@@ -164,16 +164,16 @@ pub fn synthesize_remediation(
                 .take_while(|c| c.is_whitespace())
                 .collect::<String>();
             if target_line.contains("fs.readFile") {
-                let re_read = regex::Regex::new(r#"fs\.readFile(?:Sync)?\s*\(\s*([a-zA-Z0-9_$.]+)"#)?;
+                let re_read =
+                    regex::Regex::new(r#"fs\.readFile(?:Sync)?\s*\(\s*([a-zA-Z0-9_$.]+)"#)?;
                 let arg = re_read
                     .captures(target_line)
                     .and_then(|c| c.get(1))
                     .map(|m| m.as_str())
                     .unwrap_or("target");
                 let mut guarded_var = arg.to_string();
-                let re_join = regex::Regex::new(
-                    r#"path\.join\s*\([^,]+,\s*([a-zA-Z0-9_$.]+)\s*\)"#,
-                )?;
+                let re_join =
+                    regex::Regex::new(r#"path\.join\s*\([^,]+,\s*([a-zA-Z0-9_$.]+)\s*\)"#)?;
                 for prev_idx in (line_idx.saturating_sub(3)..line_idx).rev() {
                     if let Some(jc) = re_join.captures(lines[prev_idx])
                         && let Some(v) = jc.get(1)
@@ -190,7 +190,8 @@ pub fn synthesize_remediation(
                     "Injected path traversal boundary check on `{guarded_var}` before filesystem read."
                 );
             } else {
-                let re_py_open = regex::Regex::new(r#"(?:open|send_file)\s*\(\s*([a-zA-Z0-9_.]+)"#)?;
+                let re_py_open =
+                    regex::Regex::new(r#"(?:open|send_file)\s*\(\s*([a-zA-Z0-9_.]+)"#)?;
                 let arg = re_py_open
                     .captures(target_line)
                     .and_then(|c| c.get(1))
@@ -220,7 +221,10 @@ pub fn synthesize_remediation(
             if let Some(caps) = re_execsync.captures(target_line) {
                 let bin = caps.get(1).map(|m| m.as_str()).unwrap_or("");
                 let var = caps.get(2).map(|m| m.as_str()).unwrap_or("");
-                let opts = caps.get(3).map(|m| format!(", {}", m.as_str())).unwrap_or_default();
+                let opts = caps
+                    .get(3)
+                    .map(|m| format!(", {}", m.as_str()))
+                    .unwrap_or_default();
                 let replacement = format!(
                     "require(\"child_process\").execFileSync(\"{bin}\", [String({var})]{opts})"
                 );

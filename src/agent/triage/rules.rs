@@ -187,6 +187,13 @@ pub(crate) fn class_meta(
             "OWASP API8:2023 Security Misconfiguration",
             "Return the documented Content-Type for the operation.",
         ),
+        "control_differential" => (
+            "Target answers this path with content specific to it, not its generic response",
+            "OWASP API8:2023 Security Misconfiguration",
+            "Confirm the path is meant to be reachable without authentication; if it is not, require \
+             authorisation before it is served, and make unmatched paths answer with the same \
+             generic response as everywhere else.",
+        ),
         "delete_not_effective" => (
             "DELETE reports success but the resource remains",
             "Quality: resource lifecycle (functional defect, not an OWASP API category)",

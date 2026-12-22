@@ -805,6 +805,9 @@ app.get("/api/internal/export", (req, res) => {
         };
         let budget = RunBudget::new(80, 200, Duration::from_secs(60), 0.0);
         let opts = RunOptions {
+            // Loop off: these tests count requests against the plan, and the loop deliberately
+            // adds probes of its own. The loop has its own tests in `exploit::tests`.
+            exploit_loop: false,
             budget,
             credentials: Credentials::default(),
             llm: LlmMode::Off,

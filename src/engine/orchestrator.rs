@@ -186,7 +186,9 @@ pub fn scan(opts: &ScanOpts, run_id: &str) -> Result<Run> {
     // process's next drain. Skipped when tools are off: there is nothing to prove.
     if !opts.no_tools {
         std::thread::spawn(|| {
-            let _ = crate::tools::readiness::refresh_all(&crate::tools::readiness::ProbeEnv::from_process());
+            let _ = crate::tools::readiness::refresh_all(
+                &crate::tools::readiness::ProbeEnv::from_process(),
+            );
         });
     }
     for w in crate::tools::pin_warnings() {

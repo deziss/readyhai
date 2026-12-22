@@ -49,8 +49,8 @@ mod toolbox;
 mod tools;
 mod vex;
 mod vulndb;
-mod worker_cli;
 mod web;
+mod worker_cli;
 
 use clap::{Parser, Subcommand};
 use engine::ScanOpts;
@@ -71,7 +71,9 @@ struct Cli {
 
 /// `--labels env=staging,gpu=a100` -> (key, value) pairs; a pair without '=' is refused.
 fn parse_worker_label(s: &str) -> Result<(String, String), String> {
-    let (k, v) = s.split_once('=').ok_or_else(|| format!("label {s:?} must be key=value"))?;
+    let (k, v) = s
+        .split_once('=')
+        .ok_or_else(|| format!("label {s:?} must be key=value"))?;
     let (k, v) = (k.trim(), v.trim());
     if k.is_empty() || v.is_empty() {
         return Err(format!("label {s:?} must be key=value"));
@@ -457,9 +459,7 @@ enum ToolboxCmd {
         id: String,
     },
     /// Remove an installed checkout (only inside the toolbox repos directory).
-    Uninstall {
-        id: String,
-    },
+    Uninstall { id: String },
     /// Add a custom source (https://github.com/… or https://gitlab.com/… repository).
     AddSource {
         /// Repository URL (required)
@@ -485,9 +485,7 @@ enum ToolboxCmd {
         description: Option<String>,
     },
     /// Remove a custom source (built-in catalog sources cannot be removed).
-    RemoveSource {
-        id: String,
-    },
+    RemoveSource { id: String },
     /// Compare installed checkouts against the remote tip of their pins.
     UpdateCheck {
         /// Only this id (default: every installed source)
@@ -619,7 +617,9 @@ fn run() -> anyhow::Result<u8> {
             let target = match target {
                 Some(t) => t,
                 None => {
-                    anyhow::bail!("scan needs a target, or --batch FILE (see `readyhai scan --help`)")
+                    anyhow::bail!(
+                        "scan needs a target, or --batch FILE (see `readyhai scan --help`)"
+                    )
                 }
             };
             let opts = ScanOpts { target, ..base };
@@ -910,7 +910,9 @@ fn run() -> anyhow::Result<u8> {
                     println!("{}", serde_json::to_string_pretty(&items)?);
                 } else if items.is_empty() {
                     println!("no *.agent.md extensions found");
-                    println!("  add directories with [agents] extra_dirs = [\"…\"] (see settings.example.toml)");
+                    println!(
+                        "  add directories with [agents] extra_dirs = [\"…\"] (see settings.example.toml)"
+                    );
                 } else {
                     for e in &items {
                         println!("{:<20} {}", e.name, e.path.display());
@@ -931,10 +933,12 @@ fn run() -> anyhow::Result<u8> {
         } => {
             // Same settings resolution as `exploits run`: the operator env file wins,
             // else the data-dir copy the Settings UI writes. Validated, never ignored.
-            let settings_path = settings.or_else(settings::settings_path_from_env).or_else(|| {
-                let d = engine::data_dir().join("settings.toml");
-                d.is_file().then_some(d)
-            });
+            let settings_path = settings
+                .or_else(settings::settings_path_from_env)
+                .or_else(|| {
+                    let d = engine::data_dir().join("settings.toml");
+                    d.is_file().then_some(d)
+                });
             let st = settings::Settings::load(settings_path.as_deref())?;
             let url = target.starts_with("http://") || target.starts_with("https://");
             if url && !st.ai_agent.enabled {
@@ -1330,17 +1334,19 @@ fn run_toolbox(cmd: ToolboxCmd) -> Result<(), toolbox::ToolboxError> {
                         if let Some(r) = st.installed.get(&s.id) {
                             v["installed"] = serde_json::json!(true);
                             v["installed_commit"] = serde_json::json!(r.commit);
-                            v["update_available"] = serde_json::json!(r
-                                .remote_commit
-                                .as_deref()
-                                .is_some_and(|t| t != r.commit));
+                            v["update_available"] = serde_json::json!(
+                                r.remote_commit.as_deref().is_some_and(|t| t != r.commit)
+                            );
                         } else {
                             v["installed"] = serde_json::json!(false);
                         }
                         v
                     })
                     .collect();
-                println!("{}", serde_json::to_string_pretty(&out).expect("serialisable"));
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&out).expect("serialisable")
+                );
                 return Ok(());
             }
             println!(
@@ -1361,10 +1367,7 @@ fn run_toolbox(cmd: ToolboxCmd) -> Result<(), toolbox::ToolboxError> {
                     note.push_str(" [custom]");
                 }
                 if let Some(r) = rec {
-                    let upd = r
-                        .remote_commit
-                        .as_deref()
-                        .is_some_and(|t| t != r.commit);
+                    let upd = r.remote_commit.as_deref().is_some_and(|t| t != r.commit);
                     note.push_str(if upd { " update available" } else { "" });
                 }
                 println!(
@@ -1391,12 +1394,16 @@ fn run_toolbox(cmd: ToolboxCmd) -> Result<(), toolbox::ToolboxError> {
                 "installing {} ({}) — clone only, depth 1, pinned {}",
                 source.id, source.url, source.ref_or_commit
             );
-            queue::run_inline(TaskOp::Install, &id, Some(source), &mut |l| println!("  {l}"))
+            queue::run_inline(TaskOp::Install, &id, Some(source), &mut |l| {
+                println!("  {l}")
+            })
         }
         ToolboxCmd::Uninstall { id } => {
             let id = id.trim().to_string();
             let source = queue::uninstall_source(&root, &id)?;
-            queue::run_inline(TaskOp::Uninstall, &id, Some(source), &mut |l| println!("  {l}"))
+            queue::run_inline(TaskOp::Uninstall, &id, Some(source), &mut |l| {
+                println!("  {l}")
+            })
         }
         ToolboxCmd::AddSource {
             url,
@@ -1445,7 +1452,10 @@ fn run_toolbox(cmd: ToolboxCmd) -> Result<(), toolbox::ToolboxError> {
                 url,
                 ref_or_commit: ref_or_commit.unwrap_or_default().trim().to_string(),
                 kind,
-                license: license.unwrap_or_else(|| "unknown".into()).trim().to_string(),
+                license: license
+                    .unwrap_or_else(|| "unknown".into())
+                    .trim()
+                    .to_string(),
                 tags: vec![],
                 cmd: None,
             };
@@ -1454,7 +1464,9 @@ fn run_toolbox(cmd: ToolboxCmd) -> Result<(), toolbox::ToolboxError> {
             let created = toolbox::add_custom_source(&root, src)?;
             println!("added source {} -> {}", created.id, created.url);
             if created.ref_or_commit.is_empty() {
-                println!("  no pin given: installs use the remote default branch and warn about it");
+                println!(
+                    "  no pin given: installs use the remote default branch and warn about it"
+                );
             }
             println!("install it with:  readyhai toolbox install {}", created.id);
             Ok(())
@@ -1695,7 +1707,11 @@ fn run_batch_scan(
     eprintln!(
         "readyhai {} · batch {batch_id} · {total} target(s) · {}",
         engine::VERSION,
-        if parallel { "parallel (governor-bounded)" } else { "serial" }
+        if parallel {
+            "parallel (governor-bounded)"
+        } else {
+            "serial"
+        }
     );
     let fmt = format.clone();
     let printed = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
@@ -1705,30 +1721,32 @@ fn run_batch_scan(
         &out,
         &base,
         parallel,
-        Some(std::sync::Arc::new(move |rows: Vec<batch::BatchRow>, n: i64| {
-            let mut seen = printed.lock().unwrap_or_else(|e| e.into_inner());
-            for row in rows.iter().filter(|r| {
-                matches!(
-                    r.state,
-                    batch::BatchRowState::Done | batch::BatchRowState::Error
-                )
-            }) {
-                if !seen.insert(row.run_id.clone()) {
-                    continue;
+        Some(std::sync::Arc::new(
+            move |rows: Vec<batch::BatchRow>, n: i64| {
+                let mut seen = printed.lock().unwrap_or_else(|e| e.into_inner());
+                for row in rows.iter().filter(|r| {
+                    matches!(
+                        r.state,
+                        batch::BatchRowState::Done | batch::BatchRowState::Error
+                    )
+                }) {
+                    if !seen.insert(row.run_id.clone()) {
+                        continue;
+                    }
+                    let word = match row.state {
+                        batch::BatchRowState::Error => "ERROR".to_string(),
+                        _ => batch::verdict_word(row.verdict.unwrap_or(model::Verdict::Warn))
+                            .to_string(),
+                    };
+                    let note = row
+                        .error
+                        .as_deref()
+                        .map(|e| format!(" — {e}"))
+                        .unwrap_or_default();
+                    eprintln!("[{n}/{total}] {word}  {}{note}", row.target);
                 }
-                let word = match row.state {
-                    batch::BatchRowState::Error => "ERROR".to_string(),
-                    _ => batch::verdict_word(row.verdict.unwrap_or(model::Verdict::Warn))
-                        .to_string(),
-                };
-                let note = row
-                    .error
-                    .as_deref()
-                    .map(|e| format!(" — {e}"))
-                    .unwrap_or_default();
-                eprintln!("[{n}/{total}] {word}  {}{note}", row.target);
-            }
-        })),
+            },
+        )),
         move |row, opts| match engine::scan(opts, &row.run_id) {
             Ok(run) => {
                 let dir = std::path::Path::new(&row.report_dir);

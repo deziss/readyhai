@@ -259,9 +259,40 @@ pub fn build_request(case: &PlannedCase, target: &str) -> Result<RequestSpec, St
         if matches!(method, "GET" | "HEAD" | "OPTIONS") {
             // payloads for bodiless methods belong in the query string
             let pairs = payload_pairs(p);
-            url.query_pairs_mut()
-                .extend_pairs(pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())));
-            sent_values.extend(pairs.into_iter().map(|(_, v)| v));
+            // Where the probe names a parameter the crawled URL already carries, its
+            // value *replaces* the observed one instead of being appended as a second
+            // occurrence. `?q=term&q=<payload>` lets the application pick either half,
+            // and most stacks read the first: the payload would ride along unexamined
+            // while the probe reported a clean negative. Replacing keeps the probe
+            // authoritative about the input it claims to have tested.
+            let existing: Vec<(String, String)> = url
+                .query_pairs()
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect();
+            let override_keys: Vec<&str> = pairs.iter().map(|(k, _)| k.as_str()).collect();
+            let mut merged: Vec<(String, String)> = existing
+                .iter()
+                .map(|(k, v)| match override_keys.iter().position(|o| o == k) {
+                    Some(i) => (k.clone(), pairs[i].1.clone()),
+                    None => (k.clone(), v.clone()),
+                })
+                .collect();
+            for (k, v) in &pairs {
+                if !existing.iter().any(|(ek, _)| ek == k) {
+                    merged.push((k.clone(), v.clone()));
+                }
+            }
+            if merged.is_empty() {
+                // Nothing to keep: fall back to appending so a payload-only query is
+                // still built exactly as before.
+                url.query_pairs_mut()
+                    .extend_pairs(pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+            } else {
+                url.set_query(None);
+                url.query_pairs_mut()
+                    .extend_pairs(merged.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+            }
+            sent_values.extend(pairs.iter().map(|(_, v)| v.clone()));
         } else {
             let (inferred_ct, b) = body_and_type(p);
             let ct = explicit_ct.clone().unwrap_or(inferred_ct);

@@ -1622,7 +1622,11 @@ fn version_printed_only_on_stderr_is_ready() {
     // reports its version on either stream works, so this must be Ready, not "unparsable".
     let dir = scratch("ready-stderr");
     let name = uniq_tool("errver");
-    fake_tool(&dir, &name, "echo '[INF] Faketool Engine Version: v9.8.7' >&2");
+    fake_tool(
+        &dir,
+        &name,
+        "echo '[INF] Faketool Engine Version: v9.8.7' >&2",
+    );
     let env = iso_env_with(&dir, &[&name]);
     let st = readiness::probe_spec(&name, &exec_spec(&name), &env);
     assert_eq!(st.readiness, Readiness::Ready);

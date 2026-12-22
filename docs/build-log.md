@@ -524,3 +524,20 @@ Release notes: [../CHANGELOG.md](../CHANGELOG.md) (`v3.13.1`).
 ### Verification status
 - `cargo test --bin readyhai`: **73/73 passed** across `code_audit` (`3`), `fix` (`9`), `qa::ui::browser_agent` (`3`), and `llm` (`58`).
 - `readyhai:3.13.1` & `readyhai-frontend:3.13.1` release version synced.
+
+## Round 20: Exploitation Loop Correctness & Out-of-Band Honesty (2026-12-22)
+
+Release notes: [../CHANGELOG.md](../CHANGELOG.md) (`v3.14.0`).
+
+### What landed
+- **Thinking core and skill-driven loop (`src/agent/exploit/`, `agent-skills/`, `build.rs`)**: 12 `SKILL.md` playbooks embedded at build time feed a think → probe → prove → record → re-plan loop with parallel specialist lanes and a critic; the model chooses the angle, never the request.
+- **Query-surface payloads actually reach the wire (`src/agent/exploit/probe.rs`, `src/agent/exec/builder.rs`)**: `component` must stay the discovered route verbatim or plan validation rejects the case, so the value now travels in the payload and the executor replaces the observed value of a same-named parameter instead of appending a second occurrence.
+- **Out-of-band honesty (`src/agent/exec/probe.rs`, `src/agent/oracle/`, `src/agent/exploit/verify.rs`)**: the substitution placeholder comes from the request itself, the marker is matched raw and percent-encoded, and a token that never left the process is reported `not_evaluated` rather than refuted.
+- **Callback reachability gate (`src/agent/pipeline/stages.rs`)**: `oob_channel_reachable` decides from the target's host whether a loopback collector could ever be hit, so loopback targets get the OOB angles tested and remote ones say so honestly.
+- **Control differentials need a 2xx (`src/agent/exploit/proof.rs`)**: an error page that differs from the baseline is no longer evidence of an exposed surface.
+- **Truthful sourcing (`src/agent/exploit/verify.rs`)**: `stage_sources.exploit_loop` reports `llm+deterministic` only when a lane actually consulted the model.
+
+### Verification status
+- `cargo test --bin readyhai`: **1363 passed, 0 failed** (`qa::api::tests::a_1500_operation_spec…` is a wall-clock bound that needs `--test-threads=1` on a loaded box: 3.5 s alone).
+- `cargo clippy --all-targets --locked -- -D warnings` and the `--no-default-features` gate: clean. `cargo fmt --check`: clean.
+- Live self-scan (`readyhai serve` on `127.0.0.1:18099`, `READYHAI_ENVIRONMENT=nonprod`) and live scan of `https://modushi.deziss.com`: 0 defects, and the exploit tally keeps its honesty — refuted only where an experiment really ran, `not_evaluated` for angles the run could not evidence.

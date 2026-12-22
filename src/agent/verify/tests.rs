@@ -837,6 +837,9 @@ fn replay_votes_follow_the_original_failing_checks() {
 
 fn run_opts(k: u32) -> crate::agent::pipeline::RunOptions {
     crate::agent::pipeline::RunOptions {
+        // Loop off: these tests count requests against the plan, and the loop deliberately
+        // adds probes of its own. The loop has its own tests in `exploit::tests`.
+        exploit_loop: false,
         budget: RunBudget::new(80, 800, Duration::from_secs(120), 0.0),
         credentials: Credentials::none(),
         llm: crate::agent::pipeline::LlmMode::Off,
