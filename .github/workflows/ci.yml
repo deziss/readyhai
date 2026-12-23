@@ -36,6 +36,12 @@ jobs:
           chmod +x scripts/version.sh
           ./scripts/version.sh check
 
+      # The image build only runs on PRs and at publish time, so a compile-time
+      # input missing from the Docker context otherwise first shows up as a
+      # failed release. Checked on every push instead.
+      - name: Check Docker build context
+        run: python3 scripts/check_docker_context.py
+
       - name: Check code formatting
         run: cargo fmt -- --check
 

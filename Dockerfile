@@ -6,6 +6,10 @@ RUN mkdir src && echo 'fn main() {}' > src/main.rs \
  && cargo build --release --locked \
  && rm -rf src
 COPY src ./src
+# build.rs generates the embedded skill pack into OUT_DIR; without it (or without
+# agent-skills/) the crate fails to compile: env!("OUT_DIR") is undefined.
+COPY build.rs ./
+COPY agent-skills ./agent-skills
 COPY templates ./templates
 COPY tools.lock.toml ./
 COPY policies ./policies
