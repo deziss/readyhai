@@ -4,6 +4,14 @@ All notable changes to ReadyHai are recorded here. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+## [3.14.2] - 2026-12-23
+
+### Fixed
+
+- **Docker images build and publish again (`Dockerfile`)**: since 3.14.0, `Publish images` failed every release with `error: environment variable OUT_DIR not defined at compile time`. `build.rs` compiles the skill pack into `OUT_DIR/skill_pack.rs`, which `src/agent/exploit/mod.rs` includes via `env!("OUT_DIR")` — but neither `build.rs` nor `agent-skills/` was in the image build context, so the build script never ran. Host builds worked because the files exist in the tree, and the CI docker job only runs on pull requests. Both are now COPY'd into the builder stage, so `ghcr.io/deziss/readyhai` and the frontend image build and publish again.
+- **A context gap can no longer hide (`scripts/check_docker_context.py`, `.github/workflows/ci.yml`)**: on every push, every repo path the crate reads at compile time (`build.rs` inputs and non-test `include_str!("../..")` roots) must have a matching `COPY` in the Dockerfile. Verified to fail against the broken Dockerfile with `build.rs`, `agent-skills` and to pass against the fixed one.
+- **Compose pointed at a tag that never existed (`docker-compose.yml`)**: the default image was `ghcr.io/deziss/readyhai:3.12.0`, which was never published because image publishing broke before it. Defaults now track the released tag.
+
 ## [3.14.1] - 2026-12-22
 
 ### Fixed

@@ -554,3 +554,16 @@ Two pre-existing gate failures stopped the `v3.14.0` tag from ever reaching the 
 - `cargo test --locked`: **1364 passed, 0 failed** (one additional test landed after Round 20).
 - `cargo clippy --all-targets --locked -- -D warnings` (default and `--no-default-features`): clean.
 - `cargo deny check`: advisories ok, bans ok, licenses ok, sources ok.
+
+## Round 22: 3.14.2 — Docker Image Build Repair
+
+The thinking loop shipped, but the *container* did not: `Publish images` failed on v3.14.0 and v3.14.1 with `error: environment variable OUT_DIR not defined at compile time`. `build.rs` generates `OUT_DIR/skill_pack.rs` from `agent-skills/*/SKILL.md`, and `src/agent/exploit/mod.rs` includes it via `env!("OUT_DIR")`. The Dockerfile never copied `build.rs` or `agent-skills/` into the build context, so the script never ran inside the image. Every host build passed because the files live in the working tree, and CI's docker job only runs on pull requests — so a broken image first surfaced as a failed release.
+
+- **Dockerfile**: `COPY build.rs ./` and `COPY agent-skills ./agent-skills` added to the builder stage.
+- **Guard (`scripts/check_docker_context.py`, wired into CI `Build & Test`)**: collects the repo roots the crate reads at compile time — `build.rs` inputs plus non-test `include_str!("../..")` roots (`#[cfg(test)]` spans are parsed out so test fixtures don't count) — and fails when one lacks a matching `COPY`. Reproduced the shipped bug against the old Dockerfile (reports `build.rs`, `agent-skills`) and passed against the new one. Chosen over "just build the image on every push" because the full image build is a 20+ minute QEMU amd64/arm64 matrix.
+- **`docker-compose.yml`**: default image tags referenced `3.12.0`, which was never published (publishing broke before it); now points at the released tag.
+
+### Verification status
+- `docker build` (target `builder` and full image): both succeed inside Docker with this Dockerfile (verified under 3.14.1, which carries the identical fix plus no Rust changes); build log shows `embedded 12 skills pack file(s)` and the image binary runs with the skill pack present.
+- `python3 scripts/check_docker_context.py`: OK (and exits 1 on the pre-fix Dockerfile).
+- `scripts/version.sh check`: all version references synchronized at 3.14.2.
