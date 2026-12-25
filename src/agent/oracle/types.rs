@@ -22,6 +22,10 @@ pub struct ProbeEvidence {
     /// The callback placeholder was still in the request that went out, so no token was
     /// ever armed: an absent callback here says nothing about the target.
     pub oast_placeholder_unsubstituted: bool,
+    /// The callback address we advertised cannot be reached *from the target*, so a callback
+    /// could not have arrived regardless of whether the defect exists. The text explains which
+    /// addresses were involved. Silence here is not evidence of absence.
+    pub oast_unreachable: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

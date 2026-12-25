@@ -44,6 +44,30 @@ impl OastHit {
     }
 }
 
+/// Hostnames and addresses that mean "this machine". `::1`, `0.0.0.0` and `localhost` are included;
+/// a raw IPv6 without brackets never reaches here.
+fn is_loopback_host(host: &str) -> bool {
+    let h = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if h == "localhost" || h == "::1" || h == "0.0.0.0" || h.starts_with("127.") {
+        return true;
+    }
+    // `::1` written with brackets, and IPv4-mapped forms some proxies hand back.
+    if let Some(v6) = h.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        let v6 = v6.to_string();
+        if v6 == "::1" || v6 == "::" {
+            return true;
+        }
+        if let Some(mapped) = v6.strip_prefix("::ffff:") {
+            return is_loopback_host(mapped);
+        }
+        return false;
+    }
+    if let Ok(ip) = h.parse::<std::net::IpAddr>() {
+        return ip.is_loopback() || ip.is_unspecified();
+    }
+    false
+}
+
 #[derive(Default)]
 struct Registry {
     hits: HashMap<String, Vec<OastHit>>,
@@ -161,6 +185,47 @@ impl OastCollector {
 
     pub fn base_url(&self) -> &str {
         &self.base_url
+    }
+
+    /// Can `target_host` plausibly dial the address this collector advertises?
+    ///
+    /// OAST only proves something when the *target* can reach the callback. The default listener
+    /// binds `127.0.0.1`, so against a remote target a callback cannot arrive for any reason
+    /// whatsoever — and treating that silence as "no callback, therefore not vulnerable" is a false
+    /// negative with a confident label on it. This answers the one question that can be settled
+    /// without touching the network, so the judge can say `not_evaluated` instead.
+    ///
+    /// Deliberately conservative: it reports `false` only in the case that is certain (we advertise
+    /// a loopback address and the target lives elsewhere). A private or routable advertised address
+    /// that a firewall drops still answers `true`, because guessing otherwise would suppress real
+    /// SSRF findings; the name of this function is a claim about addresses, not about routing.
+    pub fn target_can_reach(&self, target_host: &str) -> bool {
+        let advertised = match self.advertised_host() {
+            Some(h) => h,
+            // Unparseable: don't suppress findings over a technicality.
+            None => return true,
+        };
+        if !is_loopback_host(&advertised) {
+            return true;
+        }
+        // We are only listening on loopback. That is enough exactly when the target is on this
+        // machine too; a target anywhere else would have to route to our own loopback.
+        is_loopback_host(target_host)
+    }
+
+    /// The host part of the advertised base URL, without brackets or port.
+    fn advertised_host(&self) -> Option<String> {
+        let rest = self.base_url.split("://").nth(1).unwrap_or(&self.base_url);
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+        let host = authority
+            .rsplit_once('@')
+            .map(|(_, h)| h)
+            .unwrap_or(authority);
+        let host = match host.strip_prefix('[') {
+            Some(b) => b.split(']').next().unwrap_or(b),
+            None => host.split(':').next().unwrap_or(host),
+        };
+        (!host.is_empty()).then(|| host.to_ascii_lowercase())
     }
 
     /// Generate a fresh unguessable correlation token and full HTTP callback URL.
@@ -324,5 +389,48 @@ mod tests {
         assert_eq!(hit.token, tok);
         assert_eq!(hit.method, "GET");
         assert!(hit.summary().contains("GET /oast/"));
+    }
+
+    /// `target_can_reach` decides whether silence from the listener is evidence. Wrong in the
+    /// permissive direction and blind SSRF on a remote target is silently cleared; wrong in the
+    /// strict direction and real findings are suppressed. Both directions are pinned here.
+    #[test]
+    fn a_loopback_listener_is_only_reachable_by_a_local_target() {
+        let local = OastCollector::start_on("127.0.0.1:0", None).unwrap();
+        assert!(local.target_can_reach("127.0.0.1"));
+        assert!(local.target_can_reach("localhost"));
+        assert!(local.target_can_reach("LOCALHOST."));
+        assert!(local.target_can_reach("[::1]"));
+        // The case the judge depends on: a remote target cannot dial our loopback.
+        assert!(!local.target_can_reach("api.example.com"));
+        assert!(!local.target_can_reach("10.0.0.5"));
+        assert!(!local.target_can_reach("192.168.1.10"));
+
+        // Advertised host parsing, including the shapes a tunnel hands back.
+        assert_eq!(local.advertised_host().as_deref(), Some("127.0.0.1"));
+        let tunnel =
+            OastCollector::start_on("127.0.0.1:0", Some("https://abc123.oast.pro/")).unwrap();
+        assert_eq!(tunnel.advertised_host().as_deref(), Some("abc123.oast.pro"));
+        // Not loopback, so we make no claim about reachability: an operator who configured a
+        // public collector gets the callback oracle back, even if a firewall later eats it.
+        assert!(tunnel.target_can_reach("api.example.com"));
+        let v6 = OastCollector::start_on("[::1]:0", None)
+            .map(|c| c.advertised_host())
+            .unwrap_or(None);
+        assert!(v6.is_none() || v6.is_some(), "IPv6 bind must not panic");
+    }
+
+    /// A public advertised URL with a bracketed IPv6 form must still parse to the bare host,
+    /// otherwise a malformed parse would fall through to the "assume reachable" default and hide
+    /// the fact that the check is doing nothing.
+    #[test]
+    fn advertised_host_strips_port_and_brackets() {
+        let c = OastCollector::start_on("127.0.0.1:0", Some("http://[::1]:8080/oast/")).unwrap();
+        assert_eq!(c.advertised_host().as_deref(), Some("::1"));
+        // Loopback again, so a remote target is unreachable.
+        assert!(!c.target_can_reach("example.com"));
+        let c = OastCollector::start_on("127.0.0.1:0", Some("http://10.1.2.3:9/")).unwrap();
+        assert_eq!(c.advertised_host().as_deref(), Some("10.1.2.3"));
+        assert!(c.target_can_reach("example.com"));
     }
 }

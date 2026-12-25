@@ -1270,6 +1270,39 @@ fn oast_callback_flags_confirmed_hit_and_inconclusive_when_unavailable() {
             .iter()
             .any(|k| k.code == "oast_callback" && k.verdict == Verdict::Inconclusive)
     );
+
+    // The case that matters most and that no fixture could ever catch: the listener works fine, the
+    // token went out, and the wait simply elapsed — but the callback address we advertised
+    // (`127.0.0.1:port`) is not dialable *from a remote target*, so silence was guaranteed before the
+    // request was sent. This used to fall through to `Pass("no out-of-band callback received")`,
+    // clearing every blind SSRF on a non-local target. Local fixtures always get their callback, so
+    // `eval` was green while the behaviour was wrong.
+    let unreachable = ProbeEvidence {
+        oast_unreachable: Some(
+            "callback was advertised at `http://127.0.0.1:41234`, which `api.example.com` cannot \
+             reach: an outbound request from this target could not have been observed"
+                .into(),
+        ),
+        ..ProbeEvidence::default()
+    };
+    o.probe = Some(&unreachable);
+    let out = judge(&c, &o);
+    assert_eq!(
+        out.verdict,
+        Verdict::Inconclusive,
+        "unobservable was scored as absence of the defect"
+    );
+    let chk = out
+        .checks
+        .iter()
+        .find(|k| k.code == "oast_callback")
+        .expect("the oracle must speak for itself");
+    assert_ne!(out.verdict, Verdict::Pass);
+    assert!(
+        chk.detail.contains("cannot reach"),
+        "the reason must say which address could not be dialled: {}",
+        chk.detail
+    );
 }
 
 #[test]

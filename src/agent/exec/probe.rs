@@ -131,6 +131,16 @@ pub fn send_with_probe_oracle(
                     // The token never reached the wire, so sitting around waiting for a
                     // callback would only be theatre. Say so instead of answering.
                     evidence.oast_placeholder_unsubstituted = true;
+                } else if !col.target_can_reach(host) {
+                    // Same reasoning one level up: we advertised a listener the target cannot
+                    // dial, so waiting is theatre and "no callback" would be a false negative.
+                    // The request is still sent with a real token (the response itself is
+                    // evidence), but the callback oracle is reported as not evaluated.
+                    evidence.oast_unreachable = Some(format!(
+                        "callback was advertised at `{}`, which `{host}` cannot reach: an \
+                         outbound request from this target could not have been observed",
+                        col.base_url()
+                    ));
                 } else {
                     oast_token = Some((tok, (*wait_ms).min(2000)));
                 }

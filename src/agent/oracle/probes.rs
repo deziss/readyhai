@@ -4,6 +4,7 @@ use super::super::triage::severity_for;
 use super::super::types::{PlannedCase, ProbeOracle};
 use super::signatures::has_dom_xss_sink_flow;
 use super::types::{Observation, OracleCheck, Severity, Technique, Verdict, chk};
+use crate::llm::untrusted::redact_then_truncate;
 
 /// Normalize volatile digits and whitespace so timestamps/request IDs don't masquerade as boolean diffs.
 pub(crate) fn normalize_diff_body(s: &str) -> String {
@@ -261,6 +262,18 @@ pub(crate) fn probe_oracle_checks(
                     None,
                     "OAST callback token never left this process: the placeholder was \
                      still present in the request that was sent",
+                ));
+            } else if let Some(why) = &ev.oast_unreachable {
+                // Before this arm existed the fall-through below answered this case with
+                // `Pass("no out-of-band callback received")`: a remote target being unable to dial
+                // our loopback listener was recorded as *evidence of absence*, so every blind SSRF
+                // on a non-local target was silently cleared. Absence of an observable signal is
+                // not absence of the defect.
+                checks.push(chk(
+                    "oast_callback",
+                    Verdict::Inconclusive,
+                    None,
+                    redact_then_truncate(why, 240),
                 ));
             } else if ev.oast_hit {
                 let detail = ev
