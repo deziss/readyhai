@@ -445,6 +445,8 @@ One consequence is worth stating plainly: **a playbook is not capability.** Addi
 
 The loop's own verdict string is `confirmed`, `explored-unproven`, `not-started` or `stopped`. `explored-unproven` is the honest answer more often than any vendor will admit, and it is a better product decision than a number that implies coverage the run did not do.
 
+**A quick profile says what it skipped.** At `--profile quick` the injection, auth/JWT/BFLA, BOPLA and business-logic generators each return nothing, and the adaptive ReAct waves, the exploitation loop and `--repo` white-box analysis do not run. That is correct — quick exists to be fast and cheap — but a report that stayed silent about it read as *tested and clean*, the same "silence read as absence" error again, one layer up: not a probe judging the unobservable, a whole profile. So a quick agent run carries a `notes` line naming every angle it declined and the flag that turns them on (`stages.rs`, `quick_depth_disclosure`, pinned by `quick_depth_declares_what_it_did_not_test`, so a later profile change that quietly drops an angle has to update the disclosure too). `standard` and `deep` emit nothing, since the disclaimer would be false for them. Quick is reachable on the agent path through `--profile quick` and `"profile": "quick"` in the REST run and `readyhai_agent_swarm`; the CLI `agent` command hardcodes `standard`.
+
 ### Evaluation Harness
 
 `readyhai eval` scores the QA engine and the agent against fixtures with **known, seeded defects**: recall, false positives, pass^k, verdict stability, and request and time budgets. It needs only `python3` (the fixture servers are stdlib scripts) and `git`; no network, no docker, no LLM. CI runs it as the `eval` job.

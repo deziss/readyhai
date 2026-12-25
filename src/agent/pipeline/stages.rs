@@ -56,6 +56,29 @@ use crate::llm::{call_params, clamp_thinking_budget};
 /// never tried. `host.docker.internal` is deliberately *not* treated as local: from
 /// inside a container that name reaches the host's stack, while the collector binds
 /// the container's, so callbacks would be lost.
+/// Say out loud what a `quick` run did not look at.
+///
+/// At `quick` depth the injection, auth/JWT/BFLA, BOPLA and business-logic generators each return
+/// nothing, the adaptive ReAct waves and the exploitation loop do not run, and `--repo` white-box
+/// analysis is skipped. The defects those angles find are therefore absent from the report *as
+/// though they had been tested and were not found* — the same "silence read as absence" failure this
+/// codebase keeps having to remove, one layer up: not a probe judging the unobservable, a whole
+/// profile. Reachable via `--profile quick` (`scan`, `qa`) and `"profile": "quick"` (REST agent run,
+/// `readyhai_agent_swarm`); the CLI `agent` command hardcodes `standard` and cannot reach it.
+///
+/// This cannot make quick run deeper, and it should not: quick exists to be fast and cheap. What it
+/// must not be is quiet. Names the skipped angles and the flag that turns them on, so a reader of
+/// `report.json` or the terminal sees the boundary of the test rather than inferring a clean pass.
+pub(crate) fn quick_depth_disclosure(depth: Depth) -> Option<String> {
+    (depth == Depth::Quick).then(|| {
+        "profile=quick: the injection, auth/JWT/BFLA, BOPLA and business-logic attack generators are \
+         all skipped, as are adaptive ReAct follow-up waves, the agentic exploitation loop and \
+         --repo white-box analysis. Absence of those findings here means they were never looked for, \
+         not that they are absent — use --profile standard or --profile deep to test them."
+            .to_string()
+    })
+}
+
 pub(crate) fn oob_channel_reachable(target: &str) -> bool {
     if std::env::var("READYHAI_OAST_URL")
         .ok()
@@ -381,6 +404,9 @@ pub(crate) fn agent_stages(
     let change_ops = change.as_ref().is_some_and(|a| !a.set.is_empty());
     // 1b-wb. white-box AST bridge when `--repo` is supplied (works even without `--diff-base` or `--spec`)
     let depth = Depth::from_profile(&req.profile);
+    if let Some(note) = quick_depth_disclosure(depth) {
+        rep.notes.push(note);
+    }
     let whitebox = req.repo.as_deref().and_then(|repo| {
         if depth == Depth::Quick {
             return None;

@@ -2806,3 +2806,37 @@ fn loopback_targets_can_receive_a_callback_and_remote_ones_cannot() {
         );
     }
 }
+
+/// `quick` is the *default* profile, and at that depth four attack generators, the ReAct waves,
+/// the exploitation loop and white-box analysis all decline to run. A report that then reads as a
+/// clean pass is lying about what was tested, so the run must name the skipped angles. Pinning the
+/// text is deliberate: a future profile change that quietly removes an angle has to update this too.
+#[test]
+fn quick_depth_declares_what_it_did_not_test() {
+    use super::stages::quick_depth_disclosure;
+    use crate::agent::plan::Depth;
+
+    let note = quick_depth_disclosure(Depth::Quick).expect("quick must declare its own limits");
+    for angle in [
+        "injection",
+        "auth/JWT/BFLA",
+        "BOPLA",
+        "business-logic",
+        "ReAct",
+        "exploitation loop",
+        "white-box",
+    ] {
+        assert!(
+            note.contains(angle),
+            "the disclosure omits {angle:?}, so a reader would not know it was skipped: {note}"
+        );
+    }
+    assert!(
+        note.contains("never looked for") && note.contains("--profile standard"),
+        "the note must distinguish 'not found' from 'not sought' and say how to go deeper: {note}"
+    );
+
+    // The depths that *do* run those angles must not emit a misleading disclaimer.
+    assert_eq!(quick_depth_disclosure(Depth::Standard), None);
+    assert_eq!(quick_depth_disclosure(Depth::Deep), None);
+}
