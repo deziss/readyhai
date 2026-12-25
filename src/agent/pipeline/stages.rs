@@ -1213,6 +1213,17 @@ pub(crate) fn agent_stages(
 
         let pack = SkillPack::load(None);
         rep.loaded_skills = pack.ids();
+        // Self-disclosure: which reported classes this pack can actually pursue. A gap is not a
+        // failure of this run and must not be reported as one — it says the loop has no doctrine or
+        // probe for a class the deterministic phase can still report, so the reader knows the run
+        // could not escalate or prove it. Never derived from the target.
+        for w in super::super::exploit::coverage::audit(&pack)
+            .warnings()
+            .into_iter()
+            .take(4)
+        {
+            rep.notes.push(format!("exploit coverage: {w}"));
+        }
         let oob_available = oob_channel_reachable(&req.target);
         let gates = Gates::from_run(
             &req.target,

@@ -2,7 +2,7 @@
 id: unauthenticated-read
 name: Unauthenticated read
 description: Prove a request that should require authentication succeeds (or leaks real data) with no credentials at all.
-rule_prefixes: auth.unauth-, access-control.unauthenticated, api.unauthenticated, http.unauth
+rule_prefixes: auth.unauth-, access-control.unauthenticated, api.unauthenticated, http.unauth, auth.unauthenticated-read
 tags: auth, anonymous, 200-ok, endpoint
 phase_hint: probe
 risk: safe

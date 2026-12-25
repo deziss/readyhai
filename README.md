@@ -417,6 +417,24 @@ READYHAI_SKILLS_DIR=~/my-skills readyhai agent https://staging.internal
 
 To ship it, put the directory under `agent-skills/` and rebuild — `cargo build` warns with the number of embedded files, and a non-UTF-8 file is skipped with a warning rather than corrupting the pack. `READYHAI_SKILLS_DIR` is also how you *override* a shipped skill: same id wins, and a project can keep its own doctrine out of the binary. The prompts the loop thinks with are replaceable the same way (`exploit_thinker.md`, `exploit_critic.md` under the prompts directory named by `READYHAI_PROMPTS_DIR`). See [agent-skills/README.md](agent-skills/README.md) for the front-matter format, the per-skill limit `max_probes`, and the gate rules every skill inherits.
 
+**Which classes the loop can actually pursue.** A defect carries a failure code from one table (`triage::rules`), doctrine is chosen by routing a rule to a playbook (`skills.rs`), and what may be sent comes from a recipe table keyed by playbook id (`probe.rs`). Those three vocabularies live in different files, so they drift — and when they do, nothing fails loudly: routing simply returns nothing, the loop sends no probe, and the run still reads as a clean pass. That is a worse outcome than a low score, so the mapping is declared in one place and re-checked at run time against the pack that will really run.
+
+```bash
+readyhai exploits coverage          # table, class owners, and any gap
+readyhai exploits coverage --json   # the same for tooling
+```
+
+| Owner | Classes | What it means |
+|---|---|---|
+| `loop` | `authz`, `sensitive_exposure`, `oast_callback`, `blind_boolean_injection`, `ssti`, `business_logic`, `control_differential` | Doctrine routes to a playbook owning a probe **and** a proof class, so the loop can pursue, escalate and prove it |
+| `first_shot` | `path_traversal`, `blind_time_injection`, `open_redirect`, `cors_credentialed`, `race_condition`, `mass_assignment`, `graphql_introspection`, `dom_xss`, `stored_xss`, `clickjacking`, `injection_reflection` | Tested by the deterministic attack generators, baseline cases or the browser checks. Covered — but the loop cannot escalate or chain from them |
+| `observed` | `error_disclosure`, `excessive_data_exposure`, `client_secret_leak`, `sourcemap_exposure`, `cookie_hygiene`, `cors` | Judged from a response the run already fetched. There is no probe to plan, so routing doctrine at them is meaningless |
+| `contract` | `server_error`, `expected_status`, `expected_redirect`, `content_type`, `contract_fields`, `slow_response`, `undocumented_status`, `delete_not_effective` | Spec and hygiene signals, deliberately never the loop's job |
+
+The table cannot flatter itself. `audit()` resolves every `loop` class by calling `SkillPack::route` exactly as `skill_for` does, so a class that leads to no playbook — or to a playbook owning no recipe — is reported *not pursuable*, with the reason, instead of as covered. Every code in the severity table must be claimed by exactly one owner or `ownership_problems()` refuses to print the table at all; the test that enforces it turns a new failure code into a decision rather than a silently untested angle. The same warnings, capped at four per run, are written into `report.json` notes as `exploit coverage: …`, so a run that structurally could not pursue a class says so rather than reading as clean.
+
+One consequence is worth stating plainly: **a playbook is not capability.** Adding `agent-skills/foo/SKILL.md` teaches the model what to want; only a `Recipe` plus its `OracleKind` in `probe.rs` gives the loop hands. That is why `doctrine_without_probes` is treated as a gap and not as coverage, and why doctrine-with-no-recipe that happens to out-rank the playbook which *can* prove a class is reported as removing coverage (`coverage_audit_actually_detects_drift` builds exactly that state and asserts the hijacked class flips to not pursuable). Capability remains a Rust change with a proof class and a test — never a text edit.
+
 **Reading the result honestly.** Every agent run — CLI, API or MCP — is written by the same code path to `<data>/agent-runs/<run id>/report.json` (`pipeline/mod.rs` → `store.rs`; the terminal prints the Run ID, not the path, and the API serves that same file). Three fields there come from this phase, and each distinguishes "not tested" from "nothing found":
 
 - `loaded_skills` — ids of the playbooks the run actually had in hand. The stage fills it only inside the loop branch, so an empty list also means the loop never started (`READYHAI_EXPLOIT_LOOP=off`, `--dry-run`, quick depth, no budget, cancelled) — never that the skills were tried and found clean. `agent.stage_sources.exploit_loop` says `deterministic` or `llm+deterministic` when it ran and has no entry at all when the gate shut.

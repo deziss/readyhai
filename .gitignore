@@ -109,3 +109,7 @@ docs/superpowers/
 
 # Generated eval output (CI builds it on the fly; do not commit)
 /eval-report/
+
+# Graphify knowledge-graph outputs (regenerable, never commit)
+graphify-out/
+.graphifyignore

@@ -442,6 +442,14 @@ enum ExploitsCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Which failure classes the agent can actually pursue in its exploitation loop, and which it
+    /// only tests once or merely observes. Catalogue only: a static audit of the loaded skill pack
+    /// and probe recipes, no requests sent and no settings read.
+    Coverage {
+        /// Machine-readable output
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -827,6 +835,8 @@ fn run() -> anyhow::Result<u8> {
                 print_exploit_templates();
                 Ok(0)
             }
+            // Also catalogue only: an audit of the loaded pack versus the recipe table.
+            ExploitsCmd::Coverage { json } => print_exploit_coverage(json),
             ExploitsCmd::Run { fingerprints, json } => {
                 let fps: Vec<String> = fingerprints
                     .iter()
@@ -1508,6 +1518,106 @@ fn print_exploit_templates() {
          follow scope.toml and are refused on hosts tagged env = \"prod\".",
         ts.len()
     );
+}
+
+/// Print the loop's class coverage: which failure codes the exploitation loop can pursue with
+/// doctrine, a probe and a proof class, and which it cannot. Exit code 0 even when gaps exist — this
+/// is a disclosure, not a gate — but the gaps are printed loudly and named.
+fn print_exploit_coverage(json: bool) -> anyhow::Result<u8> {
+    let pack = agent::exploit::SkillPack::load(None);
+    let audit = agent::exploit::coverage::audit(&pack);
+    let integrity = agent::exploit::coverage::ownership_problems();
+
+    if json {
+        let value = serde_json::json!({
+            "ownership_integrity": integrity,
+            "loop_classes": audit.classes,
+            "doctrine_without_probes": audit.doctrine_without_probes,
+            "recipes_without_doctrine": audit.recipes_without_doctrine,
+            "warnings": audit.warnings(),
+            "owners": agent::exploit::FAILURE_CLASS_OWNERSHIP.iter().map(|(code, owner)| serde_json::json!({
+                "code": code, "owner": owner.as_str(), "meaning": owner.meaning(),
+            })).collect::<Vec<_>>(),
+            "pack_skills": pack.ids(),
+        });
+        println!("{}", serde_json::to_string_pretty(&value)?);
+        return Ok(0);
+    }
+
+    if !integrity.is_empty() {
+        // The table below would describe a taxonomy that does not add up. Say so first.
+        eprintln!("readyhai: the coverage taxonomy itself is inconsistent:");
+        for p in &integrity {
+            eprintln!("  ! {p}");
+        }
+    }
+
+    println!(
+        "{:<26} {:<12} {:<28} {:>6}  PROOF CLASSES / WHY NOT",
+        "FAILURE CODE", "OWNER", "SKILL", "PROBES"
+    );
+    for c in &audit.classes {
+        println!(
+            "{:<26} {:<12} {:<28} {:>6}  {}",
+            c.code,
+            c.owner.as_str(),
+            c.skill.clone().unwrap_or_else(|| "-".into()),
+            c.probes,
+            fold(
+                &if c.pursuable {
+                    let mut s = c.proofs.join(", ");
+                    if c.needs_oob {
+                        s.push_str(
+                            " (needs an out-of-band channel; without one this is not_evaluated)",
+                        );
+                    }
+                    s
+                } else {
+                    c.reason.clone()
+                },
+                132,
+                76
+            ),
+        );
+    }
+
+    println!("\nEvery failure code the agent can emit, and who tests it:");
+    let mut by_owner: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
+    for (code, owner) in agent::exploit::FAILURE_CLASS_OWNERSHIP {
+        by_owner.entry(owner.as_str()).or_default().push(code);
+    }
+    for (owner, codes) in &by_owner {
+        let meaning = agent::exploit::FAILURE_CLASS_OWNERSHIP
+            .iter()
+            .find(|(_, o)| o.as_str() == *owner)
+            .map(|(_, o)| *o)
+            .map(|o| o.meaning())
+            .unwrap_or("");
+        println!("  {:<12} {}", owner, meaning);
+        for chunk in codes.chunks(4) {
+            println!("    {}", chunk.join(", "));
+        }
+    }
+
+    let warnings = audit.warnings();
+    if warnings.is_empty() {
+        println!(
+            "\nNo gaps: every class the loop claims it owns resolves to a playbook, a probe and a\n\
+             proof class. Classes owned by `first_shot`/`observed`/`contract` are still tested, just\n\
+             not pursued, escalated or chained by the loop."
+        );
+    } else {
+        println!("\nGaps in the loop ({}):", warnings.len());
+        for w in &warnings {
+            println!("  ! {w}");
+        }
+        println!(
+            "\nA gap means the agent can still report that class from the phase that owns it, but the\n\
+             exploitation loop has no doctrine or probe for it, so it cannot escalate it, chain from\n\
+             it, or prove it. Fix by adding playbook rule_prefixes, or a recipe plus its proof class."
+        );
+    }
+    Ok(0)
 }
 
 /// Fold a long single-line description into an indented paragraph so the table stays readable.

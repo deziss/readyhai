@@ -41,6 +41,50 @@ pub fn severity_for(code: &str, tech: Technique) -> Severity {
     }
 }
 
+/// Every failure code the agent can attach to a defect. This is a *closed, enumerable* list on
+/// purpose: `exploit::coverage` walks it to report which classes the exploitation loop can actually
+/// pursue, and a `class_meta` arm that is not listed here makes the drift test fail. Adding a code
+/// without adding it here (and saying how it is tested) is exactly the drift that lets a report
+/// imply coverage nobody implemented.
+pub const FAILURE_CODES: &[&str] = &[
+    "authz",
+    "sensitive_exposure",
+    "path_traversal",
+    "oast_callback",
+    "blind_boolean_injection",
+    "blind_time_injection",
+    "ssti",
+    "race_condition",
+    "mass_assignment",
+    "business_logic",
+    "error_disclosure",
+    "injection_reflection",
+    "cors",
+    "cors_credentialed",
+    "open_redirect",
+    "excessive_data_exposure",
+    "server_error",
+    "dom_xss",
+    "stored_xss",
+    "client_secret_leak",
+    "sourcemap_exposure",
+    "clickjacking",
+    "cookie_hygiene",
+    "graphql_introspection",
+    "control_differential",
+    "expected_status",
+    "expected_redirect",
+    "content_type",
+    "contract_fields",
+    "slow_response",
+    "undocumented_status",
+    "delete_not_effective",
+];
+
+/// The title `class_meta` returns for a code it does not know. Used by the drift test to prove
+/// every entry of [`FAILURE_CODES`] has a deliberate arm.
+pub(crate) const DEFAULT_CLASS_TITLE: &str = "Unexpected response status";
+
 pub(crate) fn class_meta(
     code: &str,
     technique: &str,
@@ -193,6 +237,15 @@ pub(crate) fn class_meta(
             "Confirm the path is meant to be reachable without authentication; if it is not, require \
              authorisation before it is served, and make unmatched paths answer with the same \
              generic response as everywhere else.",
+        ),
+        // Named explicitly rather than left to the catch-all below: this is the most common failure
+        // code the oracle emits, and the arm that follows must stay reserved for codes nobody has
+        // thought about yet (`exploit::coverage` asserts that distinction).
+        "expected_status" => (
+            "Unexpected response status",
+            "OWASP API9:2023 Improper Inventory Management",
+            "Align the endpoint's status codes with the documented/expected behaviour, or document \
+             the status the implementation really returns.",
         ),
         "delete_not_effective" => (
             "DELETE reports success but the resource remains",

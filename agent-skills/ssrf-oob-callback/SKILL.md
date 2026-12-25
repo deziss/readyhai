@@ -2,7 +2,7 @@
 id: ssrf-oob-callback
 name: SSRF and callback-based proof
 description: Prove a server-side fetch happens using a callback the run itself owns — never an attacker-chosen or third-party host.
-rule_prefixes: http.ssrf, ssrf, url., webhook.
+rule_prefixes: http.ssrf, ssrf, url., webhook., oast-callback, oob, ssrf.
 tags: ssrf, oob, oast, callback, webhook, blind
 phase_hint: probe
 risk: safe

@@ -2,7 +2,7 @@
 id: injection-parameter
 name: Injection via unvalidated input
 description: Prove an injected value changed behaviour in a measurable, non-destructive way — blind-first, never string-out.
-rule_prefixes: inject., injection., iinjection, sqli, command-injection, http.reflected_xss
+rule_prefixes: inject., injection., iinjection, sqli, command-injection, http.reflected_xss, blind-boolean-injection, ssti, injection-parameter
 tags: injection, sqli, xss, blind, differential, timing, oob
 phase_hint: probe
 risk: safe
@@ -48,6 +48,12 @@ provisional — the report says "query sink reachable via `id`", not "SQL inject
 Refuted requires the pair to produce byte-identical bodies across repeats *on a parameter the app
 actually reads*. If you cannot show the parameter is read (a control value changes something),
 report INCONCLUSIVE: unvalidated, not absent.
+
+Template injection (`ssti`) routes here and is proved the same way: an arithmetic probe whose result
+appears in the output (`EvaluatedExpression`) proves the server *evaluated a caller-supplied
+expression*, and that is the claim you may make. It does not prove a template engine, a sandbox
+escape, or code execution — do not upgrade it. Engine fingerprinting and `{{7*7}}`-style variants are the
+model's hypotheses to write, not something this loop ships payloads for.
 
 ## Never
 

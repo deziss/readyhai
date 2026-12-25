@@ -2,7 +2,7 @@
 id: server-side-misconfig
 name: Exposed server-side surface
 description: Prove a management/debug/dangerous endpoint is genuinely served by this app, not by a catch-all router.
-rule_prefixes: misconfig., http.debug, http.cors_wildcard, http.method, http.dangerous, http.admin-, http.server-status, http.weak-tls, http.unsafe
+rule_prefixes: misconfig., http.debug, http.cors_wildcard, http.method, http.dangerous, http.admin-, http.server-status, http.weak-tls, http.unsafe, control-differential, http.security-headers
 tags: misconfig, debug, methods, cors, headers, actuator, baseline
 phase_hint: recon
 risk: safe
