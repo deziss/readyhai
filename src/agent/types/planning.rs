@@ -162,6 +162,20 @@ impl PlannedCase {
             Some(SRC_NOT_APPLICABLE) | Some(SRC_AUTH_WALL)
         )
     }
+
+    /// Does this case carry a reason to run early that comes from *evidence* rather than from what
+    /// kind of case it is: it reproduces an open finding, re-tests a remembered defect, belongs to
+    /// an operation that failed or was flaky before, has an operator directive attached, or tests a
+    /// changed operation. These are the signals that make a case no longer speculative, and they are
+    /// deliberately narrower than the tier-3 membership test in [`plan_order`], which also admits
+    /// every authz and injection case (that is a class judgement, not evidence).
+    pub fn has_priority_signal(&self) -> bool {
+        !self.intel_note.is_empty()
+            || !self.regression_of.is_empty()
+            || self.history_priority
+            || self.source.as_deref() == Some("directives")
+            || !self.changed_ops.is_empty()
+    }
 }
 
 pub fn profile_case_cap(profile: &str) -> Option<usize> {
@@ -210,11 +224,29 @@ pub fn case_priority(c: &PlannedCase) -> (u8, u8) {
 /// advisory database context), then those related to a merely-known-open database finding, then
 /// every case that tests a changed operation or one with a failing or flaky past (and the root
 /// liveness probe, which is always kept), then the rest, each tier by [`case_priority`]. So
-/// truncation drops unchanged, never-failed operations with no open finding first. With no intel
-/// markers anywhere the relative order is exactly what it was before the intel tiers existed.
-pub fn plan_order(any_priority: bool) -> impl Fn(&PlannedCase) -> (u8, u8, u8) {
+/// truncation drops unchanged, never-failed operations with no open finding first. Within that
+/// third tier, changed operations sort ahead of the unchanged authz/injection cases that share it.
+/// With no intel markers anywhere the relative order is what it was before the intel tiers existed.
+pub fn plan_order(any_priority: bool) -> impl Fn(&PlannedCase) -> (u8, u8, u8, u8) {
     move |c| {
         let (class, risk) = case_priority(c);
+        // Rows that came from an operator/attack-data pack (`source == "attack-data"`, only ever
+        // set by the pack emitter) are incremental breadth, not priority, so they sit in the ordinary
+        // tier at the bottom class and are the first thing the cap removes. Measured reason: with
+        // packs sharing the injection tier, every payload added to the pack silently deleted an
+        // *existing* case at the cap -- the eval benchmark's blind boolean SQLi went undetected
+        // because pack rows spent the budget, and a `boundary` case stopped being planned in another
+        // suite. Breadth that is new and never yet validated must not be bought with coverage that
+        // already works; adding a row may cost a slot only in what is left over.
+        //
+        // Only when nothing *else* argues for the case. A pack row that reproduces an open finding,
+        // re-tests a remembered defect, has failed before, carries an operator directive or touches a
+        // changed operation is no longer speculative breadth, and demoting it would put payload
+        // provenance above evidence. Same signals `any_prioritised` and tier 3 already use.
+        let speculative_breadth = is_attack_pack(c) && !c.has_priority_signal();
+        if speculative_breadth {
+            return (4, 1, 6, risk);
+        }
         let tier = match intel_rank(c) {
             0 => 0,
             _ if !c.regression_of.is_empty() => 1,
@@ -231,8 +263,24 @@ pub fn plan_order(any_priority: bool) -> impl Fn(&PlannedCase) -> (u8, u8, u8) {
             }
             _ => 4,
         };
-        (tier, class, risk)
+        // Inside the "priority" tier, a case that tests a *changed* operation sorts ahead of one
+        // that merely happens to be injection or authz. The tier is deliberately shared -- a
+        // critical unchanged authz probe must not be cut before a changed one -- but with no
+        // tie-break the two were ordered only by class and risk, so once injection payloads grew
+        // past a handful, unchanged injection cases began sharing a key with changed ones and won
+        // their slots by insertion order. A run told it was testing the change first, and the plan
+        // quietly spent the cut on unrelated injections. Outside this tier the component is a
+        // constant, so no other tier's relative order moves.
+        let changed_first = tier == 3 && !c.changed_ops.is_empty();
+        (tier, u8::from(!changed_first), class, risk)
     }
+}
+
+/// Was this case built from an `attack-data` pack row? Derived from [`PACK_CASE_SOURCE`], which the
+/// injection emitter sets on those cases and nowhere else. Kept as a predicate on the case rather
+/// than a field so an older stored plan (which has no such source) keeps its old ordering.
+fn is_attack_pack(c: &PlannedCase) -> bool {
+    c.source.as_deref() == Some(crate::agent::attacks::injection::PACK_CASE_SOURCE)
 }
 
 /// Does any case of the plan test a changed operation?

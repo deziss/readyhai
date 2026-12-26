@@ -164,4 +164,51 @@ mod tests {
         assert!(!running_run_ids().contains(&"run-unit-cancel".to_string()));
         assert!(!request_cancel("../etc/passwd"));
     }
+
+    #[test]
+    fn added_pack_payloads_are_the_first_thing_a_case_cap_costs() {
+        // A payload pack is *added* breadth. If its cases inherit the injection class's priority,
+        // then every row added to the pack deletes an existing (already-validated) case once the plan
+        // hits the cap: coverage buys slots for untested payloads. That happened -- two eval suites
+        // went red the day the packs shipped, one losing a blind boolean SQLi the tool had always
+        // found. So an ordinary pack row must sort last, and only stay demoted while it carries no
+        // evidence of its own.
+        let pack_source = crate::agent::attacks::injection::PACK_CASE_SOURCE;
+        let mk_pack = |id: &str| {
+            let mut c = planned(id, "injection", "GET", "/api/q");
+            c.source = Some(pack_source.to_string());
+            c.risk_level = "critical".into();
+            c
+        };
+        let mut shipped = planned("s1", "injection", "GET", "/api/q");
+        shipped.risk_level = "medium".into();
+        let mut baseline = planned("b1", "boundary", "GET", "/api/list");
+        baseline.risk_level = "medium".into();
+
+        let key = plan_order(false);
+        let mut v = [mk_pack("p1"), shipped, baseline];
+        v.sort_by_key(|c| key(c));
+        assert_eq!(
+            v.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
+            ["s1", "b1", "p1"],
+            "a pack row must not displace a shipped probe or a baseline case: {:?}",
+            v.iter()
+                .map(|c| (c.id.as_str(), key(c)))
+                .collect::<Vec<_>>()
+        );
+
+        // Demotion is about *unproven* breadth, not about where a string came from. Once a pack row
+        // reproduces a finding, it is evidence and outranks both.
+        let mut proven = mk_pack("p2");
+        proven.intel_note = format!("{INTEL_REPRODUCED} sql");
+        let mut other_baseline = planned("s2", "boundary", "GET", "/api/list");
+        other_baseline.risk_level = "medium".into();
+        assert!(
+            key(&proven) < plan_order(false)(&other_baseline),
+            "a pack row that reproduced a finding must not be cut first: {:?}",
+            (key(&proven), key(&other_baseline))
+        );
+        assert!(proven.has_priority_signal());
+        assert!(!planned("x", "injection", "GET", "/a").has_priority_signal());
+    }
 }

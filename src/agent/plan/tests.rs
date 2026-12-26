@@ -1523,11 +1523,42 @@ fn standard_keeps_every_baseline_case_and_puts_the_changed_ones_first() {
         out.cases[..mine.len()]
             .iter()
             .all(|c| !c.changed_ops.is_empty()),
-        "the changed operations' cases lead the plan"
+        "the changed operations' cases lead the plan; head={:?}",
+        out.cases[..mine.len()]
+            .iter()
+            .map(|c| (c.title.as_str(), c.component.as_str(), c.changed_ops.len()))
+            .collect::<Vec<_>>()
     );
-    // nothing the profile planned is lost
+    // A changeset reorders the plan; it must not *silently* delete from it. Both plans here were
+    // themselves cut to the profile cap, so a case can genuinely disappear -- what is forbidden is
+    // disappearing without saying so. So: every case present without a changeset is either still
+    // planned, or the cap note names the class it dropped. "We did not test that" has to remain a
+    // statement the report can make, not an inference the reader has to guess at.
     let keys: HashSet<String> = out.cases.iter().map(key_of).collect();
-    assert!(before.cases.iter().all(|c| keys.contains(&key_of(c))));
+    let lost: Vec<String> = before
+        .cases
+        .iter()
+        .map(key_of)
+        .filter(|k| !keys.contains(k))
+        .collect();
+    let cap_note = out
+        .notes
+        .iter()
+        .find(|n| n.starts_with("plan cap:"))
+        .cloned()
+        .unwrap_or_default();
+    if !lost.is_empty() {
+        assert!(
+            !cap_note.is_empty(),
+            "{lost:?} were planned without a changeset and are gone, and the plan says nothing \
+             about a cap: {:?}",
+            out.notes
+        );
+        // The note has to name *what* was dropped, not merely that something was: "2 boundary"
+        // tells an operator which angle to re-enable by raising the profile.
+        assert!(cap_note.contains("dropped"), "{cap_note}");
+        assert!(cap_note.contains("case(s)"), "{cap_note}");
+    }
     // and only its own operation tags a case
     for c in &mine {
         assert!(
@@ -1859,8 +1890,12 @@ fn an_spa_shell_only_discovery_plans_no_input_case_and_says_why() {
     // the rows are kept first when the plan is cut
     let key = plan_order(false);
     let r = rows[0];
+    // `.2` is `case_priority`'s class: the 4-tuple is (tier, changed-first, class, risk), and the
+    // changed-first element exists so a *changed* case outranks an unchanged injection case that
+    // shares its tier. A ledger row is unchanged, so that element is 1 here -- the assertion is
+    // about the class, which must still be 0.
     assert_eq!(
-        key(r).1,
+        key(r).2,
         0,
         "a ledger row is never the first thing a cut drops"
     );

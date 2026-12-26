@@ -169,8 +169,20 @@ pub fn plan_cases_remembered_with_whitebox(
     }
     if focus.is_none() || depth != Depth::Quick {
         cases.extend(super::attacks::auth::plan_auth_attacks(d, creds, depth));
-        cases.extend(super::attacks::injection::plan_injection_attacks(
-            d, creds, depth,
+        // Load the payload pack once here and hand it to the planner, rather than letting the
+        // planner read the operator directory itself: the same pack has to reach both the cases
+        // and the note below, and reading twice could plan from one directory and disclose another.
+        let attack_pack = super::attacks::packs::load();
+        if !attack_pack.problems.is_empty() {
+            // A pack that failed strict validation contributes nothing. Saying so in the plan is
+            // the only way an operator learns their payloads were not sent before the run starts.
+            notes.push(super::attacks::packs::description(&attack_pack));
+        }
+        cases.extend(super::attacks::injection::plan_injection_attacks_with_pack(
+            d,
+            creds,
+            depth,
+            &attack_pack,
         ));
         cases.extend(super::attacks::bopla::plan_bopla_attacks(d, creds, depth));
         cases.extend(super::attacks::logic::plan_logic_attacks(d, creds, depth));
@@ -241,7 +253,44 @@ pub fn plan_cases_remembered_with_whitebox(
         // operations, then access control and the rest by priority
         let key = plan_order(changed);
         cases.sort_by_key(|c| key(c));
+        let dropped = cases.len() - depth.max_cases();
+        // Say it out loud. Before this, a plan that was cut read exactly like a plan that planned
+        // everything: the report gave no hint that N cases were ever composed and then discarded,
+        // so "no injection finding" could mean "the injection case was dropped by the cap". The
+        // dropped cases are named by technique, which is what an operator needs in order to raise
+        // the profile. This is also how added payload breadth announces its own cost: more payloads
+        // within a fixed cap means something else must go, and that trade should never be silent.
+        let mut by_technique: std::collections::BTreeMap<String, usize> = Default::default();
+        let mut pack_dropped = 0usize;
+        for c in &cases[depth.max_cases()..] {
+            if c.source.as_deref() == Some(super::attacks::injection::PACK_CASE_SOURCE) {
+                pack_dropped += 1;
+            }
+            *by_technique.entry(c.technique.clone()).or_default() += 1;
+        }
         cases.truncate(depth.max_cases());
+        let pack_dropped = if pack_dropped == 0 {
+            String::new()
+        } else {
+            // Name the payload pack separately, because the two kinds of dropped case mean
+            // different things to a reader: dropped pack rows mean this build ships more payloads
+            // than the profile can send (raise the profile, or trim the pack), while dropped
+            // shipped probes mean an area the tool normally covers went untested this run.
+            format!(", of which {pack_dropped} came from the attack-data payload pack")
+        };
+        notes.push(format!(
+            "plan cap: {} case(s) dropped to fit the {} profile's {}-case limit ({}); nothing here \
+             was tested -- raise --depth/profile to plan them{}",
+            dropped,
+            profile.trim().to_ascii_lowercase(),
+            depth.max_cases(),
+            by_technique
+                .iter()
+                .map(|(t, n)| format!("{n} {t}"))
+                .collect::<Vec<_>>()
+                .join(", "),
+            pack_dropped
+        ));
     }
 
     let mut llm_cases = 0;

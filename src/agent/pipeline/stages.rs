@@ -1283,6 +1283,18 @@ pub(crate) fn agent_stages(
         {
             rep.notes.push(format!("exploit coverage: {w}"));
         }
+        // Payload pack disclosure, for the same reason as the line above and from the same kind of
+        // fact: how many payloads shipped, from where, and how many of them can only ever be class
+        // evidence. A pack that failed to load must be in the report, because the alternative is a
+        // run that silently sent fewer probes than the operator configured and still reads as clean.
+        // The planner already discloses a refused pack (and quick depth does not plan injections at
+        // all, so the planner says nothing there), hence "if absent" rather than an unconditional
+        // push: the same fact stated twice reads like two facts.
+        let pack_note =
+            super::super::attacks::packs::description(&super::super::attacks::packs::load());
+        if !rep.notes.iter().any(|n| n.starts_with("attack-data pack")) {
+            rep.notes.push(pack_note);
+        }
         let oob_available = oob_channel_reachable(&req.target);
         if let Some(note) = oob_channel_description() {
             rep.notes.push(note);

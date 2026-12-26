@@ -13,6 +13,8 @@ use serde_json::{Map, Value};
 use crate::agent::discover::{Discovery, SpecDoc};
 use crate::agent::exec::Credentials;
 use crate::agent::plan::{Depth, mk, user_or_anon};
+
+use super::packs;
 use crate::agent::types::{DiscoveredRoute, InputSurface, PlannedCase, ProbeOracle};
 use crate::qa::api::spec::Op as ApiOp;
 use crate::qa::api::synth;
@@ -212,7 +214,12 @@ struct InjectionTarget {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn emit_probes_for_target(t: &InjectionTarget, depth: Depth, out: &mut Vec<PlannedCase>) {
+fn emit_probes_for_target(
+    t: &InjectionTarget,
+    depth: Depth,
+    pack: &packs::Pack,
+    out: &mut Vec<PlannedCase>,
+) {
     let kind = classify_param(&t.param_name);
     let make_payload = |val: &str| -> String {
         match &t.base_json {
@@ -363,8 +370,13 @@ fn emit_probes_for_target(t: &InjectionTarget, depth: Depth, out: &mut Vec<Plann
         }
         ParamKind::SqlOrLookup => {
             let base = make_payload(&t.sample);
+            // Same length on purpose (both 2-char predicates after `' OR '`/`' AND '` are avoided in
+            // favour of `OR`/`OR NOT`-free equal-width pairs): a length difference is a second
+            // difference, and the BooleanDiff judge compares *body sizes*, so a shorter request
+            // returning a smaller body would read as a true differential. Measured: the previous
+            // `' OR '1'='1` vs `' AND '1'='2` pair differed by one character.
             let true_pl = make_payload(&format!("{}' OR '1'='1", t.sample));
-            let false_pl = make_payload(&format!("{}' AND '1'='2", t.sample));
+            let false_pl = make_payload(&format!("{}' OR '1'='2", t.sample));
             push_case(
                 out,
                 format!(
@@ -435,7 +447,50 @@ fn emit_probes_for_target(t: &InjectionTarget, depth: Depth, out: &mut Vec<Plann
         }
         ParamKind::Generic => {}
     }
+
+    // Pack rows for the same class, appended after the probes above.
+    //
+    // Two reasons for the order: the built-in probes are the ones the eval fixtures assert on, and
+    // a case budget (`max_cases`) is spent in push order, so packs must not be able to crowd out a
+    // probe the suite proves works. And dedupe by rendered payload: several rows intentionally
+    // restate a built-in payload (`{{1337*79}}`, `1' OR SLEEP(3)-- `) because the pack is meant to
+    // be a *complete* description of what is tried, and a duplicate here would otherwise double the
+    // requests to the target for the same measurement.
+    for prep in packs::cases_for(pack, &kind, depth == Depth::Deep, &t.sample, |v| {
+        make_payload(v)
+    }) {
+        if out
+            .iter()
+            .any(|c| c.payload.as_deref() == Some(prep.payload.as_str()))
+        {
+            continue;
+        }
+        // Bound before the move: `push_case` takes `payload` by value, which partially moves `prep`.
+        let behaviour = prep.behaviour();
+        let subject = prep.title_subject();
+        let risk = prep.risk.clone();
+        let base_len = out.len();
+        push_case(
+            out,
+            format!(
+                "{} via `{}` on {} [{}]",
+                subject, t.param_name, t.label, prep.id
+            ),
+            &prep.why,
+            prep.payload,
+            &behaviour,
+            &risk,
+            prep.oracle,
+        );
+        // Tag the row's provenance on the *case*, not the target: a built-in probe and a pack row
+        // on the same parameter must not share a source, because the planner's cut order treats
+        // shipped code as coverage and pack rows as spare breadth (see `plan_order`).
+        out[base_len].source = Some(PACK_CASE_SOURCE.to_string());
+    }
 }
+
+/// `PlannedCase::source` for a case built from an `attack-data` row. See [`plan_order`].
+pub(crate) const PACK_CASE_SOURCE: &str = "attack-data";
 
 fn spec_targets(
     spec: &SpecDoc,
@@ -654,6 +709,19 @@ pub fn plan_injection_attacks(
     creds: &Credentials,
     depth: Depth,
 ) -> Vec<PlannedCase> {
+    plan_injection_attacks_with_pack(d, creds, depth, &packs::load())
+}
+
+/// Same plan, with the payload pack supplied by the caller. Separate entry point so a caller that
+/// already loaded (and already reported problems for) a pack does not read the operator directory
+/// once per target, and so the pack reaching the planner can be tested without touching process
+/// environment, which other tests read in parallel.
+pub fn plan_injection_attacks_with_pack(
+    d: &Discovery,
+    creds: &Credentials,
+    depth: Depth,
+    pack: &packs::Pack,
+) -> Vec<PlannedCase> {
     let (max_ops, max_crawl, max_cases) = match depth {
         Depth::Quick => return Vec::new(),
         Depth::Standard => (4, 1, 12),
@@ -664,14 +732,39 @@ pub fn plan_injection_attacks(
         None => crawl_targets(d, creds, max_crawl),
     };
 
-    let mut out = Vec::new();
-    for t in &targets {
-        if out.len() >= max_cases {
-            break;
+    // Cases are collected per target and then interleaved, target by target, rather than appended
+    // target after target. With payload packs each target now composes ~10 cases instead of ~3, so
+    // a target-major order plus `max_cases` let the *first* target spend the whole budget and left
+    // later targets with nothing at all: adding payloads to parameters already being tested silently
+    // removed a parameter from the test set. Measured, not theorised -- with packs on, the route
+    // carrying this benchmark's blind boolean SQLi emitted zero probes and the finding disappeared,
+    // while the report still read as a full injection pass. Round-robin guarantees every target is
+    // represented, and because built-in probes precede pack rows inside a target's group, added
+    // breadth costs slots only from other targets' *extra* payloads, never from proven detection.
+    let mut groups: Vec<Vec<PlannedCase>> = targets
+        .iter()
+        .map(|t| {
+            let mut one = Vec::new();
+            emit_probes_for_target(t, depth, pack, &mut one);
+            one
+        })
+        .collect();
+    let mut out: Vec<PlannedCase> = Vec::new();
+    // Indices of targets that still have a case to give; a target leaves the list when drained, so
+    // the remaining ones keep their round-robin share instead of yielding slots to an empty one.
+    let mut active: Vec<usize> = (0..groups.len())
+        .filter(|i| !groups[*i].is_empty())
+        .collect();
+    let mut turn = 0usize;
+    while out.len() < max_cases && !active.is_empty() {
+        let gi = active[turn % active.len()];
+        out.push(groups[gi].remove(0));
+        if groups[gi].is_empty() {
+            active.remove(turn % active.len());
+        } else {
+            turn += 1;
         }
-        emit_probes_for_target(t, depth, &mut out);
     }
-    out.truncate(max_cases);
     out
 }
 

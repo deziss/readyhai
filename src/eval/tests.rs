@@ -1221,6 +1221,27 @@ fn memory_checks_name_what_a_series_got_wrong() {
         names(&memory_checks(&spec, &reps)),
         ["memory: no case dropped"]
     );
+    // ... and an *attack-data payload* row that a later plan no longer sends must NOT fail it,
+    // while still being named in the detail. Pack rows are the plan's designated case-cap slack
+    // (`plan_order` sorts them last); if this check failed on them, adding a payload to the pack
+    // would be a benchmark failure, and the honest response would be to ship fewer payloads rather
+    // than say what happened. If it stops mentioning them, the slack becomes an untracked hole.
+    let (spec, mut reps) = memory_series(true, true, false);
+    let mut extra = crate::agent::fixtures::planned("TC-P1", "injection", "GET", "/orders");
+    extra.source = Some(crate::agent::attacks::injection::PACK_CASE_SOURCE.to_string());
+    extra.payload = Some("q=${1337*79}".into());
+    reps[0].planned_cases.push(extra);
+    let cs = memory_checks(&spec, &reps);
+    assert_eq!(names(&cs), Vec::<String>::new(), "{cs:?}");
+    let line = cs
+        .iter()
+        .find(|c| c.name == "memory: no case dropped")
+        .expect("check present");
+    assert!(
+        line.detail.contains("attack-data payload") && line.detail.contains("${1337*79}"),
+        "the dropped payload must be named, not silently allowed: {:?}",
+        line.detail
+    );
     // a run with no memory section at all
     let (spec, mut reps) = memory_series(true, true, false);
     reps[0].since_last_run = None;
