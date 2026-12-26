@@ -71,9 +71,9 @@ A row is **added breadth**, and the planner treats it that way on purpose:
 Adding a row is therefore cheap in coverage terms. Its request cost, though, depends entirely on
 whether the plan already has room: measured across the ten benchmark suites the packs cost
 **+16 requests (+1.1%)** with recall unchanged -- but the suite whose injection planner already sits
-at its case ceiling moved by **+0**, meaning nearly every added row there was composed, cut, and
-reported by `plan cap:`. **On a cap-bound target most pack rows never run.** The breadth ships; the
-budget decides, out loud.
+at its case ceiling moved by **+0**, meaning nearly every added row there was composed and then cut
+before it could become a request. **On a cap-bound target most pack rows never run.** The breadth
+ships; the budget decides, out loud.
 
 Which budget, precisely, because the obvious advice is wrong. The deep benchmark suite runs at
 `--depth deep` and still gained nothing, so raising the profile does **not** unlock these payloads.
@@ -83,6 +83,13 @@ exposes. Measured on this repository's own fixture (4 injectable parameters, 27 
 carries **6 pack cases at `standard` and 16 at `deep`**, so 2 of 9 eligible rows are cut at
 `standard` and 11 of 27 at `deep`. To send more, raise that ceiling or trim the pack to the payload
 classes this target's parameters actually use.
+
+What you do not have to do is notice this yourself. When that ceiling drops a probe, the run adds an
+`injection budget:` plan note naming how many probes were composed and discarded and how many of them
+came from this pack, so a report always states its own reach instead of implying a coverage it never
+had. A plan that fits its budget says nothing — the note is a warning, not a banner, and a line printed
+on every run would train everyone to skip it. (It shipped silent during development of the packs: that
+ceiling had never been reached before, because built-in probes always fitted inside it.)
 All of this is measured rather than assumed: the first version of this system let pack rows inherit
 the injection class's priority and two benchmark suites went red the same day — one lost a blind
 boolean SQLi the tool had always found.

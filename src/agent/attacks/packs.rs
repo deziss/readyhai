@@ -882,7 +882,9 @@ mod tests {
 #[cfg(test)]
 mod planner_tests {
     use super::*;
-    use crate::agent::attacks::injection::plan_injection_attacks_with_pack;
+    use crate::agent::attacks::injection::{
+        plan_injection_attacks_noting, plan_injection_attacks_with_pack,
+    };
     use crate::agent::discover::{Discovery, SpecDoc};
     use crate::agent::exec::Credentials;
     use crate::agent::plan::Depth;
@@ -1061,6 +1063,119 @@ mod planner_tests {
                 .iter()
                 .all(|c| !c.title.contains("smarty-brackets-test")),
             "a refused pack still reached the plan"
+        );
+    }
+
+    #[test]
+    fn payloads_the_budget_cannot_fit_are_named_in_the_plan_rather_than_dropped_silently() {
+        // The pack is not the limiter any more; the injection profile's per-run budget is, and it is
+        // what keeps most shipped payloads off the wire. A plan that composed 40 probes and sent 12
+        // reads exactly like a plan that only ever had 12, which is how this went unnoticed once
+        // already. So the cut has to be stated, with the number that came from the pack.
+        let dir = std::env::temp_dir().join(format!("rh-packs-budget-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut tsv = String::from("id\tapplies	depth	risk	payload	oracle	oracle_arg	why\n");
+        for i in 0..80 {
+            tsv.push_str(&format!(
+                "bulk-{i}\tTemplateOrText\tstandard\tlow\t[[{i}*79]]\tssti_eval\tvalue\tbreadth row number {i}\n"
+            ));
+        }
+        std::fs::write(dir.join("bulk.tsv"), &tsv).unwrap();
+        let pack = load_from(Some(&dir));
+        assert!(pack.problems.is_empty(), "{:?}", pack.problems);
+        assert!(pack.rows.len() > 60, "want a pack bigger than the budget");
+
+        let mut notes = Vec::new();
+        let cases = plan_injection_attacks_noting(
+            &discovery(),
+            &Credentials::default(),
+            Depth::Standard,
+            &pack,
+            &mut notes,
+        );
+
+        assert_eq!(cases.len(), 12, "standard sends 12 injection probes");
+        let note = notes
+            .iter()
+            .find(|n| n.starts_with("injection budget:"))
+            .unwrap_or_else(|| panic!("the budget cut was not disclosed; notes were {notes:?}"));
+        assert!(
+            note.contains("from the attack-data payload pack"),
+            "the note must say how much of the cut was operator-supplied payload: {note}"
+        );
+
+        // The count must be arithmetic, not a restatement of the pack size: `deep` fits exactly 16
+        // more probes, so it must report exactly 16 fewer dropped. Nothing here is removed before
+        // this point, so both numbers describe the same composed set cut at two different heights.
+        let dropped_in = |n: &str| -> usize {
+            n.split("; ")
+                .nth(1)
+                .and_then(|rest| rest.split(' ').next())
+                .and_then(|d| d.parse().ok())
+                .unwrap_or_else(|| panic!("could not read a count out of {n:?}"))
+        };
+        let standard_dropped = dropped_in(note);
+        let mut deep_notes = Vec::new();
+        let deep = plan_injection_attacks_noting(
+            &discovery(),
+            &Credentials::default(),
+            Depth::Deep,
+            &pack,
+            &mut deep_notes,
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let deep_note = deep_notes
+            .iter()
+            .find(|n| n.starts_with("injection budget:"))
+            .unwrap_or_else(|| panic!("deep cut not disclosed; notes were {deep_notes:?}"));
+        // `deep` probes more targets and more variants per target, so it composes a strictly larger
+        // set than `standard`. What must never happen is a probe falling out of *both* the plan and
+        // the count: sent + reported has to grow with the budget while the reported drop shrinks. A
+        // note that understates the cut fails one of these two.
+        assert!(
+            deep.len() + dropped_in(deep_note) > cases.len() + standard_dropped,
+            "deep composed no more than standard: {}+{} vs {}+{}",
+            deep.len(),
+            dropped_in(deep_note),
+            cases.len(),
+            standard_dropped
+        );
+        assert!(
+            dropped_in(deep_note) < standard_dropped,
+            "a bigger budget reported an equal or bigger cut: {deep_note}"
+        );
+        assert_eq!(
+            deep.len(),
+            28,
+            "deep sends 28 injection probes, so the note cannot describe a budget the planner lacks"
+        );
+    }
+
+    #[test]
+    fn a_run_that_fits_its_budget_says_nothing_about_the_budget() {
+        // The disclosure is a warning, not a banner: an empty note when nothing was cut is what keeps
+        // it meaningful when it does appear.
+        let dir = std::env::temp_dir().join(format!("rh-packs-fit-{}", std::process::id()));
+        let pack = pack_with(&dir, PACK_ROW);
+        let mut notes = Vec::new();
+        let cases = plan_injection_attacks_noting(
+            &discovery(),
+            &Credentials::default(),
+            Depth::Standard,
+            &pack,
+            &mut notes,
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(
+            cases.len() < 12,
+            "expected the built-in probes plus one row to fit: {} cases",
+            cases.len()
+        );
+        assert!(
+            !notes.iter().any(|n| n.starts_with("injection budget:")),
+            "a cut that did not happen was reported: {notes:?}"
         );
     }
 

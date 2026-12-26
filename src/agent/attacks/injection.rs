@@ -722,6 +722,24 @@ pub fn plan_injection_attacks_with_pack(
     depth: Depth,
     pack: &packs::Pack,
 ) -> Vec<PlannedCase> {
+    plan_injection_attacks_noting(d, creds, depth, pack, &mut Vec::new())
+}
+
+/// Same plan, reporting what this profile's per-run budget cost.
+///
+/// The injection profile sends a fixed number of probes per run (12 at `standard`, 28 at `deep`)
+/// and sorts the rest away. That single number is what limits how much of a payload pack a real
+/// engagement can reach, so when it bites the run has to say so: a cut nobody mentions is
+/// indistinguishable from coverage that was never there, which is the defect class this whole
+/// payload-as-data effort exists to remove. `notes` is only written when something was actually
+/// dropped, and at most once.
+pub fn plan_injection_attacks_noting(
+    d: &Discovery,
+    creds: &Credentials,
+    depth: Depth,
+    pack: &packs::Pack,
+    notes: &mut Vec<String>,
+) -> Vec<PlannedCase> {
     let (max_ops, max_crawl, max_cases) = match depth {
         Depth::Quick => return Vec::new(),
         Depth::Standard => (4, 1, 12),
@@ -764,6 +782,25 @@ pub fn plan_injection_attacks_with_pack(
         } else {
             turn += 1;
         }
+    }
+    // Anything still in a group is a probe this run will not send. Say what it was.
+    let cut: Vec<&PlannedCase> = groups.iter().flat_map(|g| g.iter()).collect();
+    if !cut.is_empty() && !notes.iter().any(|n| n.starts_with("injection budget:")) {
+        let cut_pack = cut
+            .iter()
+            .filter(|c| c.source.as_deref() == Some(PACK_CASE_SOURCE))
+            .count();
+        notes.push(format!(
+            "injection budget: this profile probes {max_ops} parameter target(s) and sends {max_cases} \
+             injection probe(s) per run; {cut_total}{pack_part} were composed and dropped, so they were \
+             not sent and are not covered",
+            cut_total = cut.len(),
+            pack_part = if cut_pack > 0 {
+                format!(" ({cut_pack} from the attack-data payload pack)")
+            } else {
+                String::new()
+            },
+        ));
     }
     out
 }

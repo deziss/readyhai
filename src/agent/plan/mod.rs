@@ -178,12 +178,14 @@ pub fn plan_cases_remembered_with_whitebox(
             // the only way an operator learns their payloads were not sent before the run starts.
             notes.push(super::attacks::packs::description(&attack_pack));
         }
-        cases.extend(super::attacks::injection::plan_injection_attacks_with_pack(
+        let injection = super::attacks::injection::plan_injection_attacks_noting(
             d,
             creds,
             depth,
             &attack_pack,
-        ));
+            &mut notes,
+        );
+        cases.extend(injection);
         cases.extend(super::attacks::bopla::plan_bopla_attacks(d, creds, depth));
         cases.extend(super::attacks::logic::plan_logic_attacks(d, creds, depth));
         if let Some(wb) = whitebox {
