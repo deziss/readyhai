@@ -729,10 +729,12 @@ pub fn plan_injection_attacks_with_pack(
 ///
 /// `READYHAI_INJECTION_PROBES` raises (or lowers) the per-profile default of 12 at `standard` and
 /// 28 at `deep`. It exists because that default, not the packs, is what limits how much of an
-/// `attack-data` pack reaches a live target: measured on this repository's own fixture the plan
-/// carries 6 pack payloads at `standard` and 16 at `deep` of 27 shipped rows. Telling an operator
-/// "raise that ceiling" without giving them a way to raise it would be a capability claim with no
-/// code behind it, which is the thing this campaign keeps finding.
+/// `attack-data` pack reaches a live target. How much that is depends on the target: measured on
+/// this repository's `security-deep` OpenAPI document, the plan carries 3 pack payloads at
+/// `standard` and 18 at `deep` (of 22 pack probes composed there) out of 27 shipped rows, and `deep`
+/// states the cut in an `injection budget:` note; `standard` fits inside its budget and says nothing.
+/// Telling an operator "raise that ceiling" without giving them a way to raise it would be a
+/// capability claim with no code behind it, which is the thing this campaign keeps finding.
 ///
 /// It is a per-run budget, not a per-target one, and it does not widen *which* parameters are
 /// probed -- the target count stays at the profile's 4 (`standard`) / 8 (`deep`) -- so raising it
