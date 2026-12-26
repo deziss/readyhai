@@ -198,8 +198,9 @@ pub fn analyze_and_enrich(
         findings_count: inv.findings.len(),
         ..Default::default()
     };
-    let mut evidence_candidates = 0usize;
+    let mut probeable_candidates = 0usize;
     let mut hypotheses_dropped = 0usize;
+    let mut static_only_routes = 0usize;
 
     // Ranking happens before either cap, and both caps take from the *front* of the ranked list.
     // Insertion order is only ever a tiebreak inside an identical rank (see `rank_key`).
@@ -213,7 +214,7 @@ pub fn analyze_and_enrich(
     let mut inject_slots_left = MAX_INJECTED_ROUTES;
     let mut route_candidates = 0usize;
     let mut dropped_routes: Vec<String> = Vec::new();
-    let mut routes_with_evidence = 0usize;
+    let mut routes_with_probeable_evidence = 0usize;
     let mut dropped_hypotheses: Vec<String> = Vec::new();
     for ep in ranked {
         let method = ep.method.to_ascii_uppercase();
@@ -288,11 +289,21 @@ pub fn analyze_and_enrich(
             analysis.routes_injected += 1;
         }
 
-        let has_evidence = !ep.sinks.is_empty() || has_missing_guard;
-        if has_evidence {
-            evidence_candidates += 1;
+        // The budget limits how many routes the run tries to *measure*, so it counts only evidence
+        // that can aim a probe. A static-only kind composes no case (pinned by
+        // `probe_claim_matches_the_case_the_planner_actually_builds`) and costs no requests, so
+        // charging it here let an unprobeable pile starve the probesable routes behind it -- measured
+        // before this fix: 72 XXE routes ahead of one `eval(request.args[...])` route, and
+        // `probeable kept: []`. Such findings are still recorded as code evidence below and disclosed
+        // by `static_only_note`; they are only exempt from a budget they cannot spend.
+        let probeable_evidence =
+            has_missing_guard || ep.sinks.iter().any(|s| s.kind.has_dynamic_probe());
+        if probeable_evidence {
+            probeable_candidates += 1;
+        } else if !ep.sinks.is_empty() {
+            static_only_routes += 1;
         }
-        if has_evidence && routes_with_evidence >= MAX_HYPOTHESES {
+        if probeable_evidence && routes_with_probeable_evidence >= MAX_HYPOTHESES {
             hypotheses_dropped += 1;
             if dropped_hypotheses.len() < 5 {
                 let kinds: BTreeSet<&str> = ep.sinks.iter().map(|s| s.kind.label()).collect();
@@ -305,8 +316,8 @@ pub fn analyze_and_enrich(
             }
             continue;
         }
-        if has_evidence {
-            routes_with_evidence += 1;
+        if probeable_evidence {
+            routes_with_probeable_evidence += 1;
         }
 
         let mut ep_sink_kinds = BTreeSet::new();
@@ -367,15 +378,25 @@ pub fn analyze_and_enrich(
     }
     if hypotheses_dropped > 0 {
         notes.push(format!(
-            "whitebox hypothesis budget: {} route(s) carried sink or guard evidence, {} fit the \
-             {}-route budget, {} dropped ({}) \u{2014} dropped hypotheses receive no dynamic probe, so \
-             a clean result from this run is not coverage of them; ranking is sink severity, then a \
-             directly-parameterised sink argument, then file and line",
-            evidence_candidates,
-            routes_with_evidence,
+            "whitebox hypothesis budget: {} route(s) carried sink or guard evidence that can aim a \
+             probe, {} fit the {}-route budget, {} dropped ({}) \u{2014} dropped hypotheses receive no \
+             dynamic probe, so a clean result from this run is not coverage of them; ranking is the \
+             severity of the strongest *probeable* sink, then a directly-parameterised sink argument, \
+             then file and line",
+            probeable_candidates,
+            routes_with_probeable_evidence,
             MAX_HYPOTHESES,
             hypotheses_dropped,
             dropped_hypotheses.join(", ")
+        ));
+    }
+    if static_only_routes > 0 {
+        notes.push(format!(
+            "whitebox static-only routes: {} route(s) carry sink evidence with no dynamic oracle \
+             (see \"static-only sink evidence:\"); they are reported as code findings and were \
+             deliberately not charged to the {}-route hypothesis budget, which only routes that can \
+             be probed compete for",
+            static_only_routes, MAX_HYPOTHESES
         ));
     }
     let all_sinks: Vec<SinkHit> = inv.endpoints.iter().flat_map(|e| e.sinks.clone()).collect();
@@ -396,16 +417,25 @@ pub fn analyze_and_enrich(
 /// probe.
 ///
 /// This is the moat claim made concrete: AST evidence chooses which dynamic probe is sent. Order is
-/// (1) severity of the strongest sink in the handler, (2) whether a sink argument is *directly* a
-/// request parameter \u{2014} `via_fn: None` means the taint reached the sink inside the handler itself, \u{2014}
-/// which is the difference between "probe this now" and "maybe reachable through a helper", (3) a
-/// missing auth guard, then (4) file, (5) line and (6) method/path so that identical evidence still
-/// produces one reproducible order. No HashMap is consulted anywhere, so the same tree always yields
-/// the same plan.
+/// (1) severity of the strongest *probeable* sink in the handler, (2) whether a sink argument is
+/// *directly* a request parameter \u{2014} `via_fn: None` means the taint reached the sink inside the
+/// handler itself, \u{2014} which is the difference between "probe this now" and "maybe reachable
+/// through a helper", (3) a missing auth guard, then (4) file, (5) line and (6) method/path so that
+/// identical evidence still produces one reproducible order. No HashMap is consulted anywhere, so the
+/// same tree always yields the same plan.
+///
+/// The ranking is deliberately about *probeable* sinks (`SinkKind::has_dynamic_probe`), not raw
+/// severity. This key spends the budget that decides which route gets a request, and a sink kind with
+/// no sound dynamic oracle can compose no case, so letting a Critical static-only finding (XXE,
+/// deserialisation) outrank a directly-parameterised SQLi would trade a probe that could be measured
+/// for one that never existed. Severity of an unmeasurable finding is not evidence about probes. Such
+/// sinks still rank above routes with no sinks at all \u{2014} the finding is real, it is just not
+/// measurable here, and it is reported by `static_only_note` either way.
 fn rank_key(ep: &DiscoveredEndpoint, unguarded: bool) -> (u8, u8, u8, &str, u32, &str, &str) {
     let severity = ep
         .sinks
         .iter()
+        .filter(|s| s.kind.has_dynamic_probe())
         .map(|s| match s.kind.severity() {
             Severity::Critical => 0u8,
             Severity::High => 1,
@@ -413,12 +443,13 @@ fn rank_key(ep: &DiscoveredEndpoint, unguarded: bool) -> (u8, u8, u8, &str, u32,
             Severity::Low | Severity::Info => 3,
         })
         .min()
-        .unwrap_or(4);
+        // Static-only evidence only: below any measurable sink, above no evidence.
+        .unwrap_or(if ep.sinks.is_empty() { 5 } else { 4 });
     // "Directly parameterised": the sink call is in the handler body itself (not reached through a
     // helper) *and* the handler binds request parameters, so the taint path is one statement long.
     // A sink three call-graph hops away behind unnamed helpers ranks behind it, which is the right
     // order to probe in when the budget only buys one.
-    let direct = if !ep.params.is_empty() && sink_in_handler(ep) {
+    let direct = if !ep.params.is_empty() && probeable_sink_in_handler(ep) {
         0u8
     } else {
         1
@@ -435,17 +466,22 @@ fn rank_key(ep: &DiscoveredEndpoint, unguarded: bool) -> (u8, u8, u8, &str, u32,
     )
 }
 
-/// Whether some sink fires inside this endpoint's own handler body rather than being reached
-/// through the call graph (`via_fn` names the function the walker found the sink in).
-fn sink_in_handler(ep: &DiscoveredEndpoint) -> bool {
+/// Whether some *probeable* sink fires inside this endpoint's own handler body rather than being
+/// reached through the call graph (`via_fn` names the function the walker found the sink in).
+///
+/// Static-only kinds are excluded because the caller uses this to decide whether a request argument
+/// is directly reachable by a probe: a parameter that flows only into a log statement is not
+/// "directly parameterised" in the sense that justifies spending the first slot on it.
+fn probeable_sink_in_handler(ep: &DiscoveredEndpoint) -> bool {
     ep.sinks
         .iter()
+        .filter(|s| s.kind.has_dynamic_probe())
         .any(|s| s.via_fn == ep.handler || s.via_fn == "<top>" || s.via_fn.starts_with("<anon"))
 }
 
-/// Candidates ordered by [`rank_key`]. A route with a Critical sink whose argument is a request
-/// parameter therefore outranks a route with no sink evidence at all, regardless of the order the
-/// walkers happened to find them in.
+/// Candidates ordered by [`rank_key`]. A route with a Critical *probeable* sink whose argument is a
+/// request parameter therefore outranks a route with no sink evidence at all \u{2014} and outranks a
+/// Critical static-only finding \u{2014} regardless of the order the walkers happened to find them in.
 fn rank_routes<'a>(
     endpoints: &'a [DiscoveredEndpoint],
     missing_guard_keys: &BTreeSet<(String, String)>,
@@ -1443,6 +1479,129 @@ mod tests {
             .collect()
     }
 
+    fn xxe_only_route() -> DiscoveredEndpoint {
+        // Critical severity, and `has_dynamic_probe()` is false for it: no case can ever be
+        // composed from this evidence.
+        endpoint(
+            "POST",
+            "/api/parse",
+            "parse_doc",
+            "app/x.py",
+            3,
+            &["xml"],
+            &[(SinkKind::Xxe, "ET.fromstring", "parse_doc")],
+        )
+    }
+
+    fn direct_sqli_route() -> DiscoveredEndpoint {
+        endpoint(
+            "GET",
+            "/api/orders",
+            "orders",
+            "app/b.py",
+            9,
+            &["id"],
+            &[(SinkKind::SqlInjection, "cur.execute", "orders")],
+        )
+    }
+
+    #[test]
+    fn a_sink_that_cannot_be_probed_does_not_outrank_one_that_can() {
+        // Ranking is supposed to decide which dynamic probe is sent. If it ranks on the severity of
+        // *any* sink, a route whose only sink is static-only (XXE is Critical) takes the top slot,
+        // burns a hypothesis-budget route, and then composes zero cases -- so the route that could
+        // actually have been probed loses its slot to evidence that cannot aim a request. Severity
+        // of an unprobeable sink is not evidence about probes.
+        let routes = [xxe_only_route(), direct_sqli_route()];
+        let none = BTreeSet::new();
+        let ranked = rank_routes(&routes, &none);
+        assert_eq!(
+            keys(&ranked),
+            vec!["GET /api/orders", "POST /api/parse"],
+            "a Critical static-only sink displaced a directly-parameterised SQLi from the top slot"
+        );
+    }
+
+    #[cfg(feature = "grammar-python")]
+    #[test]
+    fn static_only_sinks_alone_do_not_consume_the_hypothesis_budget() {
+        // The hypothesis budget limits how many routes get a *dynamic probe*. Routes whose only sinks
+        // are static-only (no sound oracle, so no case can ever be composed from them) used to be
+        // charged to it, and a pile of unprobeable evidence ahead in the ranking starved the one route
+        // that could be measured: measured before the fix, 72 XXE routes left `probeable kept: []`.
+        //
+        // The contract now: unprobeable evidence is reported in full and costs nothing, so the
+        // probesable route behind it is planned. Both halves are asserted with counts that the fixture
+        // has to actually produce, so a fixture that fails to build the pile says so.
+        let mut src = String::from("from lxml import etree\nfrom flask import request\n\n");
+        for i in 0..(MAX_HYPOTHESES + 8) {
+            src.push_str(&format!(
+                "@app.route(\"/v1/imp{i}\")\ndef imp_{i}():\n    p = etree.XMLParser(resolve_entities=True, load_dtd=True)\n    return etree.fromstring(request.get_data(), p)\n\n"
+            ));
+        }
+        // Written last, so it is last in the file: with the old byte-for-byte ranking it lost its slot.
+        src.push_str(
+            "@app.route(\"/v1/last/calc\")\ndef calc():\n    return eval(request.args[\"expr\"])\n",
+        );
+        let dir = repo_with_routes(&src);
+        let mut disc = super::super::discover::Discovery::default();
+        let wb =
+            analyze_and_enrich(dir.to_str().unwrap(), &mut disc, Depth::Standard).expect("audit");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let xxe: Vec<String> = wb
+            .hypotheses
+            .iter()
+            .filter(|h| h.sink_kind == Some(SinkKind::Xxe))
+            .map(|h| h.path.clone())
+            .collect();
+        let probeable: Vec<String> = wb
+            .hypotheses
+            .iter()
+            .filter(|h| h.sink_kind.is_some_and(|k| k.has_dynamic_probe()))
+            .map(|h| h.path.clone())
+            .collect();
+        assert!(
+            xxe.len() > MAX_HYPOTHESES,
+            "the fixture must put more unprobeable evidence on the table than the whole budget buys, \
+             got {} with the budget at {MAX_HYPOTHESES}; notes {:?}",
+            xxe.len(),
+            wb.notes
+        );
+        assert!(
+            probeable.contains(&"/v1/last/calc".to_string()),
+            "the one probesable route (behind {} static-only routes) was starved by evidence that \
+             composes no case; probeable kept: {probeable:?}",
+            xxe.len()
+        );
+        // Being exempt from the budget must not mean being quietly dropped: every unprobeable finding
+        // is still recorded, and the run says how many routes were in that position.
+        assert_eq!(
+            xxe.len(),
+            MAX_HYPOTHESES + 8,
+            "static-only findings may not be trimmed by a budget they cannot spend"
+        );
+        let static_note = wb
+            .notes
+            .iter()
+            .find(|n| n.starts_with("whitebox static-only routes:"))
+            .cloned()
+            .unwrap_or_else(|| {
+                panic!(
+                    "the exempt static-only evidence must be counted; notes {:?}",
+                    wb.notes
+                )
+            });
+        assert!(static_note.contains("no dynamic oracle"), "{static_note}");
+        assert!(
+            wb.notes
+                .iter()
+                .any(|n| n.starts_with("static-only sink evidence:")),
+            "and the reason nothing was tested about them must still be printed: {:?}",
+            wb.notes
+        );
+    }
+
     #[test]
     fn sink_evidence_decides_which_route_survives_a_tight_cap() {
         // The moat, tested: when only one route can be probed, the route with a Critical sink and a
@@ -1562,14 +1721,15 @@ mod tests {
     #[cfg(feature = "grammar-python")]
     #[test]
     fn ranked_injection_keeps_the_sink_backed_route_past_a_tight_budget_and_says_so() {
-        let mut src = String::from("import psycopg2, logging\nfrom flask import request\n\n");
-        // 70 filler routes that each carry *weak* evidence (user input logged, Medium and with no
-        // dynamic oracle). They are real endpoints with real sinks, so both budgets bind: the route
-        // cap refuses 40 of them and the hypothesis budget refuses more, and the Critical sink
-        // handler placed last in the file still has to survive both.
+        let mut src =
+            String::from("import psycopg2, logging\nfrom flask import request, redirect\n\n");
+        // 70 filler routes that each carry *weak but measurable* evidence (a user-controlled redirect:
+        // Medium, and a kind with a real oracle). They are real endpoints with real sinks, so both
+        // budgets bind: the route cap refuses 31 of them and the hypothesis budget refuses more, and
+        // the Critical sink handler placed last in the file still has to survive both.
         for i in 0..70 {
             src.push_str(&format!(
-                "@app.route(\"/v1/filler{i}\")\ndef filler_{i}(conn):\n    logger.info(\"filler {i} \" + request.args[\"q\"])\n    return conn.execute(\"SELECT 1\")\n\n"
+                "@app.route(\"/v1/filler{i}\")\ndef filler_{i}(conn):\n    logger.info(\"filler {i} \" + request.args[\"q\"])\n    return redirect(request.args[\"next\"])\n\n"
             ));
         }
         // The route a fixed cap would never reach: same file, last in the file, one Critical sink
