@@ -8,6 +8,7 @@ use super::exec::{Credentials, normalize_method};
 use super::memory::PlanHints;
 use super::types::{
     INTEL_OPEN, INTEL_REPRODUCED, PlannedCase, any_prioritised, intel_rank, plan_order,
+    unvalidated_breadth,
 };
 use crate::llm::{Budget, LlmConfig};
 
@@ -33,6 +34,56 @@ use baseline::baseline;
 use directives::plan_directives;
 use llm::llm_extras;
 use openapi::spec_cases;
+
+/// The disclosure a cut plan must carry. `cases` must already be sorted in cut order; `dropped` is
+/// how many of them fall past the profile's cap.
+///
+/// Say it out loud. Before this existed, a plan that was cut read exactly like a plan that planned
+/// everything: the report gave no hint that N cases were ever composed and then discarded, so "no
+/// injection finding" could silently mean "the injection case was dropped by the cap". The dropped
+/// cases are named by technique, which is what an operator needs in order to raise the profile.
+/// This is also how added payload breadth announces its own cost: more payloads within a fixed cap
+/// means something else must go, and that trade should never be silent.
+///
+/// Unvalidated breadth is counted separately, because the kinds of dropped case mean different
+/// things to a reader: dropped pack rows mean this build ships more payloads than the profile can
+/// send (raise the profile, or trim the pack), while a dropped newly shipped probe means a check in
+/// this very build did not get its first run. Anything not counted there is a shipped, benchmarked
+/// probe -- the part an operator most needs named, because it is coverage the tool normally has.
+fn plan_cap_note(cases: &[PlannedCase], dropped: usize, profile: &str) -> String {
+    let limit = cases.len() - dropped;
+    let mut by_technique: std::collections::BTreeMap<String, usize> = Default::default();
+    let mut breadth: std::collections::BTreeMap<&'static str, usize> = Default::default();
+    for c in &cases[limit..] {
+        if let Some(kind) = unvalidated_breadth(c) {
+            *breadth.entry(kind).or_default() += 1;
+        }
+        *by_technique.entry(c.technique.clone()).or_default() += 1;
+    }
+    let named_breadth = if breadth.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "; of them: {}",
+            breadth
+                .iter()
+                .map(|(kind, n)| format!("{n} {kind}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
+    format!(
+        "plan cap: {dropped} case(s) dropped to fit the {} profile's {limit}-case limit ({}); \
+         nothing here was tested -- raise --depth/profile to plan them{}",
+        profile.trim().to_ascii_lowercase(),
+        by_technique
+            .iter()
+            .map(|(t, n)| format!("{n} {t}"))
+            .collect::<Vec<_>>()
+            .join(", "),
+        named_breadth
+    )
+}
 
 /// Build the plan with a seed derived from the target and profile (no run id available). Prefer
 /// [`plan_cases_seeded`] with `seed_from_run_id(run_id)` so every run has its own reproducible seed.
@@ -263,44 +314,12 @@ pub fn plan_cases_remembered_with_whitebox(
         // operations, then access control and the rest by priority
         let key = plan_order(changed);
         cases.sort_by_key(|c| key(c));
-        let dropped = cases.len() - depth.max_cases();
-        // Say it out loud. Before this, a plan that was cut read exactly like a plan that planned
-        // everything: the report gave no hint that N cases were ever composed and then discarded,
-        // so "no injection finding" could mean "the injection case was dropped by the cap". The
-        // dropped cases are named by technique, which is what an operator needs in order to raise
-        // the profile. This is also how added payload breadth announces its own cost: more payloads
-        // within a fixed cap means something else must go, and that trade should never be silent.
-        let mut by_technique: std::collections::BTreeMap<String, usize> = Default::default();
-        let mut pack_dropped = 0usize;
-        for c in &cases[depth.max_cases()..] {
-            if c.source.as_deref() == Some(super::attacks::injection::PACK_CASE_SOURCE) {
-                pack_dropped += 1;
-            }
-            *by_technique.entry(c.technique.clone()).or_default() += 1;
-        }
-        cases.truncate(depth.max_cases());
-        let pack_dropped = if pack_dropped == 0 {
-            String::new()
-        } else {
-            // Name the payload pack separately, because the two kinds of dropped case mean
-            // different things to a reader: dropped pack rows mean this build ships more payloads
-            // than the profile can send (raise the profile, or trim the pack), while dropped
-            // shipped probes mean an area the tool normally covers went untested this run.
-            format!(", of which {pack_dropped} came from the attack-data payload pack")
-        };
-        notes.push(format!(
-            "plan cap: {} case(s) dropped to fit the {} profile's {}-case limit ({}); nothing here \
-             was tested -- raise --depth/profile to plan them{}",
-            dropped,
-            profile.trim().to_ascii_lowercase(),
-            depth.max_cases(),
-            by_technique
-                .iter()
-                .map(|(t, n)| format!("{n} {t}"))
-                .collect::<Vec<_>>()
-                .join(", "),
-            pack_dropped
+        notes.push(plan_cap_note(
+            &cases[..],
+            cases.len() - depth.max_cases(),
+            profile,
         ));
+        cases.truncate(depth.max_cases());
     }
 
     let mut llm_cases = 0;

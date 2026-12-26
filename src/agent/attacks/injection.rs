@@ -524,6 +524,7 @@ fn emit_probes_for_target(
             // behind `Deep` would amount to not checking it: Express + Mongoose is one of the most
             // common stacks in production, and the agent's own path plans at `standard`.
             if let Some(pair) = nosql_operator_pair(t, &base) {
+                let nosql_base_len = out.len();
                 push_case(
                     out,
                     format!(
@@ -546,6 +547,7 @@ fn emit_probes_for_target(
                 // matches every non-empty string and no empty one, so it toggles by a completely
                 // different mechanism than "not equal to an impossible sentinel".
                 if let Some(twin) = nosql_operator_pair_twin(t) {
+                    let twin_base_len = out.len();
                     push_case(
                         out,
                         format!(
@@ -561,7 +563,9 @@ fn emit_probes_for_target(
                             false_payload: twin.false_payload,
                         }),
                     );
+                    out[twin_base_len].source = Some(NEW_CLASS_CASE_SOURCE.to_string());
                 }
+                out[nosql_base_len].source = Some(NEW_CLASS_CASE_SOURCE.to_string());
             }
             if depth == Depth::Deep {
                 push_case(
@@ -662,6 +666,25 @@ fn emit_probes_for_target(
 
 /// `PlannedCase::source` for a case built from an `attack-data` row. See [`plan_order`].
 pub(crate) const PACK_CASE_SOURCE: &str = "attack-data";
+
+/// `PlannedCase::source` for a *built-in* probe belonging to a class this build only recently
+/// started shipping.
+///
+/// This exists because `source` is about how much a case has been **validated in practice**, not
+/// about which file the string lives in. `attack-data` rows get treated as speculative breadth by
+/// `plan_order`, and shipping the NoSQL operator differential as ordinary built-in code bypassed
+/// that protection: on a plan-cap-bound target the two new probes evicted a long-standing
+/// business-logic case (measured: `security-deep` recall 1.00 -> 0.917, and reverting only the new
+/// probes restores it to 1.00). So the rule needs to key on "is this new", and a probe cannot claim
+/// to have been bench-validated on the strength of being written in Rust.
+///
+/// The cost of the tag is honest and asymmetric in the right direction: on a target with request
+/// headroom the probes run (measured: +8 on `agent-api`, +2 on `agent-memory`, both keeping recall
+/// 1.00), and on a cap-bound target they are the first thing dropped -- so the class ships in the
+/// binary and says so, rather than buying its first run with somebody else's coverage. It also
+/// keeps the two kinds of source distinguishable: these are shipped code, not operator-supplied
+/// payloads, and the plan-cap note counts them separately for that reason.
+pub(crate) const NEW_CLASS_CASE_SOURCE: &str = "new-class";
 
 fn spec_targets(
     spec: &SpecDoc,
@@ -1024,21 +1047,36 @@ pub fn plan_injection_attacks_noting(
     // Anything still in a group is a probe this run will not send. Say what it was.
     let cut: Vec<&PlannedCase> = groups.iter().flat_map(|g| g.iter()).collect();
     if !cut.is_empty() && !notes.iter().any(|n| n.starts_with("injection budget:")) {
-        let cut_pack = cut
-            .iter()
-            .filter(|c| c.source.as_deref() == Some(PACK_CASE_SOURCE))
-            .count();
+        // Name which part of the cut was unvalidated breadth. Inside a target's group the built-in
+        // probes come first, so a budget cut does *not* only spend pack rows: a probe of a class
+        // this build just shipped can be dropped here too, and a reader told only about pack rows
+        // would conclude the shipped probes all ran.
+        let mut breadth: std::collections::BTreeMap<&'static str, usize> = Default::default();
+        for c in &cut {
+            if let Some(kind) = crate::agent::types::planning::unvalidated_breadth(c) {
+                *breadth.entry(kind).or_default() += 1;
+            }
+        }
+        let part = if breadth.is_empty() {
+            String::new()
+        } else {
+            let items: Vec<String> = breadth
+                .iter()
+                .map(|(kind, n)| match *kind {
+                    k if k == crate::agent::types::planning::PACK_BREADTH => {
+                        format!("{n} from the attack-data payload pack")
+                    }
+                    k => format!("{n} {k}"),
+                })
+                .collect();
+            format!(" ({})", items.join(", "))
+        };
         notes.push(format!(
             "injection budget: this run probes {max_ops} parameter target(s) and sends {max_cases} \
-             injection probe(s) per run; {cut_total}{pack_part} were composed and dropped, so they were \
+             injection probe(s) per run; {cut_total}{part} were composed and dropped, so they were \
              not sent and are not covered ({INJECTION_PROBES_ENV} raises the per-run probe count, \
              ceiling {HARD_MAX_INJECTION_PROBES})",
             cut_total = cut.len(),
-            pack_part = if cut_pack > 0 {
-                format!(" ({cut_pack} from the attack-data payload pack)")
-            } else {
-                String::new()
-            },
         ));
     }
     out

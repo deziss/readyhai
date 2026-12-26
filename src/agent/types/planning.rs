@@ -240,20 +240,25 @@ pub fn case_priority(c: &PlannedCase) -> (u8, u8) {
 pub fn plan_order(any_priority: bool) -> impl Fn(&PlannedCase) -> (u8, u8, u8, u8) {
     move |c| {
         let (class, risk) = case_priority(c);
-        // Rows that came from an operator/attack-data pack (`source == "attack-data"`, only ever
-        // set by the pack emitter) are incremental breadth, not priority, so they sit in the ordinary
-        // tier at the bottom class and are the first thing the cap removes. Measured reason: with
-        // packs sharing the injection tier, every payload added to the pack silently deleted an
-        // *existing* case at the cap -- the eval benchmark's blind boolean SQLi went undetected
-        // because pack rows spent the budget, and a `boundary` case stopped being planned in another
-        // suite. Breadth that is new and never yet validated must not be bought with coverage that
-        // already works; adding a row may cost a slot only in what is left over.
+        // Rows that came from an operator/attack-data pack (`source == "attack-data"`) or from a
+        // class this build just started shipping (`"new-class"`) are incremental breadth, not
+        // priority, so they sit in the ordinary tier at the bottom class and are the first thing the
+        // cap removes. Measured reason, twice over: with packs sharing the injection tier, every
+        // payload added to the pack silently deleted an *existing* case at the cap -- the eval
+        // benchmark's blind boolean SQLi went undetected because pack rows spent the budget, and a
+        // `boundary` case stopped being planned in another suite. The same thing then happened to a
+        // *built-in* probe: adding the NoSQL operator differential cost `security-deep` a shipped
+        // business-logic case (recall 1.00 -> 0.917, measured by reverting only those probes), which
+        // is how this rule was proved to need a predicate rather than a source-string comparison.
+        // Being written in Rust instead of a TSV does not make a probe validated. Breadth that is new
+        // and not yet benchmarked must not be bought with coverage that already works; it may cost a
+        // slot only in what is left over.
         //
         // Only when nothing *else* argues for the case. A pack row that reproduces an open finding,
         // re-tests a remembered defect, has failed before, carries an operator directive or touches a
         // changed operation is no longer speculative breadth, and demoting it would put payload
         // provenance above evidence. Same signals `any_prioritised` and tier 3 already use.
-        let speculative_breadth = is_attack_pack(c) && !c.has_priority_signal();
+        let speculative_breadth = unvalidated_breadth(c).is_some() && !c.has_priority_signal();
         if speculative_breadth {
             return (4, 1, 6, risk);
         }
@@ -286,12 +291,31 @@ pub fn plan_order(any_priority: bool) -> impl Fn(&PlannedCase) -> (u8, u8, u8, u
     }
 }
 
-/// Was this case built from an `attack-data` pack row? Derived from [`PACK_CASE_SOURCE`], which the
-/// injection emitter sets on those cases and nowhere else. Kept as a predicate on the case rather
-/// than a field so an older stored plan (which has no such source) keeps its old ordering.
-fn is_attack_pack(c: &PlannedCase) -> bool {
-    c.source.as_deref() == Some(crate::agent::attacks::injection::PACK_CASE_SOURCE)
+/// Which kind of *unvalidated breadth* this case is, if any: `attack-data` payload-pack rows, or
+/// built-in probes of a class this build only just started shipping ([`PACK_CASE_SOURCE`] /
+/// [`NEW_CLASS_CASE_SOURCE`], which the injection emitter sets and nowhere else). `None` means the
+/// case is coverage this project has already benchmarked, so the case-cap cut may not be spent on
+/// it while unvalidated breadth remains.
+///
+/// Kept as a function of the case rather than a stored field so an older stored plan (which has no
+/// such source) keeps its old ordering. The two kinds stay distinguished because they are reported
+/// differently: a dropped pack row means the operator-supplied payloads exceed the profile, a
+/// dropped new-class probe means a check shipped in this build did not get its first run.
+pub(crate) fn unvalidated_breadth(c: &PlannedCase) -> Option<&'static str> {
+    match c.source.as_deref() {
+        s if s == Some(crate::agent::attacks::injection::PACK_CASE_SOURCE) => Some(PACK_BREADTH),
+        s if s == Some(crate::agent::attacks::injection::NEW_CLASS_CASE_SOURCE) => {
+            Some(NEW_CLASS_BREADTH)
+        }
+        _ => None,
+    }
 }
+
+/// Label for pack-row breadth in plan-cap and memory reporting.
+pub(crate) const PACK_BREADTH: &str = "attack-data payload";
+
+/// Label for just-shipped built-in probes in the same reporting.
+pub(crate) const NEW_CLASS_BREADTH: &str = "newly shipped probe";
 
 /// Does any case of the plan test a changed operation?
 pub fn any_changed(cases: &[PlannedCase]) -> bool {

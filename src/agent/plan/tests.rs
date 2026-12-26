@@ -2848,3 +2848,63 @@ fn intel_hints_with_no_findings_leave_the_plan_byte_identical() {
             .any(|n| n.contains("project intelligence:"))
     );
 }
+
+#[test]
+fn a_plan_cap_note_distinguishes_slack_from_lost_coverage() {
+    // The sentence an operator reads when a plan was cut. It has to allow no misreading: a dropped
+    // attack-data row or newly shipped probe is breadth that had not been bench-validated yet,
+    // while anything else that vanished is coverage the tool normally has -- and the three must not
+    // be collapsible. Otherwise shipping a new class reads as a free win, and losing a shipped
+    // probe reads as "we just shipped more payloads than would fit".
+    //
+    // `plan_cap_note` takes the plan already sorted in cut order, so the cut tail is its last
+    // `dropped` elements; each case below is built so the tail holds exactly the kind under test.
+    use crate::agent::attacks::injection::{NEW_CLASS_CASE_SOURCE, PACK_CASE_SOURCE};
+    let mk = |technique: &str, source: Option<&str>| {
+        let mut c = crate::agent::fixtures::planned("TC-X", technique, "GET", "/api/q");
+        c.source = source.map(|s| s.to_string());
+        c
+    };
+    let cov = || mk("authz", None);
+    let pack = || mk("injection", Some(PACK_CASE_SOURCE));
+    let new_ = || mk("injection", Some(NEW_CLASS_CASE_SOURCE));
+
+    let both = plan_cap_note(&[cov(), pack(), new_()], 2, "Standard");
+    // 3 cases, 2 dropped -> the stated limit is the 1 that survived: arithmetic, not a number
+    // copied out of a doc comment.
+    assert!(
+        both.contains("2 case(s) dropped") && both.contains("1-case limit"),
+        "{both}"
+    );
+    assert!(both.contains("2 injection"), "{both}");
+    assert!(
+        both.contains("1 attack-data payload") && both.contains("1 newly shipped probe"),
+        "both kinds of slack must be named, or one hides the other: {both}"
+    );
+
+    // Each kind alone must not borrow the other's wording -- they are different things for an
+    // operator to fix (raise the profile / trim the pack, versus the new check missing its run).
+    let new_only = plan_cap_note(&[cov(), pack(), new_()], 1, "standard");
+    assert!(
+        new_only.contains("1 newly shipped probe") && !new_only.contains("attack-data"),
+        "{new_only}"
+    );
+    let pack_only = plan_cap_note(&[cov(), new_(), pack()], 1, "standard");
+    assert!(
+        pack_only.contains("1 attack-data payload") && !pack_only.contains("newly shipped"),
+        "{pack_only}"
+    );
+
+    // A cut whose tail is a *shipped, benchmarked* probe says nothing about slack at all. An empty
+    // "of them:" clause there would be the lie that matters: coverage the tool normally has,
+    // reported as though it were merely spare payload breadth.
+    let coverage = plan_cap_note(&[pack(), cov()], 1, "deep");
+    assert!(
+        !coverage.contains("of them:"),
+        "a dropped shipped probe must not be reported as slack: {coverage}"
+    );
+    assert!(
+        coverage.contains("1 authz") && coverage.contains("1-case limit"),
+        "{coverage}"
+    );
+}

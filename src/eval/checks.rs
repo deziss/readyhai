@@ -211,24 +211,29 @@ pub fn memory_checks(spec: &SuiteSpec, reps: &[crate::agent::AgentRunReport]) ->
     // The target may list records it did not list before (the fixture keeps the orders its no-op
     // DELETE leaves behind), so a later run may hold MORE reads; it never holds fewer shipped ones.
     //
-    // `attack-data` payload rows are compared separately and on purpose, not quietly excused:
-    // `plan_order` sorts them last so that when a plan hits its case cap the cut spends *added*
-    // breadth instead of proven coverage, and each run plans independently -- so run 2, which
-    // carries regression probes for every still-open defect, can push a row run 1 sent past the
-    // cap. Whether that happened is printed below in either direction. A lost *shipped* case still
-    // fails this check, and the comparison is a multiset, so run 2 sending one copy of a shape run 1
-    // sent twice is a drop, not a match.
-    fn shape(c: &crate::agent::PlannedCase) -> (bool, String) {
+    // Unvalidated breadth (`attack-data` payload rows, and probes of a class this build only just
+    // started shipping) is compared separately and on purpose, not quietly excused: `plan_order`
+    // sorts it last so that when a plan hits its case cap the cut spends *added* breadth instead of
+    // proven coverage, and each run plans independently -- so run 2, which carries regression probes
+    // for every still-open defect, can push a row run 1 sent past the cap. Whether that happened is
+    // printed below in either direction. A lost *shipped* case still fails this check, and the
+    // comparison is a multiset, so run 2 sending one copy of a shape run 1 sent twice is a drop, not
+    // a match.
+    //
+    // The bucket comes from `unvalidated_breadth` rather than a single source string, because any
+    // new slack tag has to be visible here: a tag that kept the cap cut honest but was invisible in
+    // this check would turn "a shipped case disappeared between runs" into a silent pass.
+    fn shape(c: &crate::agent::PlannedCase) -> (Option<&'static str>, String) {
         (
-            c.source.as_deref() == Some(crate::agent::attacks::injection::PACK_CASE_SOURCE),
+            crate::agent::unvalidated_breadth(c),
             format!(
                 "{} {} {} {:?} {:?}",
                 c.method, c.component, c.technique, c.payload, c.role
             ),
         )
     }
-    // (is_pack, shape) for every case the run actually intended to send, duplicates kept.
-    fn sendable(rep: &crate::agent::AgentRunReport) -> Vec<(bool, String)> {
+    // (breadth kind, shape) for every case the run actually intended to send, duplicates kept.
+    fn sendable(rep: &crate::agent::AgentRunReport) -> Vec<(Option<&'static str>, String)> {
         rep.planned_cases
             .iter()
             .filter(|c| !c.id.contains("-F"))
@@ -237,9 +242,10 @@ pub fn memory_checks(spec: &SuiteSpec, reps: &[crate::agent::AgentRunReport]) ->
     }
     let first_rows = sendable(first);
     let last_rows = sendable(last);
-    // Shapes run 2 can still account for, counted. Pack rows may consume pack counts only and
-    // shipped rows shipped ones, so neither category can hide the other's losses.
-    let mut supply: std::collections::BTreeMap<(bool, String), usize> = Default::default();
+    // Shapes run 2 can still account for, counted. Unvalidated breadth may consume only its own
+    // kind's counts and shipped rows only shipped ones, so no category can hide another's losses.
+    let mut supply: std::collections::BTreeMap<(Option<&'static str>, String), usize> =
+        Default::default();
     for row in last_rows.iter() {
         *supply.entry(row.clone()).or_default() += 1;
     }
@@ -248,7 +254,9 @@ pub fn memory_checks(spec: &SuiteSpec, reps: &[crate::agent::AgentRunReport]) ->
     for row in first_rows.iter() {
         match supply.get_mut(row) {
             Some(n) if *n > 0 => *n -= 1,
-            _ if row.0 => dropped_pack.push(row.1.clone()),
+            _ if row.0.is_some() => {
+                dropped_pack.push(format!("{} [{}]", row.1, row.0.unwrap_or_default()))
+            }
             _ => dropped.push(row.1.clone()),
         }
     }

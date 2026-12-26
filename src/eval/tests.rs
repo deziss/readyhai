@@ -1242,6 +1242,27 @@ fn memory_checks_name_what_a_series_got_wrong() {
         "the dropped payload must be named, not silently allowed: {:?}",
         line.detail
     );
+    // A *built-in* probe of a newly shipped class is the other kind of case-cap slack, and it has to
+    // be visible here for the same reason: it is excused from the memory contract, so if the bucket
+    // only recognised pack rows, a shipped-new-class case that vanished between runs would be
+    // counted as an ordinary lost case (a false failure) -- or, worse, a future tag could be added
+    // to the cut order without ever being reported at all.
+    let (spec, mut reps) = memory_series(true, true, false);
+    let mut new_class = crate::agent::fixtures::planned("TC-N1", "injection", "GET", "/orders");
+    new_class.source = Some(crate::agent::attacks::injection::NEW_CLASS_CASE_SOURCE.to_string());
+    new_class.payload = Some(r#"q={"$ne":1}"#.into());
+    reps[0].planned_cases.push(new_class);
+    let cs = memory_checks(&spec, &reps);
+    assert_eq!(names(&cs), Vec::<String>::new(), "{cs:?}");
+    let line = cs
+        .iter()
+        .find(|c| c.name == "memory: no case dropped")
+        .expect("check present");
+    assert!(
+        line.detail.contains("newly shipped probe") && line.detail.contains("$ne"),
+        "the dropped new-class probe must be named, not silently allowed: {:?}",
+        line.detail
+    );
     // a run with no memory section at all
     let (spec, mut reps) = memory_series(true, true, false);
     reps[0].since_last_run = None;

@@ -211,4 +211,58 @@ mod tests {
         assert!(proven.has_priority_signal());
         assert!(!planned("x", "injection", "GET", "/a").has_priority_signal());
     }
+
+    #[test]
+    fn a_just_shipped_builtin_probe_is_cut_like_pack_breadth_not_like_coverage() {
+        // The same rule as above, for a probe that is *built-in*: shipping a new check in Rust must
+        // not cost an existing benchmarked case its slot. Measured, not theoretical: the NoSQL
+        // operator differential (injection class, so class 0) displaced a long-standing
+        // `business_logic` case on a plan-cap-bound target, and `security-deep` recall went
+        // 1.00 -> 0.917 until the probes were tagged as newly shipped.
+        let mk_new = |id: &str| {
+            let mut c = planned(id, "injection", "GET", "/api/q");
+            c.source = Some(crate::agent::attacks::injection::NEW_CLASS_CASE_SOURCE.to_string());
+            c.risk_level = "critical".into();
+            c
+        };
+        let mut proven_cover = planned("c1", "business_logic", "GET", "/orders");
+        proven_cover.risk_level = "medium".into();
+        let mut pack_row = planned("p1", "injection", "GET", "/api/q");
+        pack_row.source = Some(crate::agent::attacks::injection::PACK_CASE_SOURCE.to_string());
+        pack_row.risk_level = "medium".into();
+        let mut other_new = mk_new("n2");
+        other_new.risk_level = "medium".into();
+
+        let key = plan_order(false);
+        assert!(
+            key(&proven_cover) < key(&other_new),
+            "benchmark-shipped coverage must be cut only after newly shipped probes: {:?}",
+            (key(&proven_cover), key(&other_new))
+        );
+        assert_eq!(
+            key(&pack_row),
+            key(&other_new),
+            "pack rows and newly shipped probes are the same slack family, so neither can be              preferred over the other by provenance alone: {:?}",
+            (key(&pack_row), key(&other_new))
+        );
+        // and like a pack row, it stops being slack the moment it carries evidence of its own
+        let mut remembered = mk_new("n3");
+        remembered.intel_note = format!("{INTEL_REPRODUCED} mongo");
+        assert!(
+            key(&remembered) < key(&proven_cover),
+            "a new-class probe that reproduced a finding must not be cut first: {:?}",
+            (key(&remembered), key(&proven_cover))
+        );
+        // It is still *breadth*, not a different family of slack: the reporting counts both kinds
+        // and must not be able to mistake either for proven coverage.
+        assert_eq!(
+            crate::agent::unvalidated_breadth(&mk_new("n1")),
+            Some(crate::agent::types::planning::NEW_CLASS_BREADTH)
+        );
+        assert_eq!(
+            crate::agent::unvalidated_breadth(&planned("c2", "injection", "GET", "/api/q")),
+            None,
+            "ordinary shipped coverage must never be counted as slack"
+        );
+    }
 }

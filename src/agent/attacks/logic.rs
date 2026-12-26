@@ -394,6 +394,16 @@ fn hpp_cases(d: &Discovery, creds: &Credentials, cap: usize) -> Vec<PlannedCase>
     out
 }
 
+/// Ceiling on how many GraphQL entry points a run probes.
+///
+/// The previous code did `take(1)`, which is not a ceiling but a blind spot: from the second
+/// endpoint onwards the class was never tested while the report still carried a GraphQL row, so
+/// "introspection not exposed" described whichever route happened to sort first. Targets routinely
+/// expose more than one (a public `/graphql` plus `/admin/graphql`, or a v1/v2 pair under different
+/// configs), and a hardening decision taken on one does not transfer to the other. Bounded at a
+/// real number rather than removed, so a target with dozens of matching paths stays finite.
+const GRAPHQL_ENDPOINT_CAP: usize = 4;
+
 fn graphql_cases(d: &Discovery, creds: &Credentials, depth: Depth) -> Vec<PlannedCase> {
     let acting = user_or_anon(creds);
     let has_actor = creds.actor().is_some();
@@ -434,7 +444,7 @@ fn graphql_cases(d: &Discovery, creds: &Credentials, depth: Depth) -> Vec<Planne
     }
 
     let mut out = Vec::new();
-    for (comp, secured, src, st) in endpoints.into_iter().take(1) {
+    for (comp, secured, src, st) in endpoints.into_iter().take(GRAPHQL_ENDPOINT_CAP) {
         let role = if secured { acting.as_str() } else { "anon" };
         let mut intro = mk(
             "authz",
@@ -710,6 +720,69 @@ mod tests {
                 .iter()
                 .any(|r| r.status == "FAIL" && r.component == "/graphql"),
             "expected FAIL for GraphQL __schema introspection: {results:?}"
+        );
+    }
+    /// Every GraphQL endpoint the target exposes must be probed. A target with more than one
+    /// GraphQL entry point is not exotic: a public gateway plus an internal `/admin/graphql`, or a
+    /// v1 and v2 endpoint behind different configs, and "introspection disabled" on one says
+    /// nothing about the other. `take(1)` meant that from the second route onwards the class was
+    /// never tested at all while the report still carried a GraphQL row, i.e. coverage implied and
+    /// not delivered.
+    #[test]
+    fn every_graphql_endpoint_is_probed_not_just_the_first_one() {
+        let spec_only = |paths: &[&str]| {
+            let mut d = Discovery::default();
+            d.spec = Some(SpecDoc {
+                base_path: "".into(),
+                source: "openapi.json".into(),
+                doc: serde_json::json!({"openapi":"3.0.3","info":{"title":"t","version":"1"},"paths":{}}),
+                ops: paths
+                    .iter()
+                    .chain(["/orders"].iter())
+                    .map(|p| Op {
+                        method: "POST".into(),
+                        path: (*p).into(),
+                        operation_id: None,
+                        secured: false,
+                        has_body: true,
+                    })
+                    .collect(),
+            });
+            // A non-GraphQL path keeps the test honest: if the cap were simply "every op", a
+            // planner that ignored the graphql filter would also pass.
+            d
+        };
+        let creds = Credentials::none();
+
+        let one = plan_logic_attacks(&spec_only(&["/graphql"]), &creds, Depth::Standard);
+        assert!(
+            one.iter().any(|c| c.component == "/graphql"),
+            "a single GraphQL route must still be probed: {:?}",
+            one.iter().map(|c| &c.component).collect::<Vec<_>>()
+        );
+
+        let many = plan_logic_attacks(
+            &spec_only(&["/graphql", "/admin/graphql", "/api/v2/graphql"]),
+            &creds,
+            Depth::Standard,
+        );
+        let mut components: Vec<&str> = many
+            .iter()
+            .filter(|c| c.probe_oracle.is_some() && c.title.contains("GraphQL"))
+            .map(|c| c.component.as_str())
+            .collect();
+        components.sort_unstable();
+        components.dedup();
+        assert_eq!(
+            components,
+            vec!["/admin/graphql", "/api/v2/graphql", "/graphql"],
+            "each GraphQL entry point needs its own probe; a clean result for one says nothing \
+             about the others"
+        );
+        // And it must stay bounded, otherwise this is just an unbounded fan-out.
+        assert!(
+            components.len() <= GRAPHQL_ENDPOINT_CAP,
+            "the fan-out needs a ceiling: {components:?}"
         );
     }
 }
