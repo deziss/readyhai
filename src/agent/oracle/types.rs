@@ -35,6 +35,12 @@ pub struct ProbeEvidence {
     /// a connect timeout, a scope refusal). Any text here makes the result inconclusive by
     /// construction: a probe that never reached the target refutes nothing.
     pub crlf_transport: Option<String>,
+    /// GraphQL field-suggestion resolve attempts: `(field name asked for, that request's response)`.
+    /// One entry per *suggested name*, not one combined query, because GraphQL validates the whole
+    /// document before executing any of it — a single unresolvable name in a multi-name query nulls
+    /// the entire proof. The oracle reports only names that came back non-null, so this is the list
+    /// of candidate-plus-evidence pairs the finding may be built from.
+    pub graphql_resolve: Vec<(String, ProbeSnapshot)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

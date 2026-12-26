@@ -781,6 +781,7 @@ fn shipped_suites_parse_and_point_at_real_files() {
             "agent-spa-clean",
             "agent-spa-noauth",
             "agent-spa",
+            "graphql",
             "qa-api",
             "qa-repo",
             "security-deep",

@@ -84,7 +84,8 @@ Legend: **yes** = code + test/eval link, **partial**, **no** = not implemented,
 | Scope / egress guard incl. prod refusal | **yes**, single guard for every server-initiated request; `env = "prod"` refused | partial | no built-in equivalent | no | partial | unpub | no | unpub | n/a |
 | Payloads from data, not model text | **yes** (TSV packs validated at load; skill-pack loader) | yes | mixed | no | mixed | mixed | no | unpub | n/a |
 | Cost / request budget as first-class output | **yes** — requests and wall clock per run in eval and reports | unpub | unpub | unpub | unpub | unpub | unpub | cost post only | token stats only |
-| CI gate / exit-code contract | **yes** — `eval` in CI, fmt, clippy `-D warnings`, 1,489 tests collected (1,485 pass offline; the one live-LLM test needs a real API) | partial | no | no | partial | no | no | no | no |
+| CI gate / exit-code contract | **yes** — `eval --suite all` in CI (11 suites), fmt, clippy `-D warnings`, 1,514 tests collected (1,510 pass offline; the one live-LLM test needs a real API) | partial | no | no | partial | no | no | no | no |
+| GraphQL judged beyond "it answered 200" | **yes** — three graded claims with different proof strengths: introspection only from *returned* schema content; a name leaked by an error only counts when a **second request resolves it** (`graphql_schema_disclosure`); names an attributable `errors[].message` proved to exist, with values not proven readable, grade **Low** (`graphql_name_enumeration`); "introspection closed" requires a `{__typename}` executability control and is INCONCLUSIVE without one ([`oracle/graphql.rs`](../src/agent/oracle/graphql.rs), eval-gated by [`tests/eval/graphql.toml`](../tests/eval/graphql.toml) with `max_false_positives = 0`) | partial (GraphQL *payloads* ship in skill text, and the GraphQL its code executes talks to Caido's own API — not the target; target GraphQL work is the LLM using generic HTTP tools) | no (its `graphql_*.go` is the opposite: introspection limits hardening **its own** server) | no | partial (a refusal-test prompt mentions introspection; no code) | partial (self-declared `WSTG-APIT-99 ✅` in `COVERAGE.md`, no GraphQL code path — LLM + shell) | no | no writeup (its benchmark *contains* GraphQL challenges; agent closed-source) | no public source |
 | Benchmarks the *agent*, not the model | eval fixtures with seeded defects; **no public cross-agent number claimed** | XBEN | XBEN-like | XBEN 85% | — | Shannon 100/104 | XBEN 6% (own report) | 100% (saturated) | own repos 92% |
 | Post-freeze random-flag proof | **planned** ([docs/oast.md](oast.md#mako-style-post-freeze-flags-planned)) | no | no | no | no | Mako does | no | no | no |
 | Differential judge refuses an error/blocked side as evidence | **yes** — a 5xx, a 400/401/403/429 or driver-error text on *either* side disqualifies the pair and yields `boolean_differential_unevaluated`, never a finding ([`oracle/probes.rs`](../src/agent/oracle/probes.rs)) | unpub | unpub | unpub | unpub | unpub | no | n/a | unpub |
@@ -101,6 +102,44 @@ Competitor entries are *their own documented claims* read from primary docs; whe
 primary source it is `unpub`, not "no". Several well-known project names in this space publish
 blog-post scores without a repo that reproduces them; those are excluded entirely rather than
 transcribed.
+
+The GraphQL row was re-audited against source trees rather than read off a feature list, because the
+honest answers there are awkward in both directions. Strix ships literal `__schema`/`__typename`
+query bodies — in a *skill* document — and the GraphQL its Python actually executes goes to
+`{CAIDO_URL}/graphql` for proxy control, so scoring it "no" would be wrong and scoring it "yes"
+would be wrong too. PentAGI looks like "yes" from a filename search (`graphql_introspection.go`,
+`graphql_limits.go`) and is the opposite capability: those files *refuse* deep introspection on its
+own server. Shannon self-declares `WSTG-APIT-99 Testing GraphQL ✅` in `COVERAGE.md` with no GraphQL
+code behind it, which is exactly the shape of claim this row exists to separate from an
+implementation. Two of the names commonly cited in this space are not citable at all: XBOW's agent is
+closed (its `validation-benchmarks` repo publishes GraphQL *targets*, not solutions), and Aardvark
+has no public source. What none of them — and no dedicated GraphQL scanner examined — does is make a
+*graded* claim from a GraphQL response. The strongest audited examples: **graphql-cop**
+(`lib/tests/info_introspect.py:17-26`) fires HIGH when `data.__schema.types` is truthy; **InQL**
+(`attackvector` `IntrospectionTest.kt`) requires a non-empty JSON `data.__schema.types` array and is
+meaningfully stricter than the rest in separating "introspection disabled" from "not a GraphQL
+endpoint"; and **nmap's `graphql-introspection.nse`** (line 72) fires on
+`status == 200 AND "__schema" in body` without parsing the body at all. InQL also uses a
+`query { __typename }` transport probe, which is the companion-request shape ReadyHai turns into a
+soundness gate — but no tool conditions a *negative* on it, which is where every one of them
+concludes an endpoint is hardened from a reply that could equally mean "that path never ran a
+GraphQL query". Two widely-cited GraphQL DoS checks were reproduced against live graphql-core and are
+wrong rather than merely weak: graphql-cop's `dos_directive_overloading.py:24` reports HIGH when
+`len(errors) == 10`, and a healthy unpatched graphql-core 3.3 answers that exact query with ten
+`Unknown directive '@aa'` errors, so **the check inverts — it scores the healthy behaviour as the
+vulnerability**. nuclei's `http/misconfiguration/graphql/graphql-directive-overloading.yaml` inverts by a
+different mechanism to the same end: its only matchers are `"errors":\s*\[.*?\]` AND `"message":\s*".*?@aa.*?"`, which every
+spec-compliant validator satisfies by rejecting the unknown directive, and it ships `tags: graphql,misconfig,vuln`.
+`lib/tests/info_field_suggestions.py:24` reads only `errors[0]['message']`, and that false negative was
+reproduced rather than assumed: on graphql-core 3.3.2 with an introspection-denial rule added, the
+`__schema { directive }` probe returns `errors[0] = "Schema is not configured for introspection."` and
+`errors[1] = "Cannot query field 'directive' on type '__Schema'. Did you mean 'directives'?"` — so the
+leak is present in the payload and `get_error()` never looks at it. The endpoint is scored clean on the
+day it is leaking. This is precisely the class ReadyHai grades separately as
+`graphql_name_enumeration`, which is why the pairing of that code with introspection state is worth an
+eval fixture rather than a probe list. graphql-path-enum, often
+listed as a dynamic tester, issues **no requests at all** — it parses a saved introspection JSON from
+disk and has no HTTP client in its dependency list.
 
 ### Where ReadyHai is actually ahead, and where it is behind
 

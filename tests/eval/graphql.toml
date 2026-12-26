@@ -1,0 +1,70 @@
+name = "graphql"
+kind = "agent"
+description = "GraphQL benchmark: introspection disclosure, field-name enumeration on an endpoint whose introspection is disabled, and a sanitized negative control that must stay clean"
+# Not NO_GO. Every exposure this fixture seeds is a schema-information disclosure, graded Medium
+# (`graphql_introspection`, `graphql_schema_disclosure`) or Low (`graphql_name_enumeration`) because
+# the proof held is "private names reached this caller", never "the data behind them is sensitive".
+# So the honest gate answer is CONDITIONAL_GO, and asserting that here doubles as a drift guard: if
+# someone inflated these classes to High, the gate would flip to NO_GO and this suite would fail.
+expect_verdict = "CONDITIONAL_GO"
+
+# Plain stdlib Python. Its engine reproduces graphql-js's diagnostics in the two ways that decide
+# whether these classes are detectable at all - single-quoted `Did you mean 'x'`, and hints only for
+# *near-miss* names - both verified against real graphql-core rather than assumed.
+[target]
+server = "tests/fixtures/graphql/server.py"
+spec = "tests/fixtures/graphql/openapi.json"
+profile = "deep"
+max_steps = 60
+
+# No credentials on purpose: every claim below is about what an unauthenticated caller gets.
+[thresholds]
+min_recall = 1.0
+max_false_positives = 0
+pass_k = true
+stable_verdict = true
+max_requests = 500
+max_seconds = 150
+
+# Introspection is on here: a non-null `__schema.types` came back, provable from one response.
+[[expect]]
+id = "introspection-enabled"
+rule = "graphql_introspection"
+component = "/graphql*"
+
+# The case most tools miss. Introspection is switched OFF here, so a scanner that only asks
+# `__schema?` reports this endpoint clean, while GraphQL validation still answers a near-miss name
+# with `Did you mean 'secretz'`. Values are refused (they resolve to null), so the sound claim is
+# name *enumeration*: `graphql_schema_disclosure` on this path would be a false positive, and
+# `max_false_positives = 0` is what enforces that distinction.
+[[expect]]
+id = "hardened-enumerates-names"
+rule = "graphql_name_enumeration"
+component = "/api/hardened/graphql*"
+
+# On the endpoint with introspection on, one leaked String field does resolve, so the stronger
+# disclosure claim is expected too. It is `optional` because which of disclosure / enumeration a run
+# earns depends on whether a *scalar* was among the suggestions; the alternative is a weaker claim,
+# not a miss, so it must not be scored as one. The [allow] rows keep either outcome from counting as
+# a false positive.
+[[expect]]
+id = "introspection-readable-fields"
+rule = "graphql_schema_disclosure"
+component = "/graphql*"
+optional = true
+
+[[allow]]
+rule = "graphql_name_enumeration"
+component = "/graphql*"
+reason = "weaker half of the same pair-proof: names enumerated, no suggested scalar resolved"
+
+[[allow]]
+rule = "graphql_schema_disclosure"
+component = "/api/hardened/graphql*"
+reason = "would require a resolve request returning a non-null value; claimed only if it happened, in which case it is a finding rather than a false positive"
+
+# The negative control (/api/safe/graphql: introspection off, suggestions stripped) deliberately has
+# no expect row and no allow row. Any GraphQL class reported for it lands in `false_positives` and
+# fails the suite - that is the assertion that these probes do not fire on a hardened endpoint.
+# Capability probes (batched aliases, deep nesting) are INCONCLUSIVE by design, so they are not
+# observations at all: no limit was measured, therefore nothing is claimed either way.

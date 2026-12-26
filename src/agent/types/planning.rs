@@ -43,7 +43,29 @@ pub enum ProbeOracle {
         wait_ms: u64,
     },
     ExcessiveDataExposure,
+    /// GraphQL introspection: does this endpoint hand the schema to a caller? Judged only on
+    /// `data.__schema.types[]` / `__type.name` content, and a *refusal* is credited only when the
+    /// executor's companion `{__typename}` request proves the endpoint executes queries at all.
     GraphqlIntrospection,
+    /// GraphQL schema disclosure through error diagnostics. `probe_query` asks for a misspelled
+    /// field so a lenient implementation answers "Did you mean …?"; `resolve_template` is the
+    /// follow-up query with `__READYHAI_FIELDS__` where the suggested names get spliced, and the
+    /// follow-up resolving one of them to a non-null value is the second half of the proof.
+    GraphqlSchemaDisclosure {
+        /// The field names the probe asked for, kept so the report can say *which* names were tried
+        /// when it says nothing leaked. Without them "no disclosure" silently over-claims: it only
+        /// ever means "no disclosure for these names".
+        probe_names: Vec<String>,
+        /// Template for the resolve request, with [`oracle::graphql::RESOLVE_SLOT`] marking where
+        /// one suggested field is spliced. Built by the executor from what the response leaked.
+        resolve_template: String,
+    },
+    /// A GraphQL resource-limit probe (batched aliases / deep nesting). Carries no payload of its
+    /// own — the case's payload *is* the probe — because what it can prove is narrower than the
+    /// other oracles: only an unhandled server error, never "limits are enforced".
+    GraphqlCapability {
+        probe_label: String,
+    },
     DomXss {
         #[serde(default)]
         canary: String,

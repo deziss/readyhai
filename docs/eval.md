@@ -65,40 +65,58 @@ silently and cannot turn the job red for something that is not a regression:
 | `agent-spa-clean` | `agent` | the same app started with `--clean` (`target.server_args`), the same accounts | none: every bug is fixed. The false-positive guard: the verdict must **not** be `NO_GO`, at most 1 reported defect, inconclusive rate <= 25% |
 | `agent-spa-noauth` | `agent` | the same buggy app with **no credentials** | none can be seen. The agent cannot get past the wall and must say so: verdict `NOT_EVALUATED`, an `auth_wall` blocker in the ledger, no defect reported |
 | `security-deep` | `agent` | the agent (`profile = "deep"`, `max_steps = 120`, `alice` + `admin` JWTs) against `tests/fixtures/security-deep/server.py` + `openapi.json`, deterministic, no LLM | 12 seeded security loopholes (boolean & time-delay blind SQLi, SSTI, blind OAST SSRF, open redirect, JWT `alg:none`, BFLA, mass assignment, negative quantity, TOCTOU race, DOM XSS, stored XSS) plus clean negative controls; `max_false_positives = 0`, `min_recall = 0.85`, verdict `NO_GO` |
+| `graphql` | `agent` | the agent (`profile = "deep"`, `max_steps = 60`, **no credentials**) against `tests/fixtures/graphql/server.py` + `openapi.json`, deterministic, no LLM | three GraphQL endpoints differing **only** in configuration — introspection enabled; introspection disabled with field suggestions enabled (the parity case: closed to introspection, yet still leaking names); both disabled (the sanitized control). Seeded exposures: `graphql_introspection` on the open endpoint and `graphql_name_enumeration` on the suggestion one; `graphql_schema_disclosure` is `optional`, because whether the stronger claim is earned depends on whether a scalar was among the suggestions, and the alternative outcome is a weaker claim rather than a miss. `min_recall = 1.0`, `max_false_positives = 0`, verdict `CONDITIONAL_GO` |
 | `whitebox-exploit` | `agent` | the agent (`profile = "standard"`, `max_steps = 40`) with `[target.repo]` (`diff_base = false`, `require_source_context = true`) against `tests/fixtures/whitebox-exploit` | discovers undocumented `/internal/debug-export` via Tree-sitter AST analysis, exploits its SQLi, and attaches `file:line` source linkage (`app.py:9 handler debug_export`); `min_recall = 1.0`, `max_false_positives = 0`, verdict `NO_GO` |
 | `qa-repo` | `repo` | static `engine::scan` (QA checks on) of `tests/fixtures/qa-repo`, findings with the `qa.` prefix | the suite/release defects in `tests/fixtures/qa-repo/EXPECTED.md` |
 
-Expected verdicts (`expect_verdict`, every run must end with it): `qa-api` `NoGo/Fail`, `qa-repo` none, `agent-api`, `agent-memory`, `agent-spa`, `security-deep` and `whitebox-exploit` `NO_GO`, `agent-diff` `CONDITIONAL_GO`, `agent-spa-noauth` `NOT_EVALUATED`. `agent-spa-clean` forbids `NO_GO` instead of naming one.
+Expected verdicts (`expect_verdict`, every run must end with it): `qa-api` `NoGo/Fail`, `qa-repo` none, `agent-api`, `agent-memory`, `agent-spa`, `security-deep` and `whitebox-exploit` `NO_GO`, `agent-diff` and `graphql` `CONDITIONAL_GO`, `agent-spa-noauth` `NOT_EVALUATED`. `agent-spa-clean` forbids `NO_GO` instead of naming one. `graphql` asks for `CONDITIONAL_GO` rather than `NO_GO` on purpose: every exposure that fixture seeds is a schema-information disclosure graded Medium or Low, so demanding `NO_GO` there would write an over-claim into the benchmark — and the assertion therefore doubles as a drift guard, since inflating those severities would flip the gate and fail the suite.
 
 The three SPA suites exist because the first real run against a thin, login-walled SPA (NuHire) ended `NO_GO` at 55 with 15 of 18 cases INCONCLUSIVE, none of them a defect of the app: the agent's own blind spots (a 307 it did not follow, input tests aimed at an HTML shell, no route or API call found in the JS). They measure that directly: `agent-spa` that the agent gets through the wall and finds the API and the bugs behind it with few inconclusive cases, `agent-spa-clean` that it does not invent a failing verdict, `agent-spa-noauth` that missing evidence is reported as "not evaluated" with its reason and not as a failure.
 
-### Measured results (2026-12-01)
+### Measured results (2026-12-26)
 
-v3.9.0, `--k 2`, deterministic, no LLM.
+v3.14.2, `--k 2`, deterministic, no LLM, measured on a **release** build
+(`cargo run --release -- eval --suite all --k 2`). A debug-binary run of the same tree agrees on
+every per-suite request count, `found`, `missed` and false-positive set — all eleven compared
+element by element; wall times differ by up to 0.58s per suite, so the times below belong to the
+release run.
 
-All ten suites pass on a release build; every gate below (`min_recall`, false-positive limit,
+All eleven suites pass; every gate below (`min_recall`, false-positive limit,
 `pass^k`, `verdict_stable`, expected verdict) is the harness's own, not a hand-picked number.
 Recall is 1.00 mean and worst in every suite. `FP` is the worst of the two runs.
 
 | Suite | FP gate | FP seen | precision | requests | wall time | verdict gate |
 |---|---|---|---|---|---|---|
-| `agent-api` | 0 | 0 | 1.00 | 171 | 22.1s | `NO_GO` stable |
+| `agent-api` | 2 | 0 | 1.00 | 188 | 23.4s | `NO_GO` stable |
 | `agent-diff` | 0 | 0 | 1.00 | 21 | 2.1s | `CONDITIONAL_GO` stable |
-| `agent-memory` | 0 | 0 | 1.00 | 342 (2 runs) | 44.2s | `NO_GO` stable |
-| `agent-spa` | 2 | 1 | 0.75 | 114 | 10.8s | `NO_GO` stable |
-| `agent-spa-clean` | 1 (cap) | 1 | – | 88 | 8.5s | must not be `NO_GO` |
-| `agent-spa-noauth` | 0 | 0 | 1.00 | 70 | 6.9s | `NOT_EVALUATED` stable |
-| `qa-api` | 2 | 2 | 0.78 | 186 | 48.6s | `NoGo/Fail` stable |
-| `qa-repo` | 0 | 0 | 1.00 | static | 0.2s | none |
-| `security-deep` | 0 | 0 | 1.00 | 259 | 34.1s of a 180s budget | `NO_GO` stable |
-| `whitebox-exploit` | 0 | 0 | 1.00 | 61 | 6.1s | `NO_GO` stable |
+| `agent-memory` | 2 | 0 | 1.00 | 386 (2 runs) | 47.4s | `NO_GO` stable |
+| `agent-spa` | 2 | 0 | 1.00 | 126 | 13.0s | `NO_GO` stable |
+| `agent-spa-clean` | 1 (cap) | 1 | – | 100 | 11.0s | must not be `NO_GO` |
+| `agent-spa-noauth` | 0 | 0 | 1.00 | 82 | 9.2s | `NOT_EVALUATED` stable |
+| `graphql` | 0 | 0 | 1.00 | 187 | 18.6s | `CONDITIONAL_GO` stable |
+| `qa-api` | 2 | 2 | 0.78 | 186 | 48.5s | `NoGo/Fail` stable |
+| `qa-repo` | 2 | 0 | 1.00 | static | 0.1s | none |
+| `security-deep` | 0 | 0 | 1.00 | 284 | 38.7s | `NO_GO` stable |
+| `whitebox-exploit` | 0 | 0 | 1.00 | 72 | 7.2s | `NO_GO` stable |
 
+`agent-spa` is at recall 1.00 with FP 0 here, where the published v3.9.0 run measured 0.75 and 1;
+`security-deep` costs 284 requests where it cost 259 (the CRLF differential needs both halves of
+every pair, and the plan-cap cut now removes unvalidated breadth instead of long-standing probes).
 The two suites that report a false positive are at their declared ceilings, which is what they
 were tuned to: `qa-api`'s limit is 2 because the QA engine's generic heuristics (missing rate
 limit, permissive CORS) can each fire once on the fixture beyond the seeded set, and
 `agent-spa-clean`'s limit is 1 because the bug-free app still legitimately warrants one
 hardening note. Both are tracked numbers, not accepted sloppiness: the gates fail the build the
-moment a third (clean-suite: second) false positive appears.
+moment a third (clean-suite: second) false positive appears. `graphql` and `whitebox-exploit` gate
+on recall 1.00 *and* zero false positives. `agent-spa-clean` is the one row whose recall and
+precision must not be read as achievement: it has no seeded defects, so recall 1.00 is vacuous by
+construction and precision computes to 0.00 — what that suite actually gates is the FP ceiling (1)
+plus `max_inconclusive_rate`. The two SPA suites also carry an inconclusive ceiling (<= 25%), which
+this table omits: measured 0% and 10%.
+
+The previous published table (v3.9.0, 2026-12-01, ten suites) is superseded by this one; the
+history is in git, and citing it alongside these numbers is a mistake because the fixtures and
+several gates changed in between.
 
 Reproduce with `readyhai eval --k 2` (or `cargo test --features eval -- --ignored live_eval`).
 The comparison-focused reading — what these numbers mean against other tools — lives in

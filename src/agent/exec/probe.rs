@@ -119,6 +119,24 @@ pub fn send_with_probe_oracle(
                 evidence.baseline = Some(snap);
             }
         }
+        Some(ProbeOracle::GraphqlIntrospection | ProbeOracle::GraphqlSchemaDisclosure { .. }) => {
+            // Executability control, sent *before* the probe so it cannot be influenced by it: an
+            // endpoint that answers `{__typename}` with a non-null `data` has demonstrated that it
+            // parses GraphQL here, which is the only thing that turns "no schema came back" into
+            // evidence about introspection rather than silence. Sent through the normal transport so
+            // verification replays it byte-for-byte.
+            if let Ok(snap) = send_companion(
+                clients,
+                target,
+                host,
+                budget,
+                case,
+                r#"{"query":"{__typename}"}"#,
+                auth,
+            ) {
+                evidence.control = Some(snap);
+            }
+        }
         Some(ProbeOracle::OastCallback {
             placeholder,
             wait_ms,
@@ -179,6 +197,29 @@ pub fn send_with_probe_oracle(
         && let Ok(snap) = send_companion(clients, target, host, budget, case, false_payload, auth)
     {
         evidence.control = Some(snap);
+    }
+    if let Some(ProbeOracle::GraphqlSchemaDisclosure {
+        resolve_template, ..
+    }) = &case.probe_oracle
+    {
+        // The second half of the proof, sent *because of* what the primary response leaked. One
+        // request per suggested name rather than one query asking for all of them: GraphQL validates
+        // a whole document before executing any of it, so a single name that needs a sub-selection
+        // would null the entire combined query and erase a proof that was actually available. The
+        // cap keeps a chatty diagnostic from spending the run's budget on guesses.
+        for name in oracle::graphql::suggested_fields(&seen.body)
+            .into_iter()
+            .take(oracle::graphql::RESOLVE_MAX_ATTEMPTS)
+        {
+            let Some(payload) = oracle::graphql::resolve_payload(resolve_template, &name) else {
+                continue;
+            };
+            // Budget exhaustion is not a verdict, so it is simply not recorded: the oracle reports
+            // "no resolve request was built or recorded", which is the truth the reader needs.
+            if let Ok(snap) = send_companion(clients, target, host, budget, case, &payload, auth) {
+                evidence.graphql_resolve.push((name, snap));
+            }
+        }
     }
     if let (Some((tok, wait_ms)), Some(col)) = (oast_token, oast)
         && let Some(hit) = col.wait_for_hit(&tok, Duration::from_millis(wait_ms))

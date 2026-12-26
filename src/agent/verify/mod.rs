@@ -44,7 +44,9 @@ use super::types::{
 };
 
 pub(crate) use options::{MAX_UNREACHABLE, k_for};
-pub(crate) use plan::{Plan, Vote, fail_codes, plan_for, severity_of, spa_shell, vote};
+pub(crate) use plan::{
+    Plan, Vote, fail_codes, graphql_document_is_read_only, plan_for, severity_of, spa_shell, vote,
+};
 pub(crate) use replay::{Ctx, Replay, apply, record_for, replay_chain, replay_http};
 
 /// Replay every FAIL in `results` and apply the verdicts in place. Needs the planned `cases` to

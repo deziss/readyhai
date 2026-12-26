@@ -834,3 +834,324 @@ fn an_operator_key_reaches_a_parameter_instead_of_becoming_q() {
         "the operator must be a nested document; a quoted string is a literal-string compare: {body}"
     );
 }
+
+// ---------------------------------------------------------------- GraphQL companions on the wire
+
+/// A tiny GraphQL-shaped server that replies according to the *body* it receives and records every
+/// query it was sent. Needed because the GraphQL soundness rules depend entirely on companion
+/// requests existing: a control that is never sent makes every row inconclusive, and a resolve
+/// request that is never sent makes every disclosure unprovable. Neither failure is visible in the
+/// oracle's unit tests, which only ever see an `evidence` struct someone handed it.
+fn graphql_server(
+    reply: impl Fn(&str) -> (u16, String) + Send + Sync + 'static,
+) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    let log: Arc<Mutex<Vec<String>>> = Arc::default();
+    let reply = std::sync::Arc::new(reply);
+    {
+        let (lg, reply) = (log.clone(), reply.clone());
+        std::thread::spawn(move || {
+            for s in l.incoming().flatten() {
+                let (lg, reply) = (lg.clone(), reply.clone());
+                std::thread::spawn(move || {
+                    let mut s = s;
+                    let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 4096];
+                    let head_end = loop {
+                        let n = s.read(&mut tmp).unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break p + 4;
+                        }
+                    };
+                    let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+                    let len: usize = head
+                        .lines()
+                        .find_map(|x| {
+                            x.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .and_then(|v| v.trim().parse().ok())
+                        })
+                        .unwrap_or(0);
+                    while buf.len() < head_end + len {
+                        let n = s.read(&mut tmp).unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                    }
+                    let body = String::from_utf8_lossy(&buf[head_end..head_end + len]).to_string();
+                    let query = serde_json::from_str::<serde_json::Value>(&body)
+                        .ok()
+                        .and_then(|v| v.get("query")?.as_str().map(str::to_string))
+                        .unwrap_or_default();
+                    lg.lock().unwrap().push(query.clone());
+                    let (status, payload) = reply(&query);
+                    let _ = write!(
+                        s,
+                        "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        payload.len(),
+                        payload
+                    );
+                    let _ = s.flush();
+                });
+            }
+        });
+    }
+    (base, log)
+}
+
+fn gql_case(oracle: ProbeOracle, payload: &str) -> PlannedCase {
+    let mut c = case("POST", "/graphql", Some(payload));
+    c.technique = "authz".into();
+    c.content_type = Some("application/json".into());
+    c.probe_oracle = Some(oracle);
+    c
+}
+
+fn gql_spec(base: &str, payload: &str) -> RequestSpec {
+    spec(
+        &format!("{base}/graphql"),
+        Some(payload),
+        vec![("Content-Type".into(), "application/json".into())],
+    )
+}
+
+/// Judge an executed probe end to end and return the GraphQL class's own check.
+///
+/// The *aggregate* verdict is deliberately not asserted: a GraphQL case carries technique `authz`,
+/// so the generic authz check also speaks on the same row and (pre-existing, unrelated to this
+/// class) reports INCONCLUSIVE when nothing in discovery says the route is protected. Asserting the
+/// aggregate here would be asserting that other module's behaviour, and hiding a real GraphQL
+/// verdict behind it is exactly the kind of confusion these tests exist to prevent.
+fn gql_verdict(c: &PlannedCase, out: &ProbeOutcome) -> (crate::agent::oracle::Verdict, String) {
+    let judged = crate::agent::oracle::judge(
+        c,
+        &crate::agent::oracle::Observation {
+            status: out.seen.status,
+            content_type: "application/json",
+            headers: &[],
+            body: &out.seen.body,
+            sent_values: &[],
+            is_spa_shell: false,
+            authenticated: false,
+            https: false,
+            request_body: None,
+            origin: None,
+            latency_ms: 1,
+            probe: Some(&out.evidence),
+        },
+    );
+    judged
+        .checks
+        .iter()
+        .find(|k| k.code.starts_with("graphql_"))
+        .map(|k| (k.verdict, k.detail.clone()))
+        .unwrap_or_else(|| panic!("no graphql_ check in the judgement: {:?}", judged.checks))
+}
+
+const CONTROL_OK: &str = r#"{"data":{"__typename":"Query"}}"#;
+const NO_SCHEMA: &str = r#"{"data":{"__schema":null}}"#;
+
+/// The executability control must actually leave this process. Everything the GraphQL class claims
+/// about a *refusal* rests on it, so a planner that attaches the oracle while the executor stays
+/// silent would make every hardened endpoint read as inconclusive — a regression that would look
+/// like improved caution and never be noticed.
+#[test]
+fn the_graphql_introspection_probe_actually_sends_its_executability_control() {
+    let (base, log) = graphql_server(|q| {
+        if q.contains("__typename") && !q.contains("__schema") {
+            (200, CONTROL_OK.into())
+        } else {
+            (200, NO_SCHEMA.into())
+        }
+    });
+    let c = gql_case(
+        ProbeOracle::GraphqlIntrospection,
+        r#"{"query":"{__schema{types{name}}}"}"#,
+    );
+    let cl = clients_for(&base);
+    let auth = resolve_auth(&Auth::None, &Credentials::none());
+    let mut b = RunBudget::new(100, 50, Duration::from_secs(60), 0.0);
+    let out = send_with_probe_oracle(
+        &cl,
+        &base,
+        "127.0.0.1:0",
+        &mut b,
+        &c,
+        &gql_spec(&base, r#"{"query":"{__schema{types{name}}}"}"#),
+        &auth,
+        false,
+        None,
+    )
+    .unwrap();
+    let sent = log.lock().unwrap().clone();
+    assert_eq!(
+        sent.len(),
+        2,
+        "expected the introspection query and the {{__typename}} control, got {sent:?}"
+    );
+    let control = out
+        .evidence
+        .control
+        .as_ref()
+        .expect("control evidence recorded");
+    assert_eq!(control.status, 200);
+    assert!(control.body.contains("__typename"), "{}", control.body);
+    // And the control goes out *before* the verdict is computed from it, on the same case body:
+    // a different path or payload would make it a control for something else.
+    let (verdict, detail) = gql_verdict(&c, &out);
+    assert_eq!(
+        verdict,
+        crate::agent::oracle::Verdict::Pass,
+        "a gated refusal should PASS: {detail}"
+    );
+    assert!(
+        detail.contains("resolves"),
+        "must cite the control: {detail}"
+    );
+}
+
+/// The disclosure class needs a request that can only be built *after* the response arrives, which
+/// is the one shape in this executor that reads the body mid-flight. If it silently never fires,
+/// every suggestion stays inconclusive forever and the class reports nothing while looking correct.
+#[test]
+fn the_suggestion_probe_sends_one_resolve_request_per_leaked_name() {
+    let (base, log) = graphql_server(|q| {
+        if q.contains("__typename") && !q.contains("rh0") {
+            return (200, CONTROL_OK.into());
+        }
+        if q.contains("rh0") {
+            // Only `user` resolves; `users` is an object field needing a sub-selection, which is the
+            // real reason names are resolved one at a time.
+            return if q.contains("rh0: user}") {
+                (200, r#"{"data":{"rh0":{"id":"7"}}}"#.into())
+            } else {
+                (
+                    200,
+                    r#"{"errors":[{"message":"Field 'users' of type '[User]' must have a selection"}]}"#
+                        .into(),
+                )
+            };
+        }
+        (
+            200,
+            r#"{"errors":[{"message":"Cannot query field 'usr' on type 'Query'. Did you mean 'user' or 'users'?"}]}"#
+                .into(),
+        )
+    });
+    let payload = r#"{"query":"{ usr secrts profil }"}"#;
+    let c = gql_case(
+        ProbeOracle::GraphqlSchemaDisclosure {
+            probe_names: vec!["usr".into(), "secrts".into(), "profil".into()],
+            resolve_template: r#"{"query":"{__READYHAI_FIELDS__}"}"#.into(),
+        },
+        payload,
+    );
+    let cl = clients_for(&base);
+    let auth = resolve_auth(&Auth::None, &Credentials::none());
+    let mut b = RunBudget::new(100, 50, Duration::from_secs(60), 0.0);
+    let out = send_with_probe_oracle(
+        &cl,
+        &base,
+        "127.0.0.1:0",
+        &mut b,
+        &c,
+        &gql_spec(&base, payload),
+        &auth,
+        false,
+        None,
+    )
+    .unwrap();
+    let sent = log.lock().unwrap().clone();
+    let resolves: Vec<&String> = sent.iter().filter(|q| q.contains("rh0")).collect();
+    assert_eq!(
+        resolves.len(),
+        2,
+        "one request per suggested name, not one combined query: {sent:?}"
+    );
+    assert_eq!(
+        out.evidence.graphql_resolve.len(),
+        2,
+        "both attempts recorded, including the one that failed validation"
+    );
+    // End to end: the pair-proof completes, which the oracle alone cannot demonstrate.
+    let (verdict, detail) = gql_verdict(&c, &out);
+    assert_eq!(
+        verdict,
+        crate::agent::oracle::Verdict::Fail,
+        "leaked name + resolving field = finding: {detail}"
+    );
+    assert!(
+        detail.contains("`user`"),
+        "names the resolved field: {detail}"
+    );
+}
+
+/// A budget that runs out mid-pair must not fabricate evidence and must not crash: the row has to
+/// report that nothing was resolved rather than imply a resolve attempt that never happened.
+#[test]
+fn a_budget_out_graphql_probe_reports_that_nothing_was_resolved() {
+    let (base, log) = graphql_server(|q| {
+        if q.contains("rh0") {
+            return (200, r#"{"data":{"rh0":"secret"}}"#.into());
+        }
+        (
+            200,
+            r#"{"errors":[{"message":"Did you mean 'secrets'?"}]}"#.into(),
+        )
+    });
+    let payload = r#"{"query":"{ secrts }"}"#;
+    let c = gql_case(
+        ProbeOracle::GraphqlSchemaDisclosure {
+            probe_names: vec!["secrts".into()],
+            resolve_template: r#"{"query":"{__READYHAI_FIELDS__}"}"#.into(),
+        },
+        payload,
+    );
+    let cl = clients_for(&base);
+    let auth = resolve_auth(&Auth::None, &Credentials::none());
+    // One request for the primary, none left for anything else.
+    let mut b = RunBudget::new(100, 1, Duration::from_secs(60), 0.0);
+    let out = send_with_probe_oracle(
+        &cl,
+        &base,
+        "127.0.0.1:0",
+        &mut b,
+        &c,
+        &gql_spec(&base, payload),
+        &auth,
+        false,
+        None,
+    )
+    .unwrap();
+    assert!(
+        out.evidence.graphql_resolve.is_empty(),
+        "no budget, no resolve evidence"
+    );
+    let (verdict, detail) = gql_verdict(&c, &out);
+    // The names still came from the target's schema, so exhausting the budget does not erase the
+    // enumeration claim — but the row must say the read was never attempted, rather than letting a
+    // reader assume a resolve request ran and failed.
+    assert_eq!(verdict, crate::agent::oracle::Verdict::Fail, "{detail}");
+    assert!(
+        detail.contains("no resolve request was built or recorded"),
+        "must not imply an attempt: {detail}"
+    );
+    assert!(
+        detail.contains("not proven readable"),
+        "an un-attempted resolve must not read as a disclosed value: {detail}"
+    );
+    assert!(
+        !log.lock().unwrap().iter().any(|q| q.contains("rh0")),
+        "an exhausted budget must not send the request anyway"
+    );
+}

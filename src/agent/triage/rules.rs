@@ -31,9 +31,21 @@ pub fn severity_for(code: &str, tech: Technique) -> Severity {
         },
         // spec / hygiene deviations
         "expected_redirect" | "content_type" => Severity::Low,
-        "cors" | "expected_status" | "contract_fields" | "graphql_introspection" => {
-            Severity::Medium
-        }
+        // Names proved to exist, values not proved readable. Deliberately one notch under
+        // `graphql_schema_disclosure`, which additionally holds a resolve request returning the
+        // field: without that half this is an aid to blind enumeration, not a demonstrated read.
+        // Listing it in the Low arm (instead of leaving it to the `_` default) is what keeps it
+        // below its stronger sibling rather than silently inheriting Medium.
+        "graphql_name_enumeration" => Severity::Low,
+        // Schema names reaching a caller who was not meant to have them. Medium rather than High/Critical
+        // on purpose: the proof we actually hold is "a private field name leaked and resolved to
+        // something", not "the value behind that field is sensitive". Inflating this to authz-grade
+        // severity would claim a judgement about the data that no GraphQL response gave us.
+        "cors"
+        | "expected_status"
+        | "contract_fields"
+        | "graphql_introspection"
+        | "graphql_schema_disclosure" => Severity::Medium,
         // the QA engine's own ratings (qa.api.slow_response P3, qa.api.undocumented_status P4)
         "slow_response" | "undocumented_status" => Severity::Low,
         // a DELETE that answers 2xx and leaves the resource in place: functional, not a security issue
@@ -73,6 +85,8 @@ pub const FAILURE_CODES: &[&str] = &[
     "clickjacking",
     "cookie_hygiene",
     "graphql_introspection",
+    "graphql_schema_disclosure",
+    "graphql_name_enumeration",
     "control_differential",
     "expected_status",
     "expected_redirect",
@@ -207,6 +221,21 @@ pub(crate) fn class_meta(
             "GraphQL schema introspection enabled",
             "OWASP API8:2023 Security Misconfiguration / API9:2023",
             "Disable GraphQL __schema and __type introspection queries in non-local/production deployments.",
+        ),
+        "graphql_name_enumeration" => (
+            "GraphQL error diagnostics enumerate existing field names",
+            "OWASP API8:2023 Security Misconfiguration / WSTG-APIT-08",
+            "Disable suggestions in GraphQL validation errors (`suggestions: false` in graphql-js, or \
+             an error formatter that drops them). The names are real schema fields — this is what \
+             makes blind field enumeration work — but this finding does not claim their values were \
+             readable.",
+        ),
+        "graphql_schema_disclosure" => (
+            "GraphQL error diagnostics disclose schema field names",
+            "OWASP API8:2023 Security Misconfiguration / WSTG-APIT-08 / WSTG-ERRT-01",
+            "Disable suggestions in error messages (`suggestions: false` on graphql-js, or an error \
+             formatter that drops them) behind authentication. Switching introspection off does not \
+             close this: the `Did you mean` hint runs on every validation error regardless.",
         ),
         "server_error" if technique == "injection" => (
             "Server error after injection-style input",

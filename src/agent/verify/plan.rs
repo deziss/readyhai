@@ -18,6 +18,77 @@ pub fn targets_unlikely_id(component: &str) -> bool {
     })
 }
 
+/// Whether a GraphQL request body is a read-only document.
+///
+/// `is_mutating` looks at the HTTP verb, and every GraphQL request is a POST — so on verb alone a
+/// schema-introspection probe looks like a write, and a fully-pair-proven finding gets stamped
+/// `unverified-write: POST /graphql changes state on a resource this case did not create`. That
+/// claim is false: the operation named in the document decides whether anything is modified, which
+/// is why real GraphQL servers answer these validation errors with 400 (`is_creation` is false) at
+/// a path with no throw-away id (so neither escape hatch fires). Every GraphQL finding a real
+/// integration produces would be reported as unverified, contradicting the verification README.
+///
+/// Classification is deliberately conservative in the direction that costs requests rather than
+/// safety: a document mentioning a mutation anywhere — even in an odd position — counts as
+/// state-changing and keeps the existing gate. Only documents that plainly declare no mutation are
+/// exempted, and a body we cannot read at all is never exempted.
+pub(crate) fn graphql_document_is_read_only(payload: Option<&str>) -> bool {
+    let Some(raw) = payload.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    // The query normally travels as `{"query":"..."}`; a raw-form or GET body carries the document
+    // directly. Both shapes must be judged, since a replay rebuilds whichever one was sent.
+    let document = match serde_json::from_str::<serde_json::Value>(raw) {
+        Ok(v) => match v.get("query").and_then(|q| q.as_str()) {
+            Some(q) => q.to_string(),
+            // JSON without a `query` key carries no operation to replay at all.
+            None => return true,
+        },
+        Err(_) => raw.to_string(),
+    };
+    !mentions_mutation(&document)
+}
+
+/// Whether GraphQL source uses the `mutation` keyword, ignoring quoted strings and comments.
+///
+/// Quoted text is skipped because a field named `mutation` inside a string literal (`{"query":"..."}`
+/// arguments, or a `where: {name: "mutation"}` filter) names data rather than an operation type.
+fn mentions_mutation(document: &str) -> bool {
+    let bytes = document.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => {
+                i += 1;
+                while i < bytes.len() && bytes[i] != b'"' {
+                    // Skip the escaped character so `\"` does not end the string early.
+                    i += usize::from(bytes[i] == b'\\');
+                    i += 1;
+                }
+                i += 1;
+            }
+            b'#' => {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'a'..=b'z' | b'A'..=b'Z' | b'_' => {
+                let start = i;
+                while i < bytes.len()
+                    && matches!(bytes[i], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')
+                {
+                    i += 1;
+                }
+                if document[start..i].eq_ignore_ascii_case("mutation") {
+                    return true;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    false
+}
+
 pub(crate) enum Plan {
     Http(PlannedCase),
     Chain(PlannedCase, Vec<StatefulStep>),
@@ -83,13 +154,29 @@ pub(crate) fn plan_for(r: &CaseExecutionResult, cases: &[PlannedCase], dry_run: 
         if dry_run {
             return Plan::Skip("dry-run: state-changing request not replayed".into());
         }
-        let created_own = is_creation(&case.method, r.status_code.unwrap_or(0));
-        if !created_own && !targets_unlikely_id(&case.component) {
-            return Plan::Skip(format!(
-                "unverified-write: {} {} changes state on a resource this case did not create and whose id is not a throw-away one, so it was not replayed",
-                case.method.to_ascii_uppercase(),
-                case.component.split(['?', '#']).next().unwrap_or("")
-            ));
+        // A GraphQL read-only document is not a write however it is transported, so the write gate
+        // below does not apply to it. Scoped to the GraphQL oracles: their cases always carry one of
+        // these, and the check is what lets those findings be reproduced at all (see the fn doc).
+        let graphql_read = matches!(
+            case.probe_oracle,
+            Some(
+                crate::agent::types::ProbeOracle::GraphqlIntrospection
+                    | crate::agent::types::ProbeOracle::GraphqlSchemaDisclosure { .. }
+                    | crate::agent::types::ProbeOracle::GraphqlCapability { .. }
+            )
+        ) && case
+            .payload
+            .as_deref()
+            .is_some_and(|p| graphql_document_is_read_only(Some(p)));
+        if !graphql_read {
+            let created_own = is_creation(&case.method, r.status_code.unwrap_or(0));
+            if !created_own && !targets_unlikely_id(&case.component) {
+                return Plan::Skip(format!(
+                    "unverified-write: {} {} changes state on a resource this case did not create and whose id is not a throw-away one, so it was not replayed",
+                    case.method.to_ascii_uppercase(),
+                    case.component.split(['?', '#']).next().unwrap_or("")
+                ));
+            }
         }
     }
     Plan::Http(case)

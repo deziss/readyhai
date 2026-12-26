@@ -388,36 +388,13 @@ pub(crate) fn probe_oracle_checks(
             }
         }
         ProbeOracle::ExcessiveDataExposure => {}
-        ProbeOracle::GraphqlIntrospection => {
-            if !(200..300).contains(&o.status) {
-                checks.push(chk(
-                    "graphql_introspection",
-                    Verdict::Pass,
-                    None,
-                    format!(
-                        "GraphQL introspection did not expose schema (HTTP {})",
-                        o.status
-                    ),
-                ));
-                return;
-            }
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(o.body)
-                && v.pointer("/data/__schema/types").is_some()
-            {
-                checks.push(chk(
-                    "graphql_introspection",
-                    Verdict::Fail,
-                    Some(severity_for("graphql_introspection", Technique::Other)),
-                    "GraphQL endpoint returned full __schema.types to introspection query",
-                ));
-            } else {
-                checks.push(chk(
-                    "graphql_introspection",
-                    Verdict::Pass,
-                    None,
-                    "GraphQL endpoint did not return __schema.types",
-                ));
-            }
+        // GraphQL is judged in its own module because the soundness rules there (a schema must be
+        // *returned* to count, a refusal is only credible next to an executability control, a field
+        // suggestion needs the field to resolve) do not fit this file's size convention.
+        ProbeOracle::GraphqlIntrospection
+        | ProbeOracle::GraphqlSchemaDisclosure { .. }
+        | ProbeOracle::GraphqlCapability { .. } => {
+            super::graphql::graphql_check(case, o, checks);
         }
         ProbeOracle::CrlfHeaderInjection { .. } => {
             crlf::crlf_header_injection_check(case, o, checks);

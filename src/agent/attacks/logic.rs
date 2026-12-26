@@ -465,17 +465,59 @@ fn graphql_cases(d: &Discovery, creds: &Credentials, depth: Depth) -> Vec<Planne
         intro.probe_oracle = Some(ProbeOracle::GraphqlIntrospection);
         out.push(intro);
 
+        // Schema disclosure through error diagnostics. Even with introspection switched off, a
+        // lenient GraphQL implementation answers a *near-miss* field name with
+        // `Cannot query field 'usr' on type 'Query'. Did you mean 'user' or 'users'?`, which hands
+        // real field names to any caller. This is the blind-enumeration channel GraphQLstrata/InQL
+        // use, and the introspection case above cannot see it.
+        //
+        // The names below were chosen against graphql-core, not guessed, because the trigger rules
+        // are not intuitive: `__readyhaiNoSuchField` and `typenamex` produce **no** suggestions at
+        // all (suggestions fire on near-misses, not on novel names), so a "obviously fake" probe
+        // string silently measures nothing. `usr`, `secrts` and `profil` each produced suggestions on
+        // ordinary schemas; long/wrong-distance variants (`passwrd`, `emai`, `tokken`) did not. Kept
+        // to three because a schema with many fields answers a long probe list with a wall of
+        // suggestions, and the pair-proof has to resolve them one request later.
+        let probe_payload =
+            r#"{"query":"{ usr secrts profil }","operationName":null,"variables":{}}"#.to_string();
+        let probe = mk(
+            "authz",
+            format!("GraphQL schema disclosure via field suggestions ({comp})"),
+            "POST",
+            comp.clone(),
+            "Query three near-miss field names and see whether the error diagnostics name real \
+             schema fields",
+            Some(probe_payload),
+            "GraphQL error diagnostics are sanitized and disclose no schema field names",
+            None,
+            "medium",
+            role,
+            src,
+        );
+        let mut probe = probe;
+        probe.secured = Some(secured);
+        probe.route_status = st;
+        probe.content_type = Some("application/json".into());
+        probe.probe_oracle = Some(ProbeOracle::GraphqlSchemaDisclosure {
+            probe_names: ["usr", "secrts", "profil"]
+                .iter()
+                .map(|n| n.to_string())
+                .collect(),
+            resolve_template: r#"{"query":"{__READYHAI_FIELDS__}"}"#.into(),
+        });
+        out.push(probe);
+
         if depth == Depth::Deep {
             let aliases: Vec<String> = (0..12).map(|i| format!("a{i}:__typename")).collect();
             let batch_query = format!(r#"{{"query":"{{{}}}"}}"#, aliases.join(" "));
             let mut batch = mk(
                 "boundary",
-                format!("GraphQL alias batching check ({comp})"),
+                format!("GraphQL alias batching probe ({comp})"),
                 "POST",
-                comp,
-                "Send 12 batched field aliases in one GraphQL query to verify alias/cost limits do not 5xx",
+                comp.clone(),
+                "Send 12 batched field aliases in one GraphQL query and record how the endpoint reacts",
                 Some(batch_query),
-                "GraphQL enforces complexity limits or handles batched aliases cleanly without 5xx",
+                "The endpoint answers without an unhandled server error; no complexity limit is claimed either way",
                 None,
                 "low",
                 role,
@@ -484,6 +526,14 @@ fn graphql_cases(d: &Discovery, creds: &Credentials, depth: Depth) -> Vec<Planne
             batch.secured = Some(secured);
             batch.route_status = st;
             batch.content_type = Some("application/json".into());
+            // Previously this case had no oracle at all, so its expected behaviour ("handles
+            // batched aliases cleanly without 5xx") was graded as a plain status check: any 200
+            // became a PASS that read as "alias limits are fine". A target that accepts the batch
+            // proved nothing about its limits, so the row now says what was measured and cannot
+            // claim a pass. Only a 5xx on a well-formed query becomes a finding.
+            batch.probe_oracle = Some(ProbeOracle::GraphqlCapability {
+                probe_label: format!("GraphQL alias batch probe on {comp}:"),
+            });
             out.push(batch);
         }
     }
