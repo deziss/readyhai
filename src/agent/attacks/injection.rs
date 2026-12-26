@@ -725,11 +725,69 @@ pub fn plan_injection_attacks_with_pack(
     plan_injection_attacks_noting(d, creds, depth, pack, &mut Vec::new())
 }
 
-/// Same plan, reporting what this profile's per-run budget cost.
+/// How many injection probes a run may send, and the note when that had to be corrected.
 ///
-/// The injection profile sends a fixed number of probes per run (12 at `standard`, 28 at `deep`)
-/// and sorts the rest away. That single number is what limits how much of a payload pack a real
-/// engagement can reach, so when it bites the run has to say so: a cut nobody mentions is
+/// `READYHAI_INJECTION_PROBES` raises (or lowers) the per-profile default of 12 at `standard` and
+/// 28 at `deep`. It exists because that default, not the packs, is what limits how much of an
+/// `attack-data` pack reaches a live target: measured on this repository's own fixture the plan
+/// carries 6 pack payloads at `standard` and 16 at `deep` of 27 shipped rows. Telling an operator
+/// "raise that ceiling" without giving them a way to raise it would be a capability claim with no
+/// code behind it, which is the thing this campaign keeps finding.
+///
+/// It is a per-run budget, not a per-target one, and it does not widen *which* parameters are
+/// probed -- the target count stays at the profile's 4 (`standard`) / 8 (`deep`) -- so raising it
+/// deepens coverage of the parameters already chosen rather than spraying a wider target set.
+pub fn injection_probes_setting(depth: Depth) -> (usize, Option<String>) {
+    parse_injection_probes(
+        std::env::var(INJECTION_PROBES_ENV).ok().as_deref(),
+        default_injection_probes(depth),
+    )
+}
+
+/// Name of the environment variable read by [`injection_probes_setting`].
+pub const INJECTION_PROBES_ENV: &str = "READYHAI_INJECTION_PROBES";
+
+/// Most probes any single run may send for injection, however the variable is set. The number still
+/// rides along in the run's request budget; this only stops a typo from meaning "run forever".
+pub const HARD_MAX_INJECTION_PROBES: usize = 120;
+
+fn default_injection_probes(depth: Depth) -> usize {
+    match depth {
+        Depth::Quick => 0,
+        Depth::Standard => 12,
+        Depth::Deep => 28,
+    }
+}
+
+/// Pure form of [`injection_probes_setting`]: unset or blank keeps `default`; anything that is not a
+/// positive integer keeps `default` and says so; above the ceiling is clamped and says so. A run that
+/// quietly used the default because a value was misread would be reporting coverage it did not have.
+pub fn parse_injection_probes(v: Option<&str>, default: usize) -> (usize, Option<String>) {
+    let Some(raw) = v.map(str::trim).filter(|s| !s.is_empty()) else {
+        return (default, None);
+    };
+    match raw.replace('_', "").parse::<usize>() {
+        Ok(0) | Err(_) => (
+            default,
+            Some(format!(
+                "{INJECTION_PROBES_ENV}={raw} is not a positive integer: using the default {default}"
+            )),
+        ),
+        Ok(n) if n > HARD_MAX_INJECTION_PROBES => (
+            HARD_MAX_INJECTION_PROBES,
+            Some(format!(
+                "{INJECTION_PROBES_ENV}={raw} is above the ceiling: using {HARD_MAX_INJECTION_PROBES}"
+            )),
+        ),
+        Ok(n) => (n, None),
+    }
+}
+
+/// Same plan, reporting what this per-run budget cost.
+///
+/// The profile composes every probe it can for its targets and keeps the first
+/// [`injection_probes_setting`] of them. That single number is what limits how much of a payload pack
+/// an engagement can reach, so when it bites the run has to say so: a cut nobody mentions is
 /// indistinguishable from coverage that was never there, which is the defect class this whole
 /// payload-as-data effort exists to remove. `notes` is only written when something was actually
 /// dropped, and at most once.
@@ -740,11 +798,18 @@ pub fn plan_injection_attacks_noting(
     pack: &packs::Pack,
     notes: &mut Vec<String>,
 ) -> Vec<PlannedCase> {
-    let (max_ops, max_crawl, max_cases) = match depth {
+    let (max_ops, max_crawl) = match depth {
         Depth::Quick => return Vec::new(),
-        Depth::Standard => (4, 1, 12),
-        Depth::Deep => (8, 3, 28),
+        Depth::Standard => (4, 1),
+        Depth::Deep => (8, 3),
     };
+    let (max_cases, corrected) = injection_probes_setting(depth);
+    if let Some(note) = corrected {
+        notes.push(note);
+    }
+    if max_cases == 0 {
+        return Vec::new();
+    }
     let targets = match &d.spec {
         Some(spec) => spec_targets(spec, &d.ids, creds, max_ops),
         None => crawl_targets(d, creds, max_crawl),
@@ -791,9 +856,10 @@ pub fn plan_injection_attacks_noting(
             .filter(|c| c.source.as_deref() == Some(PACK_CASE_SOURCE))
             .count();
         notes.push(format!(
-            "injection budget: this profile probes {max_ops} parameter target(s) and sends {max_cases} \
+            "injection budget: this run probes {max_ops} parameter target(s) and sends {max_cases} \
              injection probe(s) per run; {cut_total}{pack_part} were composed and dropped, so they were \
-             not sent and are not covered",
+             not sent and are not covered ({INJECTION_PROBES_ENV} raises the per-run probe count, \
+             ceiling {HARD_MAX_INJECTION_PROBES})",
             cut_total = cut.len(),
             pack_part = if cut_pack > 0 {
                 format!(" ({cut_pack} from the attack-data payload pack)")

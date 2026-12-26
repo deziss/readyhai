@@ -75,21 +75,29 @@ at its case ceiling moved by **+0**, meaning nearly every added row there was co
 before it could become a request. **On a cap-bound target most pack rows never run.** The breadth
 ships; the budget decides, out loud.
 
-Which budget, precisely, because the obvious advice is wrong. The deep benchmark suite runs at
-`--depth deep` and still gained nothing, so raising the profile does **not** unlock these payloads.
-The binding limit is the **injection planner's own per-run ceiling** -- 12 injection cases at
-`standard`, 28 at `deep` (`plan_injection_attacks_with_pack`) -- shared by every parameter the target
-exposes. Measured on this repository's own fixture (4 injectable parameters, 27 rows): the plan
-carries **6 pack cases at `standard` and 16 at `deep`**, so 2 of 9 eligible rows are cut at
-`standard` and 11 of 27 at `deep`. To send more, raise that ceiling or trim the pack to the payload
-classes this target's parameters actually use.
+Which budget, precisely, because the obvious advice is wrong twice over. The deep benchmark suite
+runs at `--depth deep` and still gained nothing when the packs shipped, so raising the *profile* does
+not unlock these payloads. Then `READYHAI_INJECTION_PROBES` was added, and the simple story failed too.
 
-What you do not have to do is notice this yourself. When that ceiling drops a probe, the run adds an
-`injection budget:` plan note naming how many probes were composed and discarded and how many of them
-came from this pack, so a report always states its own reach instead of implying a coverage it never
-had. A plan that fits its budget says nothing — the note is a warning, not a banner, and a line printed
-on every run would train everyone to skip it. (It shipped silent during development of the packs: that
-ceiling had never been reached before, because built-in probes always fitted inside it.)
+What is measured:
+
+- The variable is real and load-bearing. On the deep fixture's own spec, `standard` plans 8 injection
+  probes (3 from a pack); `deep` plans 28 (18 from a pack) and says so — `injection budget: … 4 (4 from
+  the attack-data payload pack) were composed and dropped`. Set it to `120` and the plan carries 32
+  injection probes, 22 from a pack, and the note disappears. Set it to `2` on the deep benchmark and
+  measured requests fall 272 → 233 and recall 1.00 → **0.75**. The budget is not decoration.
+- Raising it did **not** move the cap-bound benchmark suite: `120` changed nothing at all — 272 requests
+  and 272 requests, identical case counts, identical wall time. So on that target the injection budget
+  is *not* what truncated the added rows, and this repository has not established what did. Do not
+  upgrade this README's earlier guess into a fact: it said the rows were cut by this ceiling, and the
+  measurement says otherwise.
+
+So read the variable as "send more injection probes per run", not as "the pack payloads I added will
+reach this target". Whether a row reaches the wire depends on the parameters the target exposes and on
+the plan-wide case cap (`MAX_CASES`, 100 at deep) that injection competes with every other class for.
+The `injection budget:` note is the only trustworthy answer for a given target, because it reports the
+run's own arithmetic rather than this document's.
+
 All of this is measured rather than assumed: the first version of this system let pack rows inherit
 the injection class's priority and two benchmark suites went red the same day — one lost a blind
 boolean SQLi the tool had always found.

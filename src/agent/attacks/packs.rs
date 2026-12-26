@@ -1179,6 +1179,36 @@ mod planner_tests {
         );
     }
 
+    #[test]
+    fn a_operator_can_raise_the_ceiling_that_limits_the_packs() {
+        // `attack-data/README.md` tells operators to raise the injection budget, so there has to be a
+        // way to raise it. Parsing is tested in pure form because the planner reads the process
+        // environment, which other tests read concurrently. The shapes that matter are the ones that
+        // would otherwise be silent: a value that failed to parse falling back to the default, and a
+        // `0` meaning "send no injection probes at all", which reads as a clean target.
+        use crate::agent::attacks::injection::{
+            HARD_MAX_INJECTION_PROBES, INJECTION_PROBES_ENV, parse_injection_probes,
+        };
+        const DEEP: usize = 28;
+        assert_eq!(parse_injection_probes(None, DEEP), (DEEP, None));
+        assert_eq!(parse_injection_probes(Some("   "), DEEP), (DEEP, None));
+        assert_eq!(parse_injection_probes(Some("60"), DEEP), (60, None));
+        assert_eq!(parse_injection_probes(Some("1_00"), DEEP), (100, None));
+
+        for bad in ["0", "-3", "many", "12.5", "twelve"] {
+            let (n, note) = parse_injection_probes(Some(bad), DEEP);
+            assert_eq!(n, DEEP, "{bad} must not change the budget");
+            let note = note.unwrap_or_else(|| panic!("{bad} was ignored without a word"));
+            assert!(
+                note.contains(INJECTION_PROBES_ENV) && note.contains(bad),
+                "the note must name the variable and the rejected value: {note}"
+            );
+        }
+        let (n, note) = parse_injection_probes(Some("100000"), DEEP);
+        assert_eq!(n, HARD_MAX_INJECTION_PROBES);
+        assert!(note.unwrap().contains("ceiling"), "a clamp must say so");
+    }
+
     /// Build cases through the real planner, with the pack supplied rather than read from env.
     fn emit(pack: &Pack) -> Vec<crate::agent::types::PlannedCase> {
         plan_injection_attacks_with_pack(
