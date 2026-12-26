@@ -2840,3 +2840,44 @@ fn quick_depth_declares_what_it_did_not_test() {
     assert_eq!(quick_depth_disclosure(Depth::Standard), None);
     assert_eq!(quick_depth_disclosure(Depth::Deep), None);
 }
+
+/// Which out-of-band channel a run has is now reportable, because there is more than one and they
+/// mean different things. URL+secret (a poll collector the scan reads back) must be distinguishable
+/// from URL alone (advertising somebody else's listener), and neither may be reported when unset --
+/// an invented note is as bad as a missing one.
+#[test]
+fn the_report_names_the_out_of_band_channel_that_is_live() {
+    use crate::agent::pipeline::stages::oob_channel_description;
+    let _g = crate::bundle::ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    unsafe {
+        std::env::remove_var("READYHAI_OAST_URL");
+        std::env::remove_var("READYHAI_OAST_SECRET");
+    }
+    assert!(
+        oob_channel_description().is_none(),
+        "a default run must not claim a channel it does not have"
+    );
+
+    unsafe { std::env::set_var("READYHAI_OAST_URL", "http://10.0.0.5:9999/") };
+    let only = oob_channel_description().expect("a configured URL is worth reporting");
+    assert!(only.contains("10.0.0.5:9999"), "got: {only}");
+    assert!(
+        only.contains("10.0.0.5:9999 ") && !only.contains("9999/"),
+        "the trailing slash must be trimmed off the advertised URL, got: {only}"
+    );
+    assert!(only.contains("not read back"), "got: {only}");
+
+    unsafe { std::env::set_var("READYHAI_OAST_SECRET", "0123456789abcdef0123") };
+    let poll = oob_channel_description().expect("a poll channel is worth reporting");
+    assert!(poll.contains("read back"), "got: {poll}");
+    assert!(!poll.contains("not read back"), "got: {poll}");
+
+    unsafe { std::env::remove_var("READYHAI_OAST_URL") };
+    let stray = oob_channel_description().expect("a stray secret is worth reporting");
+    assert!(stray.contains("loopback"), "got: {stray}");
+    unsafe {
+        std::env::remove_var("READYHAI_OAST_SECRET");
+    }
+}

@@ -79,6 +79,39 @@ pub(crate) fn quick_depth_disclosure(depth: Depth) -> Option<String> {
     })
 }
 
+/// Which out-of-band channel a run believes it has, for the report. The distinction matters now
+/// that there is more than one: a poll channel (`READYHAI_OAST_URL` *and* `READYHAI_OAST_SECRET`,
+/// i.e. `readyhai oast serve` on an address the target can dial) is the only mode where the scan
+/// can *prove* it read a callback back. URL alone means callbacks are advertised somewhere this
+/// process may never read -- the mode that exists for a listener the operator runs themselves --
+/// and a reader who cannot tell the two apart may again mistake silence for a negative result.
+pub(crate) fn oob_channel_description() -> Option<String> {
+    let url = std::env::var("READYHAI_OAST_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let secret = std::env::var("READYHAI_OAST_SECRET")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    match (url, secret) {
+        (Some(u), Some(_)) => Some(format!(
+            "out-of-band channel: poll collector at {} (hits are read back by this run)",
+            u.trim_end_matches('/')
+        )),
+        (Some(u), None) => Some(format!(
+            "out-of-band channel: callbacks advertised at {} but not read back by this run -- a \
+             callback proving anything requires READYHAI_OAST_SECRET (run `readyhai oast \
+             serve`); out-of-band results here are not evidence of absence",
+            u.trim_end_matches('/')
+        )),
+        (None, Some(_)) => Some(
+            "out-of-band channel: loopback listener (READYHAI_OAST_SECRET set with no URL, so it \
+             is unused); only a target on this machine can call back"
+                .to_string(),
+        ),
+        (None, None) => None,
+    }
+}
+
 pub(crate) fn oob_channel_reachable(target: &str) -> bool {
     if std::env::var("READYHAI_OAST_URL")
         .ok()
@@ -1251,6 +1284,9 @@ pub(crate) fn agent_stages(
             rep.notes.push(format!("exploit coverage: {w}"));
         }
         let oob_available = oob_channel_reachable(&req.target);
+        if let Some(note) = oob_channel_description() {
+            rep.notes.push(note);
+        }
         let gates = Gates::from_run(
             &req.target,
             req.dry_run,
@@ -1500,19 +1536,19 @@ pub(crate) fn agent_stages(
     );
     if juror_audit.eliminated > 0 {
         rep.notes.push(format!(
-            "juror: eliminated {0} candidate defect(s) judged false positives; none of them had              reproduced, so nothing measured was discarded",
+            "juror: eliminated {0} candidate defect(s) judged false positives; none of them had reproduced, so nothing measured was discarded",
             juror_audit.eliminated
         ));
     }
     if juror_audit.disagreed > 0 {
         rep.notes.push(format!(
-            "juror: {0} reproduced defect(s) were judged likely false positives by the taint juror.              They are kept — a reproduced failure is a measurement, an opinion is not — and              each carries the disagreement in `juror_opinion`.",
+            "juror: {0} reproduced defect(s) were judged likely false positives by the taint juror. They are kept — a reproduced failure is a measurement, an opinion is not — and each carries the disagreement in `juror_opinion`.",
             juror_audit.disagreed
         ));
     }
     if juror_audit.not_evaluated > 0 {
         rep.notes.push(format!(
-            "juror: {0} defect(s) were not adjudicated (no matching case result, or insufficient              evidence); they remain as reported",
+            "juror: {0} defect(s) were not adjudicated (no matching case result, or insufficient evidence); they remain as reported",
             juror_audit.not_evaluated
         ));
     }

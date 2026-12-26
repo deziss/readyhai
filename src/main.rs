@@ -245,6 +245,14 @@ enum Cmd {
         #[command(subcommand)]
         cmd: Option<ExploitsCmd>,
     },
+    /// Run the out-of-band callback collector as a standalone service, on an address the *target*
+    /// can reach blind SSRF / XXE / RCE probes. Prints the URL and the poll secret; point a scan at
+    /// them with READYHAI_OAST_URL / READYHAI_OAST_SECRET. Records hits for tokens it is shown and
+    /// reports them only to a caller holding the secret.
+    Oast {
+        #[command(subcommand)]
+        cmd: Option<OastCmd>,
+    },
     /// Third-party tool toolbox: curated open-source pentest tool repositories with
     /// safe installs (clone only — ReadyHai never builds or runs an installed tool).
     /// Blocked until `[toolbox] enabled = true` (on by default).
@@ -425,6 +433,22 @@ enum VulnsCmd {
     /// `under_investigation`, and no statement ever claims `not_affected`. Prints JSON; redirect
     /// to a file. Example: `readyhai vulns --target https://app.example.com vex > product.openvex.json`
     Vex,
+}
+
+#[derive(Subcommand)]
+enum OastCmd {
+    /// Serve the collector until Ctrl-C. The bind address is required and has no default: this
+    /// process answers requests from the target under test, so opening an interface on its own is a
+    /// decision the operator makes, not something guessed.
+    Serve {
+        /// Address:port to bind, e.g. 10.0.0.5:9999, or 0.0.0.0:9999 for every interface
+        #[arg(long, value_name = "ADDR:PORT")]
+        bind: String,
+        /// Public URL to advertise in callback URLs when the collector sits behind a proxy or NAT
+        /// (e.g. https://oob.internal). Defaults to the bound address.
+        #[arg(long)]
+        url: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -829,6 +853,89 @@ fn run() -> anyhow::Result<u8> {
             print_vulns(&rows, status.as_deref(), &path);
             Ok(0)
         }
+        Cmd::Oast { cmd } => match cmd {
+            // Bare `readyhai oast` prints usage instead of opening a listener: the whole reason the
+            // last release lied about blind results was a listener nobody chose to open.
+            None => {
+                println!("usage: readyhai oast serve --bind <ADDR:PORT> [--url <public-url>]");
+                println!();
+                println!(
+                    "Runs the out-of-band callback collector as a standalone service so a target"
+                );
+                println!(
+                    "that cannot reach your machine can still be tested for blind SSRF, XXE and"
+                );
+                println!(
+                    "RCE. Pick an address the target can dial -- there is no default, because"
+                );
+                println!("the collector is answered by the system under test.");
+                Ok(0)
+            }
+            Some(OastCmd::Serve { bind, url }) => {
+                if let Some(u) = url.as_deref() {
+                    // The scan side refuses a schemeless URL; refusing here too stops the pair of
+                    // tools agreeing on a value that only fails once a live probe is in flight.
+                    let t = u.trim();
+                    if !(t.starts_with("http://") || t.starts_with("https://")) {
+                        anyhow::bail!(
+                            "--url must include a scheme, e.g. --url http://10.0.0.5:9999"
+                        );
+                    }
+                }
+                // Only the operator opens a listener on a reachable interface; the bind address is
+                // a required argument and never invented from the environment.
+                let (collector, secret) = agent::oast::OastCollector::serve(&bind, url.as_deref())
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+                let base = collector.base_url().to_string();
+                println!("ReadyHai OAST collector is live.");
+                let bind_is_local = bind
+                    .rsplit_once(':')
+                    .map(|(h, _)| h.trim_start_matches('[').trim_end_matches(']'))
+                    .and_then(|h| h.parse::<std::net::IpAddr>().ok())
+                    .is_some_and(|ip| ip.is_loopback());
+                if collector.advertises_loopback() && !bind_is_local {
+                    // The failure this whole path exists to remove, in its last remaining form: a
+                    // socket open to the world that tells probes to call back on loopback. Remote
+                    // targets then produce exactly the silence that reads as "not vulnerable", and
+                    // the operator cannot tell the two apart. Say so now, not after the scan.
+                    println!(
+                        "  WARNING: callbacks are advertised at {base}, which is loopback, so a\n\
+                        \x20   target outside this machine cannot dial it and every blind probe\n\
+                        \x20   will come back empty. Bind {bind} is open: pass\n\
+                        \x20   --url http://<reachable-ip>:<port> (or a tunnel URL) to test blind\n\
+                        \x20   SSRF / XXE / RCE against a remote target."
+                    );
+                }
+                println!("  callback URL base : {base}");
+                println!("  bound to          : {bind}");
+                println!("  poll secret       : {secret}");
+                println!();
+                println!("Point a scan at it (any host that can dial {base}):");
+                println!("  READYHAI_OAST_URL={base} READYHAI_OAST_SECRET={secret} \\");
+                println!("    readyhai agent <url> --scope scope.toml");
+                println!();
+                println!(
+                    "Blind probes sent by that scan advertise URLs under {base}/oast/<token>,"
+                );
+                println!("and the scan reads them back with the secret above. Nothing is reported");
+                println!("to a caller without it. Ctrl-C to stop.");
+                // A live channel is only useful if the operator can see traffic arriving; a silent
+                // terminal invites the same wrong conclusion this release exists to remove: "no
+                // output" must not read as "the target never called back".
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|e| anyhow::anyhow!("oast signal runtime: {e}"))?;
+                rt.block_on(async {
+                    let _ = tokio::signal::ctrl_c().await;
+                });
+                println!(
+                    "\n  stopped; {} token(s) had callbacks",
+                    collector.tracked_token_count()
+                );
+                Ok(0)
+            }
+        },
         Cmd::Exploits { cmd } => match cmd.unwrap_or(ExploitsCmd::List) {
             // Catalogue only: a static table, no settings read and no request sent.
             ExploitsCmd::List => {

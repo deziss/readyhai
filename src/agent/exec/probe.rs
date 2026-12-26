@@ -141,6 +141,13 @@ pub fn send_with_probe_oracle(
                          outbound request from this target could not have been observed",
                         col.base_url()
                     ));
+                } else if !col.channel_healthy() {
+                    // A remote collector we cannot read: silence says nothing about the target, so it
+                    // must not turn into "no callback received". Same rule as an unreachable address,
+                    // one layer up the stack. No token is armed -- there is nothing to listen with,
+                    // so the issued token is dropped rather than waited on.
+                    let _ = tok;
+                    evidence.oast_unavailable = true;
                 } else {
                     oast_token = Some((tok, (*wait_ms).min(2000)));
                 }
