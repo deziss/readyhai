@@ -84,10 +84,18 @@ Legend: **yes** = code + test/eval link, **partial**, **no** = not implemented,
 | Scope / egress guard incl. prod refusal | **yes**, single guard for every server-initiated request; `env = "prod"` refused | partial | no built-in equivalent | no | partial | unpub | no | unpub | n/a |
 | Payloads from data, not model text | **yes** (TSV packs validated at load; skill-pack loader) | yes | mixed | no | mixed | mixed | no | unpub | n/a |
 | Cost / request budget as first-class output | **yes** — requests and wall clock per run in eval and reports | unpub | unpub | unpub | unpub | unpub | unpub | cost post only | token stats only |
-| CI gate / exit-code contract | **yes** — `eval` in CI, fmt, clippy `-D warnings`, 1386 tests | partial | no | no | partial | no | no | no | no |
+| CI gate / exit-code contract | **yes** — `eval` in CI, fmt, clippy `-D warnings`, 1486 tests collected (1482 pass offline; the one live-LLM test needs a real API) | partial | no | no | partial | no | no | no | no |
 | Benchmarks the *agent*, not the model | eval fixtures with seeded defects; **no public cross-agent number claimed** | XBEN | XBEN-like | XBEN 85% | — | Shannon 100/104 | XBEN 6% (own report) | 100% (saturated) | own repos 92% |
 | Post-freeze random-flag proof | **planned** ([docs/oast.md](oast.md#mako-style-post-freeze-flags-planned)) | no | no | no | no | Mako does | no | no | no |
+| Differential judge refuses an error/blocked side as evidence | **yes** — a 5xx, a 400/401/403/429 or driver-error text on *either* side disqualifies the pair and yields `boolean_differential_unevaluated`, never a finding ([`oracle/probes.rs`](../src/agent/oracle/probes.rs)) | unpub | unpub | unpub | unpub | unpub | no | n/a | unpub |
 | Multi-identity BOLA/IDOR oracle with ground-truth fetch | **partial** (multi-identity checks exist; no ground-truth-fetch oracle) | unpub | no | no | no | unpub | no | no | no |
+
+The differential-judge row is scored `unpub` for every agent above because none of them document a
+comparator; the projects where this was checked against source are the dedicated NoSQL scanners, and
+what was found there is the reason the row exists: **NoSQLMap** treats a byte-length delta of 100 as
+"Injection works!", **Burp-NoSQLiScanner** counts `status_code` among the attributes that may vary
+between a true and false predicate, and **ZAP**'s timing oracle applies no error or status gate at
+all. All three credit a crashed or blocked side. ReadyHai's own judge did the same until `cd50fa8`.
 
 Competitor entries are *their own documented claims* read from primary docs; where a claim has no
 primary source it is `unpub`, not "no". Several well-known project names in this space publish
