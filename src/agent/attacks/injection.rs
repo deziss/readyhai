@@ -194,9 +194,28 @@ fn build_query_payload(
     out.join("&")
 }
 
+/// Place a payload in `field` of a JSON request body.
+///
+/// A payload that *is* itself a JSON document or array is inserted as that document. That
+/// distinction is the whole difference between two requests that differ only in a pair of quotes:
+/// `{"user":"{\"$ne\":null}"}` asks the database to compare a column against the nine-character
+/// string `$ne":null`-ish text, while `{"user":{"$ne":null}}` is an operator predicate. Wrapping
+/// every payload as a string -- what this function used to do -- meant a JSON-body target could
+/// never be given an operator at all, while the probe still reported the target as tested and clean.
+///
+/// Only values that parse as an object or array take the document path. Everything else, including
+/// the shipped probes that merely *start* with a brace (`{{1337*79}}` and `[[1337*79]]` are template
+/// syntax, not JSON), keeps being inserted verbatim as a string, which is what makes those probes
+/// work: passing `{{1337*79}}` through as a document would send a template expression nowhere near
+/// a template. `built_in_payloads_are_not_reinterpreted_by_the_json_builder` pins that for every
+/// payload the binary ships.
 fn build_json_payload(base: &Map<String, Value>, field: &str, val: &str) -> String {
     let mut m = base.clone();
-    m.insert(field.to_string(), Value::String(val.to_string()));
+    let value = serde_json::from_str::<Value>(val.trim())
+        .ok()
+        .filter(|v| v.is_object() || v.is_array())
+        .unwrap_or_else(|| Value::String(val.to_string()));
+    m.insert(field.to_string(), value);
     Value::Object(m).to_string()
 }
 
@@ -889,6 +908,187 @@ mod tests {
     use serde_json::json;
     use std::collections::HashMap;
     use tokio::net::TcpListener;
+
+    /// A JSON-body target used to get every payload as a JSON *string*, so an operator document
+    /// arrived quoted -- `{"user":"{\"$ne\":null}"}` -- which is a comparison against literal text,
+    /// not a predicate. The probe then reported the parameter as tested and clean. Two requests that
+    /// differ only in a pair of quotes must not produce the same answer, so the builder now inserts
+    /// a payload that is itself a document/array as that document.
+    #[test]
+    fn a_json_document_payload_reaches_a_json_body_as_a_document() {
+        let base: Map<String, Value> =
+            serde_json::from_str(r#"{"user":"readyhai-alice","role":"user"}"#).unwrap();
+
+        let wire = build_json_payload(&base, "user", r#"{"$ne":null}"#);
+        let sent: Value = serde_json::from_str(&wire).expect("still valid JSON");
+        assert_eq!(
+            sent["user"],
+            serde_json::from_str::<Value>(r#"{"$ne":null}"#).unwrap(),
+            "an operator document must arrive as a document; the wire was {wire}"
+        );
+        // The untouched fields must survive: a payload that deletes the rest of the body tests a
+        // different request than the one the case claims to have sent.
+        assert_eq!(sent["role"], Value::String("user".into()));
+        assert!(
+            !wire.contains("\\$ne"),
+            "the operator must not be escaped into a string: {wire}"
+        );
+    }
+
+    /// The other half of the rule, and the dangerous half: `{{1337*79}}` and `[[1337*79]]` *start*
+    /// with a bracket but are template syntax, and a scalar-looking payload must not be turned into
+    /// a JSON number or boolean. Reinterpreting either would send a probe that no longer tests the
+    /// thing its own title claims. Checked over the payload set the binary actually ships.
+    #[test]
+    fn payloads_that_are_not_json_documents_are_placed_verbatim_as_strings() {
+        let base: Map<String, Value> = serde_json::from_str(r#"{"name":"readyhai"}"#).unwrap();
+        let mut not_documents: Vec<String> = vec![
+            "{{1337*79}}".into(),
+            "[[1337*79]]".into(),
+            "${1337*79}".into(),
+            "<%= 1337*79 %>".into(),
+            "1' OR '1'='1".into(),
+            "..%252f..%252fetc%252fpasswd".into(),
+            "127.0.0.1; sleep 3".into(),
+            // Scalar-shaped payloads: valid JSON, but not documents, so they must stay text. A `1`
+            // that becomes a JSON number is a different request from the string "1".
+            "1".into(),
+            "true".into(),
+            "null".into(),
+        ];
+        // Every shipped pack row, with its sample substituted: the invariant is about the payload
+        // set the binary carries, not about a list someone remembered to update.
+        let pack = packs::load();
+        assert!(
+            !pack.rows.is_empty(),
+            "the pack must be embedded for this to check anything"
+        );
+        let mut rows_with_sample = 0usize;
+        for row in &pack.rows {
+            not_documents.push(row.payload.clone());
+            let substituted = row.payload.replace("{sample}", "readyhai");
+            if substituted != row.payload {
+                rows_with_sample += 1;
+            }
+            not_documents.push(substituted);
+        }
+        assert!(
+            rows_with_sample > 0,
+            "the pack sample rows must be in the checked set"
+        );
+        let mut reinterpreted = Vec::new();
+        for pl in &not_documents {
+            let is_document = serde_json::from_str::<Value>(pl.trim())
+                .map(|v| v.is_object() || v.is_array())
+                .unwrap_or(false);
+            if is_document {
+                continue;
+            }
+            let wire = build_json_payload(&base, "name", pl);
+            let sent: Value = serde_json::from_str(&wire).expect("body must stay valid JSON");
+            if sent["name"] != Value::String(pl.clone()) {
+                reinterpreted.push(format!("{pl:?} -> {}", sent["name"]));
+            }
+        }
+        assert!(
+            reinterpreted.is_empty(),
+            "payloads that are not JSON documents were changed on the wire: {reinterpreted:?}"
+        );
+    }
+
+    /// What actually goes on the wire, measured rather than assumed. `builder::body_and_type` picks
+    /// the content type from the payload's *first character*, so `{{1337*79}}` is already typed as
+    /// `application/json` today even though it is not valid JSON -- which means a template probe on a
+    /// body parameter reaches the target as an unparseable body, not as a template string. This
+    /// documents that behaviour instead of repeating my first guess about it, so the next person
+    /// reading the JSON path finds the measurement. The document rule added here depends on the same
+    /// first-character contract: a payload the builder inserts as a document always starts with `{`
+    /// or `[`, so it is JSON-typed too. The mismatch for non-JSON brace-leading payloads is a separate
+    /// defect with its own measured scope (`braced_payloads_on_a_body_target_are_json_typed_but_are_not_json`).
+    #[test]
+    fn a_document_payload_is_json_typed_on_the_wire() {
+        let (ct, body) = crate::agent::exec::body_and_type(r#"{"$ne":null}"#);
+        assert_eq!(ct, "application/json");
+        assert!(body.contains("$ne"), "{body}");
+        // The shipped template payload: JSON-typed, and deliberately not fixed here.
+        let (ct, _) = crate::agent::exec::body_and_type("{{1337*79}}");
+        assert_eq!(
+            ct, "application/json",
+            "measured: a leading brace infers JSON; if this changes, re-check every braced payload"
+        );
+    }
+
+    /// Wire-level invariant, checked on a real plan rather than on payload strings in isolation:
+    /// every case the injection planner builds for a *body* target must produce a request whose
+    /// JSON-typed body the target can actually parse. A body typed `application/json` that does not
+    /// parse is a request the target rejects as malformed, and the run would then report an injection
+    /// probe that came back clean when what it tested was the target's JSON parser. This is the check
+    /// that the document-insertion rule above cannot break: if a payload inserted as a document ever
+    /// produced an unparseable body, this fails.
+    #[tokio::test]
+    async fn every_planned_body_case_sends_a_parseable_json_body() {
+        // A spec with a string property whose name the classifier picks, so a body target exists,
+        // plus a query parameter so the non-body path is exercised too.
+        let spec = r#"{"openapi":"3.0.0","info":{"title":"t","version":"1"},"paths":{"/api/search":{"post":{"requestBody":{"content":{"application/json":{"schema":{"type":"object","properties":{"query":{"type":"string"},"name":{"type":"string"},"url":{"type":"string"}}}}}},"responses":{"200":{"description":"ok"}}}},"/api/items":{"get":{"parameters":[{"name":"search","in":"query","schema":{"type":"string"}}],"responses":{"200":{"description":"ok"}}}}}}"#;
+        let mut notes = Vec::new();
+        let doc = crate::agent::discover::spec_from_text(
+            spec,
+            "openapi.json".into(),
+            "127.0.0.1:9411",
+            &mut notes,
+            true,
+        )
+        .expect("spec parses");
+        let disc = Discovery {
+            spec: Some(doc),
+            ..Default::default()
+        };
+        let creds = crate::agent::exec::Credentials::none().with("alice", "tok");
+        let pack = packs::load();
+        let cases = plan_injection_attacks_noting(&disc, &creds, Depth::Deep, &pack, &mut notes);
+        let mut bodies = 0usize;
+        let mut unparseable = Vec::new();
+        let mut document_bodies = 0usize;
+        for c in &cases {
+            let req = match crate::agent::exec::build_request(c, "http://127.0.0.1:9411") {
+                Ok(r) => r,
+                Err(e) => {
+                    unparseable.push(format!("{}: request build failed: {e}", c.title));
+                    continue;
+                }
+            };
+            let Some((ct, body)) = req.body.as_ref() else {
+                continue;
+            };
+            if !ct.starts_with("application/json") {
+                continue;
+            }
+            bodies += 1;
+            match serde_json::from_str::<Value>(body) {
+                Ok(v) => {
+                    // Count bodies where a probe arrived as an actual document rather than a
+                    // quoted string: this is the number the document-insertion rule exists to make
+                    // non-zero, and it must never be paid for by an unparseable body above.
+                    if ["query", "url", "name"]
+                        .iter()
+                        .any(|k| v.get(*k).is_some_and(Value::is_object))
+                    {
+                        document_bodies += 1;
+                    }
+                }
+                Err(e) => unparseable.push(format!("{}: {e} :: {}", c.title, body)),
+            }
+        }
+        assert!(
+            bodies > 0,
+            "no JSON bodies were planned, so this checked nothing; notes {notes:?}"
+        );
+        assert!(
+            unparseable.is_empty(),
+            "{} JSON-typed body/bodies could not be parsed ({document_bodies} of {bodies} arrived as              documents): {unparseable:?}",
+            unparseable.len()
+        );
+    }
 
     #[test]
     fn parameter_classifier_maps_semantics_accurately() {
