@@ -2,6 +2,7 @@
 
 use super::super::triage::severity_for;
 use super::super::types::{PlannedCase, ProbeOracle};
+use super::crlf;
 use super::signatures::has_dom_xss_sink_flow;
 use super::types::{Observation, OracleCheck, Severity, Technique, Verdict, chk};
 use crate::llm::untrusted::redact_then_truncate;
@@ -326,6 +327,9 @@ pub(crate) fn probe_oracle_checks(
                     "GraphQL endpoint did not return __schema.types",
                 ));
             }
+        }
+        ProbeOracle::CrlfHeaderInjection { .. } => {
+            crlf::crlf_header_injection_check(case, o, checks);
         }
         ProbeOracle::DomXss { .. } => {
             if let Some(evidence) = has_dom_xss_sink_flow(o.body) {

@@ -26,6 +26,15 @@ pub struct ProbeEvidence {
     /// could not have arrived regardless of whether the defect exists. The text explains which
     /// addresses were involved. Silence here is not evidence of absence.
     pub oast_unreachable: Option<String>,
+    /// Header block of the CRLF probe's *baseline* response (same URL, no control bytes), as raw
+    /// name/value pairs; the baseline's status and body ride on [`ProbeEvidence::baseline`].
+    /// Without them the differential that separates a real header-block injection from ordinary
+    /// body reflection cannot be computed, and the answer must be inconclusive.
+    pub crlf_baseline_headers: Option<Vec<(String, String)>>,
+    /// Why the raw transport could or could not carry the probe (e.g. `https://` is unsupported,
+    /// a connect timeout, a scope refusal). Any text here makes the result inconclusive by
+    /// construction: a probe that never reached the target refutes nothing.
+    pub crlf_transport: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -997,6 +997,59 @@ pub(crate) fn agent_stages(
         }
         rep.notes.extend(bout.notes);
     }
+    // CRLF / HTTP header injection: the one class the ordinary transport cannot carry (its request
+    // builder refuses control characters inside a URL component, on purpose). This raw sender
+    // re-applies the same scope guard, refuses off-origin targets, sends no credential, follows no
+    // redirect, and reports everything it could not carry as SKIPPED — see `attacks::crlf`.
+    if !req.dry_run && depth != Depth::Quick && !budget.is_cancelled() && !all_non_probe_walled {
+        let mut cout = super::super::attacks::crlf::run_crlf_probes(
+            &req.target,
+            &disc,
+            depth,
+            run_scope.as_ref(),
+            &mut budget,
+        );
+        let carried = cout.carried;
+        let planned = cout.planned;
+        if !cout.results.is_empty() {
+            // Cases and results are added together and renumbered together, continuing the run's
+            // TC sequence. Adding results alone — which is what this stage did first — breaks three
+            // promises the report makes: every planned case has exactly one result (a pipeline test
+            // asserts the two vectors stay the same length), the results come out in case-id order,
+            // and budget accounting can attribute every refused case to a budget. Pairing like
+            // `browser_security` does, and keeping the ids in the one sequence the report is sorted
+            // by, is what keeps those true. The pairing is positional: `cases[i]` produced
+            // `results[i]`.
+            let first_new_id = plan
+                .cases
+                .len()
+                .max(rep.planned_cases.len() - dropped.len())
+                + 1;
+            let cases = std::mem::take(&mut cout.cases);
+            for (i, mut case) in cases.into_iter().enumerate() {
+                let id = format!("TC-{:03}", first_new_id + i);
+                cout.results[i].case_id.clone_from(&id);
+                case.id.clone_from(&id);
+                plan.cases.push(case.clone());
+                rep.planned_cases.push(case);
+            }
+            executed.extend(cout.results);
+            if let Some(a) = rep.agents.as_mut() {
+                super::super::lead::recount(a, &executed, &[]);
+            }
+        }
+        rep.stage_sources
+            .insert("crlf_injection".into(), "deterministic".into());
+        log(
+            &mut rep.steps,
+            "CRLF",
+            "Raw-transport header injection",
+            &format!("{carried} of {planned} raw probe(s) carried and compared against a baseline"),
+            "completed",
+            Some("deterministic"),
+        );
+        rep.notes.push(cout.note);
+    }
     let drop_reason = format!(
         "dropped: the plan was truncated to {} case(s) by {limit_why}; not sent",
         limit.unwrap_or(0)

@@ -718,6 +718,55 @@ fn a_burst_result_is_not_replayed_and_stays_a_failure() {
 }
 
 #[test]
+fn a_raw_header_probe_failure_is_not_replayed_through_the_normal_transport() {
+    // The CR/LF bytes travel in the request line the raw sender wrote; nothing stored on the case
+    // carries them. A request rebuilt by the verifier is therefore a *different* request, and a
+    // different request that answers differently would vote "not reproduced" and demote a real
+    // header split. Nothing may be sent for these.
+    let mut r = crate::agent::types::fixtures::result("TC-010", "injection", "FAIL");
+    r.component = "/api/redirect".into();
+    let mut c = planned("TC-010", "injection", "GET", "/api/redirect");
+    c.probe_oracle = Some(crate::agent::types::ProbeOracle::CrlfHeaderInjection {
+        marker: "rh8f2k1m".into(),
+        position: "query value".into(),
+        encoding: "percent-encoded (%0d%0a)".into(),
+    });
+    let srv = serve(|_, _, _| {
+        (
+            200,
+            "text/plain",
+            "an answer the plain transport could return".into(),
+        )
+    });
+    let creds = Credentials::none();
+    let mut res = vec![r];
+    let o = verify_failures(
+        &mut res,
+        &[c],
+        &srv.base,
+        &vopts(&creds, 2),
+        &mut budget(50),
+    );
+    let rec = o.summary.record("TC-010").unwrap();
+    assert_eq!(
+        srv.total(),
+        0,
+        "the verifier rebuilt the case through the normal transport: a request that does not carry \
+         the control bytes was sent and judged as if it were the probe"
+    );
+    assert_eq!(rec.verdict, VerifyVerdict::Unverified);
+    assert!(
+        rec.note.as_deref().unwrap().contains("raw header probe"),
+        "{:?}",
+        rec.note
+    );
+    assert_eq!(
+        res[0].status, "FAIL",
+        "not replayed is not the same as not a bug"
+    );
+}
+
+#[test]
 fn an_adaptive_mutation_sub_case_is_replayed_with_its_mutated_payload() {
     let srv = serve(|_, p, _| match p {
         "/search" => (

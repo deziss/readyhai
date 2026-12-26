@@ -48,6 +48,16 @@ pub enum ProbeOracle {
         #[serde(default)]
         canary: String,
     },
+    /// CRLF / HTTP header injection. `marker` is the random token the probe tried to smuggle into
+    /// the response's own header block; `position` names where the bytes were placed (query value,
+    /// path segment, body field) and `encoding` says how they were carried (`literal-crlf`,
+    /// `pct0d0a`, `double-encoded`, `overlong`). Judged only against the raw header block of the
+    /// probe response compared with a baseline response to the same URL without the control bytes.
+    CrlfHeaderInjection {
+        marker: String,
+        position: String,
+        encoding: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

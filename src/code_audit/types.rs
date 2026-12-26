@@ -311,10 +311,18 @@ impl SinkKind {
     /// and safe": the reader sees which measurement was impossible and why.
     pub fn static_only_reason(self) -> &'static str {
         match self {
-            // Batching header injection would need an oracle that diffs response headers for a
-            // value we split across them; none exists, so a probe would only measure "did it
-            // 5xx", which the generic server-error check already reports.
-            SinkKind::HeaderInjection => "no oracle inspects response headers for injected content",
+            // This claim had to be rewritten when the raw-transport CRLF probes landed
+            // (`attacks::crlf`): an oracle that diffs a raw response's header block against a
+            // baseline now exists, so the old reason ("no oracle inspects response headers") is
+            // simply untrue. What is still true is that no probe derives *from this finding*: the
+            // raw probes are planned from URL parameters the run discovered, not from a sink read
+            // out of the repository, so a repo-level header-injection sink cannot fund or aim a
+            // probe, and pairing the two would credit the sink with a test it did not cause.
+            SinkKind::HeaderInjection => {
+                "no probe derives from a repository sink: header splitting is probed from \
+                 discovered URL parameters by the raw-transport CRLF checks, which a repo finding \
+                 cannot aim or fund"
+            }
             // An external-entity reference cannot be measured through anything the HTTP oracle
             // sees: a delay cannot be attributed to the parser, and a file read needs to guess
             // the wrapper *and* that it is echoed. Claiming a clean negative from either would

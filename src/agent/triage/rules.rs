@@ -23,6 +23,7 @@ pub fn severity_for(code: &str, tech: Technique) -> Severity {
         | "injection_reflection"
         | "cors_credentialed"
         | "open_redirect"
+        | "crlf_header_injection"
         | "excessive_data_exposure" => Severity::High,
         "server_error" => match tech {
             Technique::Injection | Technique::Authz => Severity::High,
@@ -62,6 +63,7 @@ pub const FAILURE_CODES: &[&str] = &[
     "cors",
     "cors_credentialed",
     "open_redirect",
+    "crlf_header_injection",
     "excessive_data_exposure",
     "server_error",
     "dom_xss",
@@ -185,6 +187,11 @@ pub(crate) fn class_meta(
             "Open redirect to untrusted external origin",
             "OWASP A01:2021 Broken Access Control (CWE-601)",
             "Restrict redirect targets to relative paths starting with `/` (and not `//` or `/\\`) or an explicit allow-list of trusted hostnames.",
+        ),
+        "crlf_header_injection" => (
+            "CRLF / HTTP header injection in a response header",
+            "OWASP A03:2021 Injection (CWE-93 Improper Neutralization of CRLF Sequences)",
+            "Strip or reject CR and LF (and their percent-encoded forms) in any value that reaches a response header, and prefer fixed header values over reflecting request data.",
         ),
         "excessive_data_exposure" => (
             "Sensitive credentials or PII exposed in API response",

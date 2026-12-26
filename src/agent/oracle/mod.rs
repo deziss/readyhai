@@ -6,6 +6,7 @@
 pub mod access;
 pub mod burst;
 pub mod contract;
+pub mod crlf;
 pub mod expectations;
 pub mod judge;
 pub mod probes;

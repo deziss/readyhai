@@ -11,6 +11,7 @@ Provides deterministic typed assertion judging for all security techniques, HTTP
 - `expectations.rs`: Expected behavior derivation (`Expect`, `derive_expectation`, `expects_redirect`, `expects_denial`, `is_rejection`, `is_privileged_api_path`, `expectation_checks`).
 - `contract.rs`: Contract schema enforcement (`contract_checks`), object isolation (`primary_object`), path traversal signatures, mass assignment reflection, and excessive data exposure detection.
 - `probes.rs`: Specialized verification oracles (`probe_oracle_checks`: boolean differential, time delay, SSTI, open redirect, OAST, GraphQL introspection).
+- `crlf.rs`: CRLF / HTTP header injection differential judgement (`crlf_header_injection_check`) — requires the injected marker in the raw response HEADERS and its absence from a baseline response's header block and body.
 - `stateful.rs`: Stateful chain and cross-actor verification (`StatefulFacts`, `judge_stateful`).
 - `burst.rs`: Concurrency burst oracles (`BurstFacts`, `BurstResponse`, `judge_burst`, `judge_burst_on_path`).
 - `judge.rs`: Central orchestration engine (`judge(case: &PlannedCase, o: &Observation) -> OracleOutcome`).

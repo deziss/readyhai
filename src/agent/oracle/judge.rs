@@ -356,6 +356,7 @@ pub fn judge(case: &PlannedCase, o: &Observation) -> OracleOutcome {
                 | "excessive_data_exposure"
                 | "injection_sanitized"
                 | "boundary_tolerance"
+                | "crlf_header_injection"
         )
     });
     let robustness = matches!(

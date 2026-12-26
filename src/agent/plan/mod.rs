@@ -188,6 +188,12 @@ pub fn plan_cases_remembered_with_whitebox(
         cases.extend(injection);
         cases.extend(super::attacks::bopla::plan_bopla_attacks(d, creds, depth));
         cases.extend(super::attacks::logic::plan_logic_attacks(d, creds, depth));
+        // The class the ordinary transport cannot carry at all. Its cases are not planned here —
+        // the request builder refuses control characters in a URL component by design, and that
+        // guard protects every other probe — so the plan says where the class IS tested instead of
+        // going silent about it (a silent absence of coverage is the defect this disclosure exists
+        // to prevent). See `attacks::crlf`.
+        notes.push(super::attacks::crlf::plan_note());
         if let Some(wb) = whitebox {
             cases.extend(super::whitebox::plan_whitebox_cases_noting(
                 wb, creds, depth, &mut notes,

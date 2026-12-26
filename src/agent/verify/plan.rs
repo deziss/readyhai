@@ -2,7 +2,9 @@ use std::collections::BTreeSet;
 
 use crate::agent::exec::is_mutating;
 use crate::agent::oracle::{OracleOutcome, Severity, Verdict};
-use crate::agent::types::{CaseExecutionResult, PlannedCase, StatefulStep, is_creation};
+use crate::agent::types::{
+    CaseExecutionResult, PlannedCase, ProbeOracle, StatefulStep, is_creation,
+};
 
 /// An id that no record has: what the planner puts into write cases (`plan::fill_path`) and what the
 /// adaptive mutation uses for integers, so a write there cannot modify or delete real data.
@@ -55,6 +57,20 @@ pub(crate) fn plan_for(r: &CaseExecutionResult, cases: &[PlannedCase], dry_run: 
             "no planned case matches this result, so the request cannot be rebuilt".into(),
         );
     };
+    if matches!(
+        case.probe_oracle,
+        Some(ProbeOracle::CrlfHeaderInjection { .. })
+    ) {
+        // The CR/LF bytes live in the request line the raw sender wrote, not in anything a
+        // `PlannedCase` stores. Rebuilding this case through the normal transport would replay a
+        // *different* request than the one that failed — and a replay that differs can vote
+        // "not reproduced", demoting a real header split. So it is never replayed.
+        return Plan::Skip(
+            "raw header probe: the CR/LF bytes travel in the request line the raw sender wrote, \
+             which the replay transport cannot rebuild, so the failing request cannot be repeated"
+                .into(),
+        );
+    }
     if let Some(steps) = case.stateful_steps.clone().filter(|s| !s.is_empty()) {
         // a chain builds its own resource and acts on that one only
         return if dry_run && steps.iter().any(|s| is_mutating(&s.method)) {
