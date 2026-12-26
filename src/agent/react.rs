@@ -257,10 +257,13 @@ pub fn detect_ooda_anomaly(r: &CaseExecutionResult) -> Option<OodaAnomaly> {
     // `has_oracle_fail`) so the anomaly can be *labelled* blind instead of being classified by how the
     // response text happens to read. The vocabulary used to name `ssrf_oast`, which no judge has ever
     // emitted — the code is `oast_callback` — so a confirmed out-of-band hit reached the lead as
-    // whatever its body resembled, usually a generic error. `ssrf_oast` is kept for stored runs.
+    // whatever its body resembled, usually a generic error. The alias is gone rather than "kept for
+    // stored runs": `CaseExecutionResult` is built by the executor in the same process and has no
+    // load path from stored JSON, so nothing could ever have produced that code again. An arm for an
+    // unreachable label reads like coverage, which is the failure the test below forbids.
     let blind_bool = has_fail_check(r, &["blind_boolean_injection"]);
     let blind_time = has_fail_check(r, &["blind_time_injection"]);
-    let is_oob = has_fail_check(r, &["oast_callback", "ssrf_oast"]);
+    let is_oob = has_fail_check(r, &["oast_callback"]);
     let has_oracle_fail = blind_bool
         || blind_time
         || is_oob
@@ -273,7 +276,7 @@ pub fn detect_ooda_anomaly(r: &CaseExecutionResult) -> Option<OodaAnomaly> {
                 "injection_reflection",
                 "blind_boolean_injection",
                 "blind_time_injection",
-                "ssrf_oast",
+                "oast_callback",
                 "ssti",
             ],
         );
@@ -345,10 +348,14 @@ pub fn detect_ooda_anomaly(r: &CaseExecutionResult) -> Option<OodaAnomaly> {
         &[
             "blind_boolean_injection",
             "blind_time_injection",
-            "ssrf_oast",
+            "oast_callback",
             "ssti",
         ],
     ) {
+        // `oast_callback` was missing here -- only the never-emitted `ssrf_oast` was listed, so an
+        // actually-confirmed callback never set `oob_or_timing_signal`. Signals feed the probe text
+        // the lead reads, so the run's hardest evidence was invisible there too: the same drift seen
+        // twice in one file, which is why the test below walks every list in this module.
         signals.push("oob_or_timing_signal".to_string());
     }
 
@@ -549,7 +556,7 @@ pub fn synthesize_mutation_probe(anomaly: &OodaAnomaly, target: &str) -> Planned
                 "Database query must be parameterized and not disclose syntax errors".to_string(),
             )
         }
-        "blind_boolean_injection" | "blind_time_injection" | "oast_callback" | "ssrf_oast" => {
+        "blind_boolean_injection" | "blind_time_injection" | "oast_callback" => {
             // The run produced blind or out-of-band evidence that the response body alone cannot
             // settle. This used to fall into the catch-all below, which mislabelled it `sql_leak`
             // and spent the probe on a `' OR \'1\'=\'1--` payload no oracle could judge. Each code
@@ -577,7 +584,7 @@ pub fn synthesize_mutation_probe(anomaly: &OodaAnomaly, target: &str) -> Planned
                 }
             };
             let is_time = anomaly.anomaly_type == "blind_time_injection";
-            let is_oob = matches!(anomaly.anomaly_type.as_str(), "oast_callback" | "ssrf_oast");
+            let is_oob = anomaly.anomaly_type == "oast_callback";
             if is_oob {
                 // Re-issue with *this run's* token so a callback is attributable to this request
                 // rather than to ambient traffic arriving at the listener.
@@ -1754,6 +1761,168 @@ mod tests {
         assert!(probe.payload.unwrap_or_default().contains("' OR '1'='1"));
     }
 
+    /// The `ssrf_oast` bug, made impossible rather than merely fixed.
+    ///
+    /// `OodaAnomaly.anomaly_type` never leaves this module: nothing in the tree serializes it
+    /// (`OodaAnomaly` appears nowhere outside this file), so the orienter's label set and the
+    /// decider's match arms are the entire vocabulary. A label the decider handles but the orienter
+    /// can never emit is dead code that *reads* like coverage -- which is what `ssrf_oast` was, and
+    /// it hid a second bug behind it: `oob_or_timing_signal` was gated on the same never-emitted
+    /// code, so a confirmed callback never set that signal either.
+    ///
+    /// The check reads this module's own source rather than a hand-kept list, because a list is the
+    /// thing that drifts. Both directions are pinned: no unmatched-but-emittable label may fall
+    /// into the catch-all (asserted behaviourally below), and no decider arm may name a label the
+    /// orienter cannot produce (asserted structurally here).
+    #[test]
+    fn no_decider_arm_names_a_label_the_orienter_can_never_emit() {
+        let src = include_str!("react.rs");
+        let decider_start = src
+            .find("(technique, title, input_hint, payload, expected_behavior) = match anomaly")
+            .expect("decider match block");
+        let decider_body = &src[decider_start..];
+        // Slice from just inside the outer `{` so depth 0 means "in a pattern".
+        let open = decider_body
+            .find(
+                "as_str()
+    {",
+            )
+            .or_else(|| decider_body.find("{"))
+            .map(|i| i + decider_body[i..].find('{').unwrap())
+            .expect("decider match braces");
+        // The loop's arms are indented 8; the catch-all is the first such arm whose pattern is `_`.
+        let catch_all = "\n        _ => {";
+        let decider_end = decider_body
+            .find(catch_all)
+            .expect("decider catch-all arm: the loop's source layout changed");
+        let arms = labels_from_match_patterns(&decider_body[open + 1..decider_end]);
+        // A parse that silently finds nothing would make this test vacuously true, so require the
+        // arms the module has today before trusting the comparison.
+        assert!(
+            arms.len() >= 8,
+            "arm extraction found {arms:?}; the decider's shape changed and this test is now blind"
+        );
+
+        let ladder_start = src
+            .find("let anomaly_type = if is_oob {")
+            .expect("orienter label ladder");
+        let ladder_end = ladder_start
+            + src[ladder_start..]
+                .find("let mut signals")
+                .expect("end of label ladder");
+        let emitted = labels_from_label_ladder(&src[ladder_start..ladder_end]);
+        assert!(
+            emitted.len() >= 9,
+            "emitter extraction found {emitted:?}; the ladder's shape changed and this test is now blind"
+        );
+
+        for arm in &arms {
+            assert!(
+                emitted.iter().any(|e| e == arm),
+                "the decider answers `{arm}`, which the orienter can never emit: dead code that \
+                 reads like coverage. Either emit it from the ladder or drop the arm -- leaving it \
+                 in place is how `ssrf_oast` survived while real callbacks went unanswered."
+            );
+        }
+        // Every label the orienter emits must be either matched by an arm or sent to the catch-all
+        // on purpose. Listed explicitly because "deliberate" has to be a decision rather than an
+        // absent line: those two produce the *control* probe, whose question is whether the
+        // deviation was input-dependent at all.
+        let catch_all_labels = ["error_disclosure", "unknown_anomaly"];
+        for label in &emitted {
+            let covered =
+                arms.iter().any(|a| a == label) || catch_all_labels.contains(&label.as_str());
+            assert!(
+                covered,
+                "the orienter emits `{label}` and the decider has no arm for it, so it silently \
+                 gets the control probe"
+            );
+        }
+    }
+
+    /// Labels matched by the decider's arms. Reads only match *patterns*, found by brace depth:
+    /// a pattern sits directly inside the `match` block (depth 0), while an arm's body opens a
+    /// block (depth 1) and is full of unrelated literals -- `"authz".to_string()`, `"critical"`,
+    /// `"anon"`. Reading those as labels is exactly how this check would fire on the wrong thing.
+    fn labels_from_match_patterns(match_block: &str) -> Vec<String> {
+        // `match_block` is the text *inside* the outer braces of the decider's `match`.
+        let mut out: Vec<String> = Vec::new();
+        let chars: Vec<char> = match_block.chars().collect();
+        let mut depth = 0usize;
+        let mut i = 0;
+        while i < chars.len() {
+            match chars[i] {
+                '{' => depth += 1,
+                '}' => depth = depth.saturating_sub(1),
+                '"' if depth == 0 => {
+                    let mut j = i + 1;
+                    let mut cur = String::new();
+                    while j < chars.len() && chars[j] != '"' {
+                        if chars[j] == '\\' {
+                            j += 2;
+                            continue;
+                        }
+                        cur.push(chars[j]);
+                        j += 1;
+                    }
+                    if is_label(&cur) && !out.contains(&cur) {
+                        out.push(cur);
+                    }
+                    i = j;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        out
+    }
+
+    /// Labels the ladder can assign: bare `"x"` returns/assignments, comments excluded because a
+    /// comment that mentions a label is documentation, not an emitter.
+    fn labels_from_label_ladder(text: &str) -> Vec<String> {
+        let code: String = text
+            .lines()
+            .filter(|l| !l.trim().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        snake_literals(&code)
+    }
+
+    /// A failure label is one snake_case token: prose, formats and paths contain spaces or braces.
+    fn is_label(s: &str) -> bool {
+        !s.is_empty()
+            && s.chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+    }
+
+    fn snake_literals(text: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let chars: Vec<char> = text.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            if chars[i] == '"' {
+                let mut j = i + 1;
+                let mut cur = String::new();
+                while j < chars.len() && chars[j] != '"' {
+                    if chars[j] == '\\' {
+                        j += 2;
+                        continue;
+                    }
+                    cur.push(chars[j]);
+                    j += 1;
+                }
+                // A label is one snake_case token; prose and formats contain spaces or `{}`.
+                if is_label(&cur) && !out.contains(&cur) {
+                    out.push(cur);
+                }
+                i = j + 1;
+            } else {
+                i += 1;
+            }
+        }
+        out
+    }
+
     /// A confirmed out-of-band callback used to be invisible to the orienter: it looked for a code
     /// called `ssrf_oast` that no judge has ever emitted (the code is `oast_callback`), and even as a
     /// generic oracle failure the anomaly was labelled from the *body*, so the one measured signal in
@@ -1781,6 +1950,14 @@ mod tests {
         });
         let a = detect_ooda_anomaly(&obs).expect("a callback is the strongest signal there is");
         assert_eq!(a.anomaly_type, "oast_callback");
+        // The `signals` list is what gets printed into the follow-up probe the lead reads. It was
+        // gated on `ssrf_oast` -- the code no judge emits -- so a real callback left this empty of
+        // any out-of-band marker even though the label above was correct.
+        assert!(
+            a.signals.iter().any(|x| x == "oob_or_timing_signal"),
+            "a confirmed callback must be visible in the anomaly's own signals: {:?}",
+            a.signals
+        );
 
         let probe = synthesize_mutation_probe(&a, "http://localhost:3000/api/fetch");
         // The payload must be templated, not hardcoded: a token fixed at build time cannot be
