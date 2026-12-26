@@ -461,6 +461,11 @@ pub(crate) fn agent_stages(
                         Some("deterministic"),
                     );
                 }
+                // The analysis discloses what its own caps and grammar gaps cost; those notes have
+                // to reach the report or a cut-off hypothesis reads as "checked and clean".
+                for n in &wb.notes {
+                    rep.notes.push(n.clone());
+                }
                 Some(wb)
             }
             Err(why) => {

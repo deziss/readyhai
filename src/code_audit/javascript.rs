@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use tree_sitter::Node;
 
 use super::ast::{is_dynamic_expr, looks_like_guard_name, node_text, unquote, walk_nodes};
-use super::classify::classify_sink;
+use super::classify::{classify_sink, classify_sink_node};
 use super::types::{FunctionInfo, RawEndpoint, SinkHit};
 
 pub fn js_pkg_name(raw_spec: &str) -> Option<String> {
@@ -112,6 +112,84 @@ pub fn analyze_js_ts(
                 });
             }
             fns.push(fi);
+        }
+    }
+
+    // File-level code (outside any function) also configures things: `app.use(cors({...}))`,
+    // `jwt.verify(...)` and module-top output sinks are the *normal* shape for a CORS or JWT
+    // misconfiguration. Sinks found only here are attached to a `<top>` function so they are
+    // reported; without this they would be parsed and then dropped, which would read as "no sinks".
+    {
+        let mut top_dynamic: BTreeSet<String> = BTreeSet::new();
+        let mut top_calls = Vec::new();
+        let mut top_sinks = Vec::new();
+        walk_nodes(root, &mut |n| {
+            if matches!(
+                n.kind(),
+                "function_declaration"
+                    | "generator_function_declaration"
+                    | "function_expression"
+                    | "function"
+                    | "arrow_function"
+                    | "method_definition"
+                    | "class_declaration"
+            ) {
+                return false;
+            }
+            if n.kind() == "variable_declarator"
+                && let (Some(name_n), Some(val_n)) = (
+                    n.child_by_field_name("name"),
+                    n.child_by_field_name("value"),
+                )
+                && name_n.kind() == "identifier"
+                && is_dynamic_expr(val_n, src, &top_dynamic)
+            {
+                top_dynamic.insert(node_text(name_n, src).trim().to_string());
+            }
+            if n.kind() == "call_expression"
+                && let Some(fn_node) = n.child_by_field_name("function")
+            {
+                let callee = node_text(fn_node, src).trim().to_string();
+                top_calls.push(callee.clone());
+                let mut arg_list: Vec<Node<'_>> = Vec::new();
+                if let Some(an) = n.child_by_field_name("arguments") {
+                    let mut ac = an.walk();
+                    for c in an.named_children(&mut ac) {
+                        if c.kind() != "comment" {
+                            arg_list.push(c);
+                        }
+                    }
+                }
+                if let Some(kind) = classify_sink(&callee, &arg_list, src, &top_dynamic) {
+                    top_sinks.push(SinkHit {
+                        kind,
+                        file: rel.to_string(),
+                        line: n.start_position().row as u32 + 1,
+                        callee,
+                        via_fn: "<top>".into(),
+                    });
+                }
+            }
+            if let Some((kind, callee_txt)) = classify_sink_node(n, src, &top_dynamic) {
+                top_sinks.push(SinkHit {
+                    kind,
+                    file: rel.to_string(),
+                    line: n.start_position().row as u32 + 1,
+                    callee: callee_txt,
+                    via_fn: "<top>".into(),
+                });
+            }
+            true
+        });
+        if !top_sinks.is_empty() {
+            fns.push(FunctionInfo {
+                file: rel.to_string(),
+                name: "<top>".into(),
+                line: 1,
+                params: vec![],
+                calls: top_calls,
+                sinks: top_sinks,
+            });
         }
     }
 
@@ -339,6 +417,17 @@ pub fn inspect_js_fn(
                     via_fn: name.clone(),
                 });
             }
+        }
+        // Assignment-, echo- and write-shaped sinks have no callee name to match on, so
+        // every node the walker visits gets this second look.
+        if let Some((kind, callee_txt)) = classify_sink_node(n, src, &dynamic_vars) {
+            sinks.push(SinkHit {
+                kind,
+                file: rel.to_string(),
+                line: n.start_position().row as u32 + 1,
+                callee: callee_txt,
+                via_fn: name.clone(),
+            });
         }
         true
     });

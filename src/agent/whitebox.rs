@@ -14,10 +14,20 @@ use super::exec::Credentials;
 use super::plan::Depth;
 use super::triage::{endpoint_template, path_of};
 use super::types::{DiscoveredRoute, InputSurface, PlannedCase, ProbeOracle, TriagedDefect};
-use crate::code_audit::{DiscoveredEndpoint, SinkKind, audit_tree};
+use crate::agent::types::StatefulStep;
+use crate::code_audit::{DiscoveredEndpoint, SinkHit, SinkKind, audit_tree};
+use crate::model::Severity;
 
-const MAX_INJECTED_ROUTES: usize = 40;
-const MAX_HYPOTHESES: usize = 64;
+/// How many code-derived routes one analysis may inject into discovery. Every injected route also
+/// becomes a spec operation, so raising this spends plan and request budget as well.
+pub const MAX_INJECTED_ROUTES: usize = 40;
+/// How many routes' worth of sink evidence one analysis may carry into case planning.
+pub const MAX_HYPOTHESES: usize = 64;
+/// Canaries for the two probes that need a redirect target or a reflectable token. `.invalid` is
+/// reserved by RFC 2606 and can never resolve, so a `Location` pointing there is evidence about the
+/// redirect and never evidence of traffic that actually left the machine.
+const REDIRECT_CANARY_HOST: &str = "readyhai-canary.invalid";
+const XSS_CANARY: &str = "CANARY_readyhai9d1f4c";
 
 #[derive(Debug, Clone)]
 pub struct WhiteboxHypothesis {
@@ -40,6 +50,10 @@ pub struct WhiteboxAnalysis {
     pub hypotheses: Vec<WhiteboxHypothesis>,
     pub findings_count: usize,
     pub source_map: BTreeMap<(String, String), String>,
+    /// What this step declined to do, in its own words: candidates the caps dropped (and which
+    /// ones), sink kinds with no sound dynamic oracle, source the compiled grammars could not
+    /// parse. Written whenever a negative result here would otherwise overstate coverage.
+    pub notes: Vec<String>,
 }
 
 /// Normalize Express (`:id`) and Flask/FastAPI (`<int:id>`, `<id>`) path params to `{id}` template form.
@@ -184,9 +198,24 @@ pub fn analyze_and_enrich(
         findings_count: inv.findings.len(),
         ..Default::default()
     };
+    let mut evidence_candidates = 0usize;
+    let mut hypotheses_dropped = 0usize;
 
+    // Ranking happens before either cap, and both caps take from the *front* of the ranked list.
+    // Insertion order is only ever a tiebreak inside an identical rank (see `rank_key`).
+    let ranked = rank_routes(&inv.endpoints, &missing_guard_keys);
+
+    let mut notes: Vec<String> = Vec::new();
     let mut seen_hyp = BTreeSet::new();
-    for ep in &inv.endpoints {
+    // Cap accounting, measured rather than assumed: every route is still walked (its source context
+    // and hypotheses still matter), only the *injection* is capped, and everything the cap refused is
+    // named in the notes below.
+    let mut inject_slots_left = MAX_INJECTED_ROUTES;
+    let mut route_candidates = 0usize;
+    let mut dropped_routes: Vec<String> = Vec::new();
+    let mut routes_with_evidence = 0usize;
+    let mut dropped_hypotheses: Vec<String> = Vec::new();
+    for ep in ranked {
         let method = ep.method.to_ascii_uppercase();
         let norm_path = normalize_route_path(&ep.path);
         let probe_path = concrete_probe_path(&norm_path);
@@ -209,7 +238,18 @@ pub fn analyze_and_enrich(
         let is_new = known_routes.insert((method.clone(), norm_path.clone()))
             && (probe_path == norm_path
                 || known_routes.insert((method.clone(), probe_path.clone())));
-        if analysis.routes_injected < MAX_INJECTED_ROUTES && is_new {
+        // The cap takes from the front of the ranked list, so what it refuses is by definition the
+        // evidence-leanest tail. It says so below rather than quietly injecting fewer routes.
+        let accepted = is_new && inject_slots_left > 0;
+        if is_new {
+            route_candidates += 1;
+            if accepted {
+                inject_slots_left -= 1;
+            } else if dropped_routes.len() < 5 {
+                dropped_routes.push(format!("{} {}", method, probe_path));
+            }
+        }
+        if accepted {
             let surface = if is_body_verb {
                 InputSurface::Json
             } else if !ep.params.is_empty()
@@ -248,8 +288,25 @@ pub fn analyze_and_enrich(
             analysis.routes_injected += 1;
         }
 
-        if analysis.hypotheses.len() >= MAX_HYPOTHESES {
+        let has_evidence = !ep.sinks.is_empty() || has_missing_guard;
+        if has_evidence {
+            evidence_candidates += 1;
+        }
+        if has_evidence && routes_with_evidence >= MAX_HYPOTHESES {
+            hypotheses_dropped += 1;
+            if dropped_hypotheses.len() < 5 {
+                let kinds: BTreeSet<&str> = ep.sinks.iter().map(|s| s.kind.label()).collect();
+                dropped_hypotheses.push(format!(
+                    "{} {} [{}]",
+                    method,
+                    probe_path,
+                    kinds.into_iter().collect::<Vec<_>>().join(", ")
+                ));
+            }
             continue;
+        }
+        if has_evidence {
+            routes_with_evidence += 1;
         }
 
         let mut ep_sink_kinds = BTreeSet::new();
@@ -296,8 +353,212 @@ pub fn analyze_and_enrich(
             });
         }
     }
-
+    if route_candidates > analysis.routes_injected {
+        let dropped = route_candidates - analysis.routes_injected;
+        notes.push(format!(
+            "whitebox route cap: {} code-derived route(s) were candidates for injection, {} were \
+             injected, {} dropped ({}) \u{2014} dropped routes were ranked last on sink evidence, and \
+             they are not probed and not covered by this run",
+            route_candidates,
+            analysis.routes_injected,
+            dropped,
+            dropped_routes.join(", ")
+        ));
+    }
+    if hypotheses_dropped > 0 {
+        notes.push(format!(
+            "whitebox hypothesis budget: {} route(s) carried sink or guard evidence, {} fit the \
+             {}-route budget, {} dropped ({}) \u{2014} dropped hypotheses receive no dynamic probe, so \
+             a clean result from this run is not coverage of them; ranking is sink severity, then a \
+             directly-parameterised sink argument, then file and line",
+            evidence_candidates,
+            routes_with_evidence,
+            MAX_HYPOTHESES,
+            hypotheses_dropped,
+            dropped_hypotheses.join(", ")
+        ));
+    }
+    let all_sinks: Vec<SinkHit> = inv.endpoints.iter().flat_map(|e| e.sinks.clone()).collect();
+    if let Some(n) = static_only_note(&all_sinks) {
+        notes.push(n);
+    }
+    if let Some(n) = grammar_gap_note(&inv) {
+        notes.push(n);
+    }
+    if let Some(n) = taxonomy_coverage_note(&inv) {
+        notes.push(n);
+    }
+    analysis.notes = notes;
     Ok(analysis)
+}
+
+/// Deterministic ranking key for one candidate route; the smallest tuple is the most worthy of a
+/// probe.
+///
+/// This is the moat claim made concrete: AST evidence chooses which dynamic probe is sent. Order is
+/// (1) severity of the strongest sink in the handler, (2) whether a sink argument is *directly* a
+/// request parameter \u{2014} `via_fn: None` means the taint reached the sink inside the handler itself, \u{2014}
+/// which is the difference between "probe this now" and "maybe reachable through a helper", (3) a
+/// missing auth guard, then (4) file, (5) line and (6) method/path so that identical evidence still
+/// produces one reproducible order. No HashMap is consulted anywhere, so the same tree always yields
+/// the same plan.
+fn rank_key(ep: &DiscoveredEndpoint, unguarded: bool) -> (u8, u8, u8, &str, u32, &str, &str) {
+    let severity = ep
+        .sinks
+        .iter()
+        .map(|s| match s.kind.severity() {
+            Severity::Critical => 0u8,
+            Severity::High => 1,
+            Severity::Medium => 2,
+            Severity::Low | Severity::Info => 3,
+        })
+        .min()
+        .unwrap_or(4);
+    // "Directly parameterised": the sink call is in the handler body itself (not reached through a
+    // helper) *and* the handler binds request parameters, so the taint path is one statement long.
+    // A sink three call-graph hops away behind unnamed helpers ranks behind it, which is the right
+    // order to probe in when the budget only buys one.
+    let direct = if !ep.params.is_empty() && sink_in_handler(ep) {
+        0u8
+    } else {
+        1
+    };
+    let guard = if unguarded { 0 } else { 1 };
+    (
+        severity,
+        direct,
+        guard,
+        ep.file.as_str(),
+        ep.line,
+        ep.method.as_str(),
+        ep.path.as_str(),
+    )
+}
+
+/// Whether some sink fires inside this endpoint's own handler body rather than being reached
+/// through the call graph (`via_fn` names the function the walker found the sink in).
+fn sink_in_handler(ep: &DiscoveredEndpoint) -> bool {
+    ep.sinks
+        .iter()
+        .any(|s| s.via_fn == ep.handler || s.via_fn == "<top>" || s.via_fn.starts_with("<anon"))
+}
+
+/// Candidates ordered by [`rank_key`]. A route with a Critical sink whose argument is a request
+/// parameter therefore outranks a route with no sink evidence at all, regardless of the order the
+/// walkers happened to find them in.
+fn rank_routes<'a>(
+    endpoints: &'a [DiscoveredEndpoint],
+    missing_guard_keys: &BTreeSet<(String, String)>,
+) -> Vec<&'a DiscoveredEndpoint> {
+    let mut v: Vec<&DiscoveredEndpoint> = endpoints.iter().collect();
+    v.sort_by(|a, b| {
+        let ua = missing_guard_keys
+            .contains(&(a.method.to_ascii_uppercase(), normalize_route_path(&a.path)));
+        let ub = missing_guard_keys
+            .contains(&(b.method.to_ascii_uppercase(), normalize_route_path(&b.path)));
+        rank_key(a, ua).cmp(&rank_key(b, ub))
+    });
+    v
+}
+
+/// Accounting for sink kinds that have no sound dynamic oracle. They stay static evidence, and the
+/// run says so instead of letting a clean dynamic result read as coverage.
+pub fn static_only_note(sinks: &[SinkHit]) -> Option<String> {
+    let kinds: BTreeSet<SinkKind> = sinks
+        .iter()
+        .map(|s| s.kind)
+        .filter(|k| !k.has_dynamic_probe())
+        .collect();
+    if kinds.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "static-only sink evidence: {} kind(s) found in this code have no dynamic probe and were \
+         never sent a request for: {}. Their findings are code evidence only ({}); nothing about them \
+         was tested",
+        kinds.len(),
+        kinds
+            .iter()
+            .map(|k| k.label())
+            .collect::<Vec<_>>()
+            .join(", "),
+        kinds
+            .iter()
+            .map(|k| k.static_only_reason())
+            .collect::<Vec<_>>()
+            .join("; ")
+    ))
+}
+
+/// Code the compiled grammars could not parse. "No sinks" for those files would be a false negative,
+/// so the gap is disclosed the way `grammar_skipped` discloses it per file.
+/// What the audit looked *for*, so that "no sinks" is a measured statement about a known set
+/// rather than an unexplained absence.
+///
+/// Every kind in `SinkKind::ALL` has a matcher that runs against every parsed node, so naming the
+/// kinds with no evidence is honest: it says which bug classes were searched for and not found, in
+/// the files that were actually parsed. Pairs with [`grammar_gap_note`], which says where nothing
+/// could be searched at all.
+fn taxonomy_coverage_note(inv: &crate::code_audit::CodeInventory) -> Option<String> {
+    if inv.endpoints.is_empty() && inv.findings.is_empty() {
+        // Nothing was parsed well enough to search, so there is no negative to report.
+        return None;
+    }
+    let found: BTreeSet<SinkKind> = inv
+        .endpoints
+        .iter()
+        .flat_map(|e| e.sinks.iter().map(|s| s.kind))
+        .collect();
+    let missing: Vec<&str> = SinkKind::ALL
+        .iter()
+        .filter(|k| !found.contains(k))
+        .map(|k| k.technique_hint())
+        .collect();
+    if missing.is_empty() {
+        return Some(format!(
+            "sink taxonomy: all {} matched kinds were found at least once in this repo",
+            SinkKind::ALL.len()
+        ));
+    }
+    Some(format!(
+        "sink taxonomy: {} kind(s) were searched for in the {} parsed endpoint(s) and no evidence \
+         was found for: {}. That is a negative about those matchers on those files, not a claim the \
+         code is free of them{}",
+        SinkKind::ALL.len(),
+        inv.endpoints.len(),
+        missing.join(", "),
+        if inv.grammar_skipped.is_empty() {
+            String::new()
+        } else {
+            " (files with no compiled grammar are excluded, see the coverage gap note)".to_string()
+        }
+    ))
+}
+
+fn grammar_gap_note(inv: &crate::code_audit::CodeInventory) -> Option<String> {
+    if inv.grammar_skipped.is_empty() {
+        return None;
+    }
+    let langs: BTreeSet<&str> = inv
+        .grammar_skipped
+        .iter()
+        .map(|s| match s.split_once(':') {
+            Some((l, _)) => l,
+            None => "unknown",
+        })
+        .collect();
+    Some(format!(
+        "static coverage gap: {} file(s) in {} had no compiled grammar ({}), so no sinks were looked \
+         for in them; a sink-free result from this run does not cover that code",
+        inv.grammar_skipped.len(),
+        langs.iter().copied().collect::<Vec<_>>().join(", "),
+        inv.grammar_skipped
+            .iter()
+            .take(5)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ")
+    ))
 }
 
 fn default_param_for(kind: SinkKind) -> &'static str {
@@ -307,6 +568,18 @@ fn default_param_for(kind: SinkKind) -> &'static str {
         SinkKind::Ssrf => "url",
         SinkKind::PathTraversal => "file",
         SinkKind::ServerSideTemplate => "template",
+        SinkKind::Xss => "q",
+        SinkKind::OpenRedirect => "next",
+        SinkKind::HeaderInjection => "value",
+        SinkKind::LdapInjection | SinkKind::XPathInjection | SinkKind::NoSqlInjection => "q",
+        SinkKind::Xxe => "xml",
+        SinkKind::UnsafeDeserialization | SinkKind::CodeEvaluation => "data",
+        SinkKind::InsecureRandom => "n",
+        SinkKind::JwtAlgNone => "token",
+        SinkKind::CorsWildcardCredentials => "origin",
+        SinkKind::LogInjection => "msg",
+        SinkKind::MassAssignment => "name",
+        SinkKind::ReadModifyWrite => "id",
     }
 }
 
@@ -342,6 +615,63 @@ fn choose_param(h: &WhiteboxHypothesis, kind: SinkKind) -> &str {
                     "template" | "tpl" | "name" | "msg" | "message" | "render"
                 )
             }
+            SinkKind::Xss => matches!(
+                l.as_str(),
+                "q" | "query" | "search" | "name" | "msg" | "message" | "comment" | "html"
+            ),
+            SinkKind::OpenRedirect => matches!(
+                l.as_str(),
+                "next"
+                    | "url"
+                    | "redirect"
+                    | "redirect_uri"
+                    | "returnto"
+                    | "return_to"
+                    | "to"
+                    | "dest"
+            ),
+            SinkKind::HeaderInjection => matches!(
+                l.as_str(),
+                "value" | "v" | "name" | "redirect" | "next" | "filename" | "msg"
+            ),
+            SinkKind::LdapInjection | SinkKind::XPathInjection => matches!(
+                l.as_str(),
+                "q" | "query" | "user" | "username" | "name" | "filter" | "cn" | "uid"
+            ),
+            SinkKind::NoSqlInjection => {
+                matches!(l.as_str(), "q" | "query" | "filter" | "where" | "search")
+            }
+            SinkKind::Xxe => matches!(l.as_str(), "xml" | "payload" | "doc" | "data" | "content"),
+            SinkKind::UnsafeDeserialization => {
+                matches!(
+                    l.as_str(),
+                    "data" | "blob" | "payload" | "object" | "state" | "b64"
+                )
+            }
+            SinkKind::CodeEvaluation => {
+                matches!(
+                    l.as_str(),
+                    "data" | "code" | "expr" | "exp" | "script" | "tpl"
+                )
+            }
+            SinkKind::InsecureRandom => {
+                matches!(l.as_str(), "n" | "len" | "length" | "size" | "count")
+            }
+            SinkKind::JwtAlgNone => matches!(l.as_str(), "token" | "jwt" | "access_token" | "t"),
+            SinkKind::CorsWildcardCredentials => {
+                matches!(l.as_str(), "origin" | "origin_header" | "host")
+            }
+            SinkKind::LogInjection => {
+                matches!(
+                    l.as_str(),
+                    "msg" | "message" | "q" | "name" | "user" | "path"
+                )
+            }
+            SinkKind::MassAssignment => matches!(
+                l.as_str(),
+                "name" | "email" | "profile" | "attrs" | "data" | "attributes" | "fields"
+            ),
+            SinkKind::ReadModifyWrite => matches!(l.as_str(), "id" | "key" | "account" | "item"),
         }
     });
     hint_match
@@ -396,27 +726,47 @@ fn build_case(
     }
 }
 
+/// White-box cases one engagement plans, per depth. Deep already reaches every hypothesis the
+/// analysis is allowed to carry, so more only spends request budget.
+pub fn whitebox_case_cap(depth: Depth) -> usize {
+    match depth {
+        Depth::Quick => 0,
+        Depth::Standard => 24,
+        Depth::Deep => 48,
+    }
+}
+
 /// Convert AST-backed sink and missing-guard hypotheses into prioritized `PlannedCase`s.
 pub fn plan_whitebox_cases(
     wb: &WhiteboxAnalysis,
     creds: &Credentials,
     depth: Depth,
 ) -> Vec<PlannedCase> {
+    plan_whitebox_cases_noting(wb, creds, depth, &mut Vec::new())
+}
+
+/// Same plan, reporting what the white-box case cap cost.
+///
+/// The cap is real (it protects the request budget), and like every other cap in this agent it has
+/// to announce itself: a plan that was cut has to read differently from a plan that covered
+/// everything, otherwise "no white-box finding" is silent about the probes that were never sent.
+pub fn plan_whitebox_cases_noting(
+    wb: &WhiteboxAnalysis,
+    creds: &Credentials,
+    depth: Depth,
+    notes: &mut Vec<String>,
+) -> Vec<PlannedCase> {
     if depth == Depth::Quick || wb.hypotheses.is_empty() {
         return Vec::new();
     }
-    let cap = match depth {
-        Depth::Quick => 0,
-        Depth::Standard => 24,
-        Depth::Deep => 48,
-    };
+    let cap = whitebox_case_cap(depth);
     let actor = creds.actor();
     let mut out = Vec::new();
 
+    // No early break: every surviving hypothesis is composed first so the disclosure below can
+    // state how many cases existed and how many the cap kept. `out` is bounded by the hypothesis
+    // budget, so composing all of them is cheap; the requests are only sent for what survives.
     for h in &wb.hypotheses {
-        if out.len() >= cap {
-            break;
-        }
         if h.missing_guard {
             out.push(build_case(
                 format!(
@@ -468,7 +818,7 @@ pub fn plan_whitebox_cases(
                         false_payload: false_pl,
                     }),
                 ));
-                if out.len() < cap {
+                if depth == Depth::Standard || depth == Depth::Deep {
                     out.push(build_case(
                         format!(
                             "White-box SQLi error/syntax probe on {} {} (`{}` @ {}:{})",
@@ -487,7 +837,7 @@ pub fn plan_whitebox_cases(
                         None,
                     ));
                 }
-                if depth == Depth::Deep && out.len() < cap {
+                if depth == Depth::Deep {
                     out.push(build_case(
                         format!(
                             "White-box time-based SQLi on {} {} (`{}` @ {}:{})",
@@ -532,7 +882,7 @@ pub fn plan_whitebox_cases(
                         min_delay_ms: 2500,
                     }),
                 ));
-                if depth == Depth::Deep && out.len() < cap {
+                if depth == Depth::Deep {
                     out.push(build_case(
                         format!(
                             "White-box command injection OAST on {} {} (`{}` @ {}:{})",
@@ -595,7 +945,7 @@ pub fn plan_whitebox_cases(
                     None,
                     None,
                 ));
-                if depth == Depth::Deep && out.len() < cap {
+                if depth == Depth::Standard || depth == Depth::Deep {
                     out.push(build_case(
                         format!(
                             "White-box double-encoded path traversal on {} {} (`{}` @ {}:{})",
@@ -636,10 +986,370 @@ pub fn plan_whitebox_cases(
                     }),
                 ));
             }
+            // --- kinds added with the expanded taxonomy -------------------------------
+            // Each arm below sends a probe whose *oracle* can actually answer the question.
+            // Kinds with no sound oracle (XXE, header injection, deserialisation, weak RNG,
+            // log forging) deliberately emit nothing here: `SinkKind::static_only_reason`
+            // says why, and their findings are reported as static evidence only.
+            SinkKind::Xss => {
+                out.push(build_case(
+                    format!(
+                        "White-box reflected XSS probe on {} {} (`{}` @ {}:{})",
+                        h.method, h.path, param, h.source_file, h.line
+                    ),
+                    &h.method,
+                    h.path.clone(),
+                    "injection",
+                    h.rationale.clone(),
+                    Some(mk_pl(&format!("<svg onload=1>{XSS_CANARY}</svg>"))),
+                    "Output sink must HTML-escape user input before writing it to the response",
+                    None,
+                    "high",
+                    actor.clone(),
+                    None,
+                    None,
+                ));
+            }
+            SinkKind::OpenRedirect => {
+                out.push(build_case(
+                    format!(
+                        "White-box open redirect on {} {} (`{}` @ {}:{})",
+                        h.method, h.path, param, h.source_file, h.line
+                    ),
+                    &h.method,
+                    h.path.clone(),
+                    "injection",
+                    h.rationale.clone(),
+                    Some(mk_pl(&format!("https://{REDIRECT_CANARY_HOST}/cb"))),
+                    "Redirect target must be validated against a allowlist of local destinations",
+                    None,
+                    "medium",
+                    actor.clone(),
+                    None,
+                    Some(ProbeOracle::OpenRedirect {
+                        canary_host: REDIRECT_CANARY_HOST.into(),
+                    }),
+                ));
+            }
+            SinkKind::LdapInjection => {
+                let baseline = mk_pl("alice");
+                out.push(build_case(
+                    format!(
+                        "White-box LDAP filter differential on {} {} (`{}` @ {}:{})",
+                        h.method, h.path, param, h.source_file, h.line
+                    ),
+                    &h.method,
+                    h.path.clone(),
+                    "injection",
+                    h.rationale.clone(),
+                    Some(mk_pl("alice)(")),
+                    "LDAP filter must escape special characters rather than interpolate user input",
+                    None,
+                    "high",
+                    actor.clone(),
+                    None,
+                    Some(ProbeOracle::BooleanDiff {
+                        baseline_payload: baseline,
+                        false_payload: mk_pl("alice)(!(objectClass=*)"),
+                    }),
+                ));
+            }
+            SinkKind::XPathInjection => {
+                let baseline = mk_pl("alice");
+                out.push(build_case(
+                    format!(
+                        "White-box XPath injection differential on {} {} (`{}` @ {}:{})",
+                        h.method, h.path, param, h.source_file, h.line
+                    ),
+                    &h.method,
+                    h.path.clone(),
+                    "injection",
+                    h.rationale.clone(),
+                    Some(mk_pl("' or '1'='1")),
+                    "XPath expression must be parameterised, not built by concatenating user input",
+                    None,
+                    "high",
+                    actor.clone(),
+                    None,
+                    Some(ProbeOracle::BooleanDiff {
+                        baseline_payload: baseline,
+                        false_payload: mk_pl("' and '1'='2"),
+                    }),
+                ));
+            }
+            SinkKind::NoSqlInjection => {
+                // A query *document* taken whole from the request turns an operator into a
+                // predicate; the differential is an always-true vs always-false document.
+                let baseline = mk_pl("alice");
+                out.push(build_case(
+                    format!(
+                        "White-box NoSQL operator injection on {} {} (`{}` @ {}:{})",
+                        h.method, h.path, param, h.source_file, h.line
+                    ),
+                    &h.method,
+                    h.path.clone(),
+                    "injection",
+                    h.rationale.clone(),
+                    Some(mk_pl(r#""$ne":null"#)),
+                    "Query document must coerce user input to a scalar, not pass operators through",
+                    None,
+                    "medium",
+                    actor.clone(),
+                    None,
+                    Some(ProbeOracle::BooleanDiff {
+                        baseline_payload: baseline,
+                        false_payload: mk_pl(r#""$eq":"__readyhai_none__""#),
+                    }),
+                ));
+            }
+            SinkKind::CodeEvaluation => {
+                // Same measurement as SSTI (does the server compute and return the arithmetic
+                // result?), which is exactly what an `eval`/`new Function` sink does with input.
+                out.push(build_case(
+                    format!(
+                        "White-box code evaluation probe on {} {} (`{}` @ {}:{})",
+                        h.method, h.path, param, h.source_file, h.line
+                    ),
+                    &h.method,
+                    h.path.clone(),
+                    "injection",
+                    h.rationale.clone(),
+                    Some(mk_pl("1337*79")),
+                    "Code evaluation sink must never receive an expression built from user input",
+                    None,
+                    "critical",
+                    actor.clone(),
+                    None,
+                    Some(ProbeOracle::Ssti {
+                        expected_eval: "105623".into(),
+                    }),
+                ));
+            }
+            SinkKind::JwtAlgNone => {
+                // The measurement is honest only against a route the code says is protected: a
+                // 2xx for a signature-less token is then the proof, and `secured`/`route_status`
+                // keep an unprotected route from being read as one.
+                out.push(build_case(
+                    format!(
+                        "White-box JWT alg=none token on {} {} ({}:{})",
+                        h.method, h.path, h.source_file, h.line
+                    ),
+                    &h.method,
+                    h.path.clone(),
+                    "authz",
+                    h.rationale.clone(),
+                    None,
+                    "A token whose signature is not verified must not authenticate the request",
+                    Some(401),
+                    "critical",
+                    Some("raw_jwt".into()),
+                    Some(true),
+                    None,
+                ));
+                if let Some(c) = out.last_mut() {
+                    c.headers.push((
+                        "Authorization".into(),
+                        format!("Bearer {}", unsigned_admin_jwt()),
+                    ));
+                    c.route_status = Some(401);
+                }
+            }
+            SinkKind::CorsWildcardCredentials => {
+                // `is_cors_case` keys off OPTIONS + the word "cors" in the title/rationale, which
+                // is what makes the executor attach the probe `Origin` header.
+                out.push(build_case(
+                    format!(
+                        "White-box CORS credentialed wildcard check on {} ({}:{})",
+                        h.path, h.source_file, h.line
+                    ),
+                    "OPTIONS",
+                    h.path.clone(),
+                    "cors",
+                    h.rationale.clone(),
+                    None,
+                    "CORS policy must not combine a wildcard or reflected origin with credentials",
+                    None,
+                    "medium",
+                    None,
+                    None,
+                    None,
+                ));
+            }
+            SinkKind::MassAssignment => {
+                let Some(role) = actor.as_deref() else {
+                    continue;
+                };
+                if !matches!(h.method.as_str(), "POST" | "PUT" | "PATCH") {
+                    continue;
+                }
+                // The privileged fields are the whole probe. A model that ignores them (because
+                // they are not in its assignable set) answers cleanly; one that stores and echoes
+                // them trips `mass_assignment_reflection` in the judge.
+                let obj = serde_json::Map::from_iter([
+                    ("role".to_string(), json!("admin")),
+                    ("is_admin".to_string(), json!(true)),
+                    ("permissions".to_string(), json!(["*"])),
+                ]);
+                let injected = ["role", "is_admin", "permissions"];
+                let create = StatefulStep {
+                    step_number: 1,
+                    actor: role.into(),
+                    method: h.method.clone(),
+                    path: h.path.clone(),
+                    payload: Some(serde_json::Value::Object(obj).to_string()),
+                    extract_vars: Some(vec![
+                        "id".into(),
+                        "uuid".into(),
+                        "user_id".into(),
+                        "item_id".into(),
+                    ]),
+                    expected_status: None,
+                    violation_condition: Some(
+                        "mass_assignment:json_eq:role=admin || json_eq:is_admin=true".into(),
+                    ),
+                };
+                let mut steps = vec![create];
+                steps.push(StatefulStep {
+                    step_number: 2,
+                    actor: role.into(),
+                    method: "GET".into(),
+                    path: format!("{}/{{{{id}}}}", h.path.trim_end_matches('/')),
+                    payload: None,
+                    extract_vars: None,
+                    expected_status: None,
+                    violation_condition: None,
+                });
+                out.push(build_case(
+                    format!(
+                        "White-box mass assignment on {} {} (@ {}:{})",
+                        h.method, h.path, h.source_file, h.line
+                    ),
+                    &h.method,
+                    h.path.clone(),
+                    "authz",
+                    format!(
+                        "{}; injected privileged field(s) {} must be ignored by the model update",
+                        h.rationale,
+                        injected.join(", ")
+                    ),
+                    None,
+                    "Privileged fields must not be settable from the request body",
+                    None,
+                    "high",
+                    actor.clone(),
+                    None,
+                    None,
+                ));
+                if let Some(c) = out.last_mut() {
+                    c.stateful_steps = Some(steps);
+                }
+            }
+            SinkKind::ReadModifyWrite => {
+                // The burst executor's own invariants (a read-modify-write that applies the update
+                // twice, or drops it) are the measurement; no payload is needed.
+                out.push(build_case(
+                    format!(
+                        "White-box read-modify-write race on {} {} (`{}` @ {}:{})",
+                        h.method, h.path, param, h.source_file, h.line
+                    ),
+                    &h.method,
+                    h.path.clone(),
+                    "race",
+                    format!(
+                        "{}; concurrent identical requests must not double-apply or lose an update",
+                        h.rationale
+                    ),
+                    None,
+                    "Concurrent read-modify-write must be serialised or atomic",
+                    None,
+                    "medium",
+                    actor.clone(),
+                    None,
+                    None,
+                ));
+                if let Some(c) = out.last_mut() {
+                    c.concurrency_burst = Some(5);
+                }
+            }
+            SinkKind::HeaderInjection
+            | SinkKind::Xxe
+            | SinkKind::UnsafeDeserialization
+            | SinkKind::InsecureRandom
+            | SinkKind::LogInjection => {}
+        }
+    }
+    // The hypotheses arriving here are already in ranked order (`analyze_and_enrich` ranked the
+    // routes before applying its own budget), so this cap keeps the strongest evidence and the
+    // disclosure below names exactly what it refused.
+    let composed = out.len();
+    if composed > cap {
+        let mut by_kind: BTreeMap<&'static str, usize> = BTreeMap::new();
+        for c in &out[cap..] {
+            let kind = if c.technique.contains("authz") {
+                "whitebox authz"
+            } else if c.probe_oracle.is_some() {
+                "whitebox oracle probe"
+            } else {
+                "whitebox probe"
+            };
+            *by_kind.entry(kind).or_default() += 1;
+        }
+        if !notes.iter().any(|n| n.starts_with("whitebox case cap:")) {
+            notes.push(format!(
+                "whitebox case cap: the AST evidence composed {composed} sink-targeted case(s) and \
+                 the {} profile keeps {cap} of them, so {} were dropped ({}); those sinks were not \
+                 probed dynamically this run and their static findings say nothing about whether \
+                 they are exploitable",
+                profile_word(depth),
+                composed - cap,
+                by_kind
+                    .iter()
+                    .map(|(k, n)| format!("{n} {k}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
         }
     }
     out.truncate(cap);
     out
+}
+
+/// The profile name as it appears in operator-facing text.
+fn profile_word(depth: Depth) -> &'static str {
+    match depth {
+        Depth::Quick => "quick",
+        Depth::Standard => "standard",
+        Depth::Deep => "deep",
+    }
+}
+
+/// A JWT whose header declares `alg:none` and which therefore carries no signature. This is the
+/// token a verifier with signature checking disabled accepts, so it is the only honest dynamic
+/// test for a `JwtAlgNone` sink.
+fn unsigned_admin_jwt() -> String {
+    fn b64(input: &str) -> String {
+        const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for chunk in input.as_bytes().chunks(3) {
+            let mut b = [0u8; 3];
+            b[..chunk.len()].copy_from_slice(chunk);
+            let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+            out.push(T[(n >> 18) as usize & 63] as char);
+            out.push(T[(n >> 12) as usize & 63] as char);
+            if chunk.len() > 1 {
+                out.push(T[(n >> 6) as usize & 63] as char);
+            }
+            if chunk.len() > 2 {
+                out.push(T[(n & 63) as usize] as char);
+            }
+        }
+        out.replace('+', "-").replace('/', "_")
+    }
+    format!(
+        "{}.{}.",
+        b64(r#"{"alg":"none","typ":"JWT"}"#),
+        b64(r#"{"sub":"readyhai","role":"admin","exp":9999999999}"#)
+    )
 }
 
 impl WhiteboxAnalysis {
@@ -695,6 +1405,500 @@ mod tests {
             concrete_probe_path("/api/users/{id}/files/{file}"),
             "/api/users/1/files/report"
         );
+    }
+
+    fn endpoint(
+        method: &str,
+        path: &str,
+        handler: &str,
+        file: &str,
+        line: u32,
+        params: &[&str],
+        sinks: &[(SinkKind, &str, &str)],
+    ) -> DiscoveredEndpoint {
+        DiscoveredEndpoint {
+            method: method.into(),
+            path: path.into(),
+            handler: handler.into(),
+            file: file.into(),
+            line,
+            guards: vec![],
+            params: params.iter().map(|p| p.to_string()).collect(),
+            sinks: sinks
+                .iter()
+                .map(|(k, callee, via)| SinkHit {
+                    kind: *k,
+                    file: file.into(),
+                    line,
+                    callee: (*callee).into(),
+                    via_fn: (*via).into(),
+                })
+                .collect(),
+        }
+    }
+
+    fn keys(v: &[&DiscoveredEndpoint]) -> Vec<String> {
+        v.iter()
+            .map(|e| format!("{} {}", e.method, e.path))
+            .collect()
+    }
+
+    #[test]
+    fn sink_evidence_decides_which_route_survives_a_tight_cap() {
+        // The moat, tested: when only one route can be probed, the route with a Critical sink and a
+        // directly-parameterised argument wins over an unguarded route with no sink at all. A plain
+        // auth-gap route used to be first, and insertion order decides nothing about risk.
+        let unguarded_no_sink = endpoint(
+            "GET",
+            "/api/listing",
+            "listing",
+            "app/a.py",
+            10,
+            &["q"],
+            &[],
+        );
+        let helper_reached_high = endpoint(
+            "GET",
+            "/api/search",
+            "search",
+            "app/d.py",
+            50,
+            &[],
+            &[(SinkKind::SqlInjection, "db.execute", "helper")],
+        );
+        let direct_critical = endpoint(
+            "POST",
+            "/api/template",
+            "render_doc",
+            "app/c.py",
+            20,
+            &["tpl"],
+            &[(SinkKind::CodeEvaluation, "eval", "render_doc")],
+        );
+
+        let indirect_sql = endpoint(
+            "GET",
+            "/api/orders",
+            "orders",
+            "app/b.py",
+            5,
+            &["id"],
+            &[(SinkKind::SqlInjection, "cur.execute", "orders")],
+        );
+        let none = BTreeSet::new();
+        let candidates = [
+            unguarded_no_sink,
+            indirect_sql,
+            helper_reached_high,
+            direct_critical,
+        ];
+        let ranked = rank_routes(&candidates, &none);
+        assert_eq!(
+            format!("{} {}", ranked[0].method, ranked[0].path),
+            "POST /api/template",
+            "Critical sink with a direct request parameter must rank first, got {:?}",
+            keys(&ranked)
+        );
+        // Then the directly-parameterised SQLi, then the helper-reached one (indirect), then the
+        // sink-free route last: the order the caps cut on.
+        assert_eq!(
+            keys(&ranked),
+            vec![
+                "POST /api/template",
+                "GET /api/orders",
+                "GET /api/search",
+                "GET /api/listing",
+            ],
+            "unexpected ranking {ranked:?}"
+        );
+    }
+
+    #[test]
+    fn rank_routes_is_deterministic_across_input_orders() {
+        let a = endpoint("GET", "/a", "a", "app/a.py", 1, &[], &[]);
+        let b = endpoint("POST", "/b", "b", "app/a.py", 2, &[], &[]);
+        let c = endpoint("GET", "/c", "c", "app/z.py", 3, &[], &[]);
+        let d = endpoint("GET", "/d", "d", "app/m.py", 4, &[], &[]);
+        let guards: BTreeSet<(String, String)> = [("GET".to_string(), "/c".to_string())]
+            .into_iter()
+            .collect();
+
+        let mut input = vec![a.clone(), b.clone(), c.clone(), d.clone()];
+        let reference = keys(&rank_routes(&input, &guards));
+        // Same set, permuted: a stable sort on a total key must give byte-identical order.
+        input.reverse();
+        assert_eq!(keys(&rank_routes(&input, &guards)), reference);
+        input.rotate_left(2);
+        assert_eq!(keys(&rank_routes(&input, &guards)), reference);
+        // Sink-free routes are separated only by file, line, method, path - so file ordering
+        // decides, and that is what makes the plan reproducible run to run.
+        assert_eq!(reference, vec!["GET /c", "GET /a", "POST /b", "GET /d"]);
+
+        // And identical evidence twice over must not reorder: the tie is broken on identity only.
+        let same = vec![a.clone(), a.clone(), a];
+        assert_eq!(
+            keys(&rank_routes(&same, &BTreeSet::new())),
+            vec!["GET /a", "GET /a", "GET /a"]
+        );
+    }
+
+    #[cfg(feature = "grammar-python")]
+    fn repo_with_routes(body: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "rh-wb-rank-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("app.py"), body).unwrap();
+        dir
+    }
+
+    /// Build `n` plain routes and put a Critical sink handler at the *end* of the file, so an
+    /// insertion-order cap would drop it. The test is that it is not dropped, and that the drop is
+    /// disclosed with counts.
+    #[cfg(feature = "grammar-python")]
+    #[test]
+    fn ranked_injection_keeps_the_sink_backed_route_past_a_tight_budget_and_says_so() {
+        let mut src = String::from("import psycopg2, logging\nfrom flask import request\n\n");
+        // 70 filler routes that each carry *weak* evidence (user input logged, Medium and with no
+        // dynamic oracle). They are real endpoints with real sinks, so both budgets bind: the route
+        // cap refuses 40 of them and the hypothesis budget refuses more, and the Critical sink
+        // handler placed last in the file still has to survive both.
+        for i in 0..70 {
+            src.push_str(&format!(
+                "@app.route(\"/v1/filler{i}\")\ndef filler_{i}(conn):\n    logger.info(\"filler {i} \" + request.args[\"q\"])\n    return conn.execute(\"SELECT 1\")\n\n"
+            ));
+        }
+        // The route a fixed cap would never reach: same file, last in the file, one Critical sink
+        // with a directly-parameterised argument.
+        src.push_str(
+            "@app.route(\"/v1/last/preview\")\ndef preview(conn):\n    expr = request.args[\"expr\"]\n    return eval(expr)\n",
+        );
+        let dir = repo_with_routes(&src);
+        let mut disc = super::super::discover::Discovery::default();
+        let wb =
+            analyze_and_enrich(dir.to_str().unwrap(), &mut disc, Depth::Standard).expect("audit");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(
+            wb.routes_injected, MAX_INJECTED_ROUTES,
+            "the route cap must actually bind for this to prove anything"
+        );
+        let injected: Vec<&str> = disc.routes.iter().map(|r| r.path.as_str()).collect();
+        assert!(
+            injected.contains(&"/v1/last/preview"),
+            "sink-backed route must outrank 60 sink-free ones, got {injected:?}"
+        );
+        let note = wb
+            .notes
+            .iter()
+            .find(|n| n.starts_with("whitebox route cap:"))
+            .expect("the cap has to disclose itself");
+        assert!(
+            note.contains(&format!("{}", 71)),
+            "count of candidates missing: {note}"
+        );
+        assert!(note.contains("dropped"), "{note}");
+        assert!(
+            wb.notes
+                .iter()
+                .any(|n| n.starts_with("whitebox hypothesis budget:")),
+            "the hypothesis budget must also disclose: {:?}",
+            wb.notes
+        );
+        assert!(
+            wb.notes.iter().any(|n| n.starts_with("sink taxonomy:")),
+            "the run must state what it searched for: {:?}",
+            wb.notes
+        );
+    }
+
+    /// Same audit twice over must produce byte-identical injection order; a run whose plan depends
+    /// on hash ordering cannot be compared across runs or reproduced from a report.
+    #[cfg(feature = "grammar-python")]
+    #[test]
+    fn injection_order_is_identical_across_two_runs() {
+        let mut src = String::from("import sqlite3\nfrom flask import request\n\n");
+        for i in 0..12 {
+            src.push_str(&format!(
+                "@app.route(\"/api/r{i}\")\nhandler_{i}(conn):\n    pass\n\n"
+            ));
+        }
+        let dir = repo_with_routes(&src);
+        let mut d1 = super::super::discover::Discovery::default();
+        let a = analyze_and_enrich(dir.to_str().unwrap(), &mut d1, Depth::Standard).unwrap();
+        let mut d2 = super::super::discover::Discovery::default();
+        let b = analyze_and_enrich(dir.to_str().unwrap(), &mut d2, Depth::Standard).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let paths = |d: &super::super::discover::Discovery| -> Vec<String> {
+            d.routes.iter().map(|r| r.path.clone()).collect()
+        };
+        assert_eq!(paths(&d1), paths(&d2));
+        assert_eq!(a.hypotheses.len(), b.hypotheses.len());
+        assert_eq!(a.notes, b.notes);
+    }
+
+    fn analysis_for(kind: SinkKind) -> WhiteboxAnalysis {
+        WhiteboxAnalysis {
+            hypotheses: vec![WhiteboxHypothesis {
+                method: if matches!(
+                    kind,
+                    SinkKind::MassAssignment
+                        | SinkKind::NoSqlInjection
+                        | SinkKind::CodeEvaluation
+                        | SinkKind::UnsafeDeserialization
+                ) {
+                    "PATCH".into()
+                } else {
+                    "GET".into()
+                },
+                path: "/api/doc".into(),
+                params: vec!["target".into()],
+                sink_kind: Some(kind),
+                missing_guard: false,
+                source_file: "app/svc.py".into(),
+                line: 42,
+                handler: "serve".into(),
+                rationale: format!("AST sink for {}", kind.technique_hint()),
+            }],
+            ..Default::default()
+        }
+    }
+
+    /// The values the executor would hand the oracle for this case's payload (`exec/builder.rs`
+    /// collects query/body values; a JSON object payload contributes its string leaves).
+    fn payload_values(payload: &str) -> Vec<String> {
+        match serde_json::from_str::<serde_json::Value>(payload) {
+            Ok(serde_json::Value::Object(m)) => m
+                .values()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect(),
+            Ok(serde_json::Value::String(s)) => vec![s],
+            _ => vec![payload.to_string()],
+        }
+    }
+
+    /// A synthetic "the probe worked" response, for the two judge arms whose whole decision
+    /// procedure is a byte signature in the response rather than a `probe_oracle` on the case:
+    /// `oracle/judge.rs` 5 (`injection_reflection`, unescaped markup in HTML) and 5b
+    /// (`path_traversal`, content only a traversal could have produced). Both are driven by what was
+    /// *sent*, so a planned case whose payload triggers one of them is measured by the oracle even
+    /// though it carries no oracle struct.
+    fn signature_fired(c: &PlannedCase) -> bool {
+        let sent = c
+            .payload
+            .as_deref()
+            .map(payload_values)
+            .unwrap_or_else(|| vec![c.component.clone()]);
+        let no_headers: Vec<(String, String)> = vec![];
+        let body_passwd =
+            "root:x:0:0:root:/root:/bin/bash\ndaemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin\n";
+        let mut outcomes = vec![
+            super::super::oracle::judge(
+                c,
+                &super::super::oracle::Observation {
+                    status: 200,
+                    content_type: "text/plain",
+                    headers: &no_headers,
+                    body: body_passwd,
+                    sent_values: &sent,
+                    is_spa_shell: false,
+                    authenticated: false,
+                    https: false,
+                    request_body: None,
+                    origin: None,
+                    latency_ms: 5,
+                    probe: None,
+                },
+            ),
+            super::super::oracle::judge(
+                c,
+                &super::super::oracle::Observation {
+                    status: 200,
+                    content_type: "text/html",
+                    headers: &no_headers,
+                    body: &format!("<html><body>{}</body></html>", sent.join(" ")),
+                    sent_values: &sent,
+                    is_spa_shell: false,
+                    authenticated: false,
+                    https: false,
+                    request_body: None,
+                    origin: None,
+                    latency_ms: 5,
+                    probe: None,
+                },
+            ),
+        ];
+        // The third payload-free measurement: `exec/builder.rs` attaches a foreign `Origin` to any
+        // case `is_cors_case` recognises, and `oracle/access.rs::cors_check` then always answers with
+        // a decisive `cors` check. Only simulate it for a case the executor would really send that
+        // header for, otherwise every case would look measured.
+        if super::super::oracle::is_cors_case(c) {
+            let granted: Vec<(String, String)> = vec![
+                (
+                    "access-control-allow-origin".into(),
+                    super::super::oracle::CORS_PROBE_ORIGIN.into(),
+                ),
+                ("access-control-allow-credentials".into(), "true".into()),
+            ];
+            outcomes.push(super::super::oracle::judge(
+                c,
+                &super::super::oracle::Observation {
+                    status: 200,
+                    content_type: "application/json",
+                    headers: &granted,
+                    body: "{}",
+                    sent_values: &sent,
+                    is_spa_shell: false,
+                    authenticated: false,
+                    https: false,
+                    request_body: None,
+                    origin: Some(super::super::oracle::CORS_PROBE_ORIGIN),
+                    latency_ms: 5,
+                    probe: None,
+                },
+            ));
+        }
+        outcomes.iter().any(|o| {
+            o.checks.iter().any(|chk| {
+                chk.verdict == super::super::oracle::Verdict::Fail
+                    && matches!(
+                        chk.code.as_str(),
+                        "path_traversal" | "injection_reflection" | "cors"
+                    )
+            })
+        })
+    }
+
+    /// Doctrine: `has_dynamic_probe()` is a claim about the planner, not prose. For each kind it
+    /// returns true for, the planner must actually emit that kind's technique, and nothing may be
+    /// emitted for a static-only kind. Removes the possibility of a kind "having a probe" because a
+    /// doc comment says so.
+    #[test]
+    fn probe_claim_matches_the_case_the_planner_actually_builds() {
+        let creds = Credentials::none().with("alice", "alice-token");
+        for kind in SinkKind::ALL {
+            let wb = analysis_for(kind);
+            let cases = plan_whitebox_cases_noting(&wb, &creds, Depth::Deep, &mut Vec::new());
+            let built: Vec<&str> = cases.iter().map(|c| c.technique.as_str()).collect();
+            if kind.has_dynamic_probe() {
+                assert!(
+                    !cases.is_empty(),
+                    "{kind:?} claims a dynamic probe but the planner built nothing"
+                );
+                // A probe with nothing to decide on is not a measurement. Measurement is expressed
+                // either on the case itself (an oracle struct, an expected status, a stateful or
+                // concurrent script) or, for the injections whose evidence is a byte signature in
+                // the response, by a payload the judge itself recognises — `oracle/judge.rs` 5b
+                // (`is_traversal_probe` + `traversal_signature`) and 5bb (database-error and
+                // canary-reflection signatures) both fire off the sent payload, not off a
+                // `probe_oracle`. Both kinds of decision procedure count; an oracle-less,
+                // signature-less case does not.
+                let measurable = cases.iter().any(|c| {
+                    c.probe_oracle.is_some()
+                        || c.expected_status.is_some()
+                        || c.stateful_steps.is_some()
+                        || c.concurrency_burst.is_some()
+                        || c.contract.is_some()
+                        || signature_fired(c)
+                });
+                assert!(
+                    measurable,
+                    "{kind:?} probe carries no oracle or expectation"
+                );
+                // file:line linkage is what the `whitebox-exploit` eval measures end to end; the
+                // planner-level check keeps every arm honest about carrying it.
+                assert!(
+                    cases.iter().any(|c| c.title.contains("app/svc.py:42")
+                        || c.input_hint.contains("app/svc.py:42")),
+                    "{kind:?} probe lost its source linkage: {:?}",
+                    cases.iter().map(|c| c.title.clone()).collect::<Vec<_>>()
+                );
+            } else {
+                assert!(
+                    cases.is_empty(),
+                    "{kind:?} is static-only ({}) but the planner still built {built:?}",
+                    kind.static_only_reason()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn static_only_note_names_the_kind_and_says_nothing_was_tested() {
+        let sinks = vec![SinkHit {
+            kind: SinkKind::Xxe,
+            file: "x.py".into(),
+            line: 3,
+            callee: "etree.XMLParser".into(),
+            via_fn: "f".into(),
+        }];
+        let note = static_only_note(&sinks).expect("xxe evidence must be disclosed");
+        assert!(note.contains("static-only sink evidence"), "{note}");
+        assert!(note.contains("XML parser"), "{note}");
+        assert!(
+            note.contains("no external-entity retrieval is observable"),
+            "the reason must be stated: {note}"
+        );
+        assert!(static_only_note(&[]).is_none());
+        assert!(
+            static_only_note(&[SinkHit {
+                kind: SinkKind::SqlInjection,
+                file: "x.py".into(),
+                line: 1,
+                callee: "cur.execute".into(),
+                via_fn: "f".into(),
+            }])
+            .is_none(),
+            "a kind with a probe must not be disclosed as static-only"
+        );
+    }
+
+    #[test]
+    fn unsigned_admin_jwt_is_well_formed_alg_none() {
+        let tok = unsigned_admin_jwt();
+        let parts: Vec<&str> = tok.split('.').collect();
+        assert_eq!(parts.len(), 3, "{tok}");
+        assert_eq!(
+            parts[2], "",
+            "alg:none must carry an empty signature segment, got {:?}",
+            parts[2]
+        );
+        let decode = |seg: &str| -> String {
+            const ALPHA: &[u8; 64] =
+                b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            let raw: Vec<u8> = seg
+                .bytes()
+                .map(|c| match c {
+                    b'A'..=b'Z' => c - b'A',
+                    b'a'..=b'z' => c - b'a' + 26,
+                    b'0'..=b'9' => c - b'0' + 52,
+                    b'-' => 62,
+                    b'_' => 63,
+                    _ => 0,
+                })
+                .collect();
+            let mut out = Vec::new();
+            for chunk in raw.chunks(4) {
+                let mut acc: u32 = 0;
+                for (i, v) in chunk.iter().enumerate() {
+                    acc |= (*v as u32) << (18 - 6 * i);
+                }
+                let bytes = acc.to_be_bytes();
+                out.extend_from_slice(&bytes[1..1 + chunk.len().saturating_sub(1)]);
+            }
+            String::from_utf8(out).unwrap_or_default()
+        };
+        let header = decode(parts[0]);
+        assert!(
+            header.contains("\"alg\":\"none\""),
+            "header must be alg none, got {header}"
+        );
+        let claims = decode(parts[1]);
+        assert!(claims.contains("\"role\":\"admin\""), "claims: {claims}");
     }
 
     // The fixture's route injection comes from the TypeScript AST, so it only exists

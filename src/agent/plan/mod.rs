@@ -189,7 +189,9 @@ pub fn plan_cases_remembered_with_whitebox(
         cases.extend(super::attacks::bopla::plan_bopla_attacks(d, creds, depth));
         cases.extend(super::attacks::logic::plan_logic_attacks(d, creds, depth));
         if let Some(wb) = whitebox {
-            cases.extend(super::whitebox::plan_whitebox_cases(wb, creds, depth));
+            cases.extend(super::whitebox::plan_whitebox_cases_noting(
+                wb, creds, depth, &mut notes,
+            ));
         }
     }
     if let Some(instr) = instructions {

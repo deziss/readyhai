@@ -124,6 +124,14 @@ impl Lang {
     }
 }
 
+/// The classes of sink the AST detectors recognise.
+///
+/// A kind exists here only if some language analyzer has a matcher that can actually
+/// produce a [`SinkHit`] for it, pinned by a test on real source. Nothing is listed "for
+/// coverage": an unmatchable kind would let the tool claim it examined a bug class it
+/// never looked at. Whether a kind also drives a *dynamic* probe is a separate question,
+/// answered per kind in `crate::agent::whitebox`; kinds with no sound probe are reported
+/// as static-only evidence, never as tested negatives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum SinkKind {
     SqlInjection,
@@ -131,6 +139,40 @@ pub enum SinkKind {
     Ssrf,
     PathTraversal,
     ServerSideTemplate,
+    /// User data reaching an output sink: `echo`/`print`, `res.send(req.query.x)`,
+    /// `el.innerHTML = …`.
+    Xss,
+    /// User data becoming a redirect target: `redirect(req.query.next)`,
+    /// `res.writeHead(302, {Location: …})`.
+    OpenRedirect,
+    /// User data reaching a response-header setter: `res.setHeader`, PHP `header()`.
+    HeaderInjection,
+    /// User data interpolated into an LDAP filter.
+    LdapInjection,
+    /// User data interpolated into an XPath expression.
+    XPathInjection,
+    /// A whole request payload used as a query document (`db.find(req.body)`, `$where`).
+    NoSqlInjection,
+    /// An XML parser constructed with external-entity processing left on.
+    Xxe,
+    /// A deserialiser that can execute attacker-controlled types: `pickle.loads`,
+    /// `yaml.load`, `ObjectInputStream`, PHP `unserialize`.
+    UnsafeDeserialization,
+    /// An interpreter fed attacker-controlled code: `eval`, `exec`, `new Function`,
+    /// `vm.runInContext`.
+    CodeEvaluation,
+    /// A non-cryptographic RNG used to build a token, password, key or nonce.
+    InsecureRandom,
+    /// A JWT verify/decode call with signature verification switched off.
+    JwtAlgNone,
+    /// A CORS policy granting a wildcard (or reflected) origin together with credentials.
+    CorsWildcardCredentials,
+    /// Unsanitised user input written into a log line (log forging).
+    LogInjection,
+    /// A whole request payload object copied into a model or document update.
+    MassAssignment,
+    /// A counter or balance read and written back with no lock or atomic operator (TOCTOU).
+    ReadModifyWrite,
 }
 
 impl SinkKind {
@@ -141,16 +183,49 @@ impl SinkKind {
             SinkKind::Ssrf => "security.taint.ssrf",
             SinkKind::PathTraversal => "security.taint.path_traversal",
             SinkKind::ServerSideTemplate => "security.taint.ssti",
+            SinkKind::Xss => "security.taint.xss",
+            SinkKind::OpenRedirect => "security.taint.open_redirect",
+            SinkKind::HeaderInjection => "security.taint.header_injection",
+            SinkKind::LdapInjection => "security.taint.ldap_injection",
+            SinkKind::XPathInjection => "security.taint.xpath_injection",
+            SinkKind::NoSqlInjection => "security.taint.nosql_injection",
+            SinkKind::Xxe => "security.config.xxe",
+            SinkKind::UnsafeDeserialization => "security.taint.deserialization",
+            SinkKind::CodeEvaluation => "security.taint.code_evaluation",
+            SinkKind::InsecureRandom => "security.config.insecure_random",
+            SinkKind::JwtAlgNone => "security.config.jwt_alg_none",
+            SinkKind::CorsWildcardCredentials => "security.config.cors_wildcard_credentials",
+            SinkKind::LogInjection => "security.taint.log_injection",
+            SinkKind::MassAssignment => "security.taint.mass_assignment",
+            SinkKind::ReadModifyWrite => "security.pattern.read_modify_write",
         }
     }
 
     pub fn severity(self) -> Severity {
         match self {
-            SinkKind::CommandExec => Severity::Critical,
+            SinkKind::CommandExec
+            | SinkKind::UnsafeDeserialization
+            | SinkKind::CodeEvaluation
+            | SinkKind::Xxe => Severity::Critical,
             SinkKind::SqlInjection
             | SinkKind::Ssrf
             | SinkKind::PathTraversal
-            | SinkKind::ServerSideTemplate => Severity::High,
+            | SinkKind::ServerSideTemplate
+            | SinkKind::Xss
+            | SinkKind::LdapInjection
+            | SinkKind::XPathInjection
+            | SinkKind::JwtAlgNone => Severity::High,
+            SinkKind::OpenRedirect
+            | SinkKind::HeaderInjection
+            | SinkKind::NoSqlInjection
+            | SinkKind::CorsWildcardCredentials
+            | SinkKind::MassAssignment => Severity::Medium,
+            // Weak RNG is only exploitable when the value is a secret, and the matcher
+            // cannot see how the caller uses it: Medium states the certainty of the
+            // evidence, not the worst-case story.
+            SinkKind::InsecureRandom | SinkKind::LogInjection | SinkKind::ReadModifyWrite => {
+                Severity::Medium
+            }
         }
     }
 
@@ -161,6 +236,21 @@ impl SinkKind {
             SinkKind::Ssrf => "server-side HTTP request to dynamic URL",
             SinkKind::PathTraversal => "filesystem access with dynamic path",
             SinkKind::ServerSideTemplate => "template rendering with dynamic input",
+            SinkKind::Xss => "user input written to a response or DOM output sink",
+            SinkKind::OpenRedirect => "redirect target taken from user input",
+            SinkKind::HeaderInjection => "response header value taken from user input",
+            SinkKind::LdapInjection => "LDAP filter built from user input",
+            SinkKind::XPathInjection => "XPath expression built from user input",
+            SinkKind::NoSqlInjection => "query document taken whole from user input",
+            SinkKind::Xxe => "XML parser without external-entity protection",
+            SinkKind::UnsafeDeserialization => "deserialisation of untrusted bytes",
+            SinkKind::CodeEvaluation => "code evaluation of dynamic input",
+            SinkKind::InsecureRandom => "non-cryptographic RNG used for a secret",
+            SinkKind::JwtAlgNone => "JWT signature verification disabled",
+            SinkKind::CorsWildcardCredentials => "wildcard CORS origin with credentials",
+            SinkKind::LogInjection => "user input written unescaped into a log",
+            SinkKind::MassAssignment => "request body copied whole into a model update",
+            SinkKind::ReadModifyWrite => "read-modify-write with no lock or atomic update",
         }
     }
 
@@ -171,8 +261,105 @@ impl SinkKind {
             SinkKind::Ssrf => "ssrf",
             SinkKind::PathTraversal => "traversal",
             SinkKind::ServerSideTemplate => "ssti",
+            SinkKind::Xss => "xss",
+            SinkKind::OpenRedirect => "redirect",
+            SinkKind::HeaderInjection => "header",
+            SinkKind::LdapInjection => "ldap",
+            SinkKind::XPathInjection => "xpath",
+            SinkKind::NoSqlInjection => "nosql",
+            SinkKind::Xxe => "xxe",
+            SinkKind::UnsafeDeserialization => "deser",
+            SinkKind::CodeEvaluation => "code",
+            SinkKind::InsecureRandom => "random",
+            SinkKind::JwtAlgNone => "jwt",
+            SinkKind::CorsWildcardCredentials => "cors",
+            SinkKind::LogInjection => "log",
+            SinkKind::MassAssignment => "mass_assign",
+            SinkKind::ReadModifyWrite => "race",
         }
     }
+
+    /// Whether a sink of this kind can be *measured* dynamically against a live target by
+    /// `crate::agent::whitebox`, or is only ever static evidence.
+    ///
+    /// This exists so reporting cannot drift into claiming a dynamic check that was never
+    /// built: a kind is `true` here only when a probe with a real oracle is wired for it.
+    pub fn has_dynamic_probe(self) -> bool {
+        matches!(
+            self,
+            SinkKind::SqlInjection
+                | SinkKind::CommandExec
+                | SinkKind::Ssrf
+                | SinkKind::PathTraversal
+                | SinkKind::ServerSideTemplate
+                | SinkKind::Xss
+                | SinkKind::OpenRedirect
+                | SinkKind::LdapInjection
+                | SinkKind::XPathInjection
+                | SinkKind::NoSqlInjection
+                | SinkKind::CodeEvaluation
+                | SinkKind::JwtAlgNone
+                | SinkKind::CorsWildcardCredentials
+                | SinkKind::MassAssignment
+                | SinkKind::ReadModifyWrite
+        )
+    }
+
+    /// Why a kind has no dynamic probe, for reporting. Empty for kinds that do have one.
+    ///
+    /// Naming the reason is what keeps a static-only kind from silently reading as "checked
+    /// and safe": the reader sees which measurement was impossible and why.
+    pub fn static_only_reason(self) -> &'static str {
+        match self {
+            // Batching header injection would need an oracle that diffs response headers for a
+            // value we split across them; none exists, so a probe would only measure "did it
+            // 5xx", which the generic server-error check already reports.
+            SinkKind::HeaderInjection => "no oracle inspects response headers for injected content",
+            // An external-entity reference cannot be measured through anything the HTTP oracle
+            // sees: a delay cannot be attributed to the parser, and a file read needs to guess
+            // the wrapper *and* that it is echoed. Claiming a clean negative from either would
+            // be a false capability, so XXE stays static evidence.
+            SinkKind::Xxe => "no external-entity retrieval is observable through the HTTP oracle",
+            // A 5xx from a deserialiser is a normal consequence of malformed bytes and says
+            // nothing about code execution; without a gadget-chain encoder there is no payload
+            // whose *absence* of effect would mean safe.
+            SinkKind::UnsafeDeserialization => {
+                "no sound dynamic consequence to measure without a gadget chain"
+            }
+            // Weak randomness is only a vulnerability if the value is a secret, which the AST
+            // cannot see; two samples could not distinguish a CSPRNG from `random.random()`.
+            SinkKind::InsecureRandom => {
+                "reachability (secret vs. non-secret use) is not observable from the AST"
+            }
+            // Log forging is only visible in the log sink itself, which the agent does not read.
+            SinkKind::LogInjection => "the log sink is outside what the HTTP oracle can observe",
+            _ => "",
+        }
+    }
+
+    /// Every kind, in a fixed order (used by reporting and by tests that iterate the taxonomy).
+    pub const ALL: [SinkKind; 20] = [
+        SinkKind::SqlInjection,
+        SinkKind::CommandExec,
+        SinkKind::Ssrf,
+        SinkKind::PathTraversal,
+        SinkKind::ServerSideTemplate,
+        SinkKind::Xss,
+        SinkKind::OpenRedirect,
+        SinkKind::HeaderInjection,
+        SinkKind::LdapInjection,
+        SinkKind::XPathInjection,
+        SinkKind::NoSqlInjection,
+        SinkKind::Xxe,
+        SinkKind::UnsafeDeserialization,
+        SinkKind::CodeEvaluation,
+        SinkKind::InsecureRandom,
+        SinkKind::JwtAlgNone,
+        SinkKind::CorsWildcardCredentials,
+        SinkKind::LogInjection,
+        SinkKind::MassAssignment,
+        SinkKind::ReadModifyWrite,
+    ];
 }
 
 #[derive(Debug, Clone)]
@@ -248,6 +435,51 @@ pub fn remediation_for(k: SinkKind) -> &'static str {
         }
         SinkKind::ServerSideTemplate => {
             "Render static template files with auto-escaping instead of compiling user strings as templates."
+        }
+        SinkKind::Xss => {
+            "Escape for the output context (HTML entity / attribute / JS escaping) and set Content-Type so untrusted text is never parsed as markup."
+        }
+        SinkKind::OpenRedirect => {
+            "Resolve redirects against an allowlist of known internal paths; never send a caller-supplied URL to the Location header."
+        }
+        SinkKind::HeaderInjection => {
+            "Reject CR/LF (and NUL) in any value used for a response header, or source the header from an allowlist of fixed strings."
+        }
+        SinkKind::LdapInjection => {
+            "Escape filter metacharacters per RFC 4515 or build filters with a library that parameterises values."
+        }
+        SinkKind::XPathInjection => {
+            "Use parameterised/bound XPath variables instead of concatenating values into the expression."
+        }
+        SinkKind::NoSqlInjection => {
+            "Coerce every query field to a scalar and pick allowlisted keys; never pass a request object straight to the driver."
+        }
+        SinkKind::Xxe => {
+            "Disable external entities, DTDs and network resolution on the XML parser before it parses untrusted data."
+        }
+        SinkKind::UnsafeDeserialization => {
+            "Deserialise data into a fixed schema (JSON into typed structs) instead of a polymorphic object stream."
+        }
+        SinkKind::CodeEvaluation => {
+            "Replace eval/exec/dynamic Function with an interpreter of the specific expression syntax you actually need, or a lookup table."
+        }
+        SinkKind::InsecureRandom => {
+            "Generate secrets from a cryptographically secure RNG (secrets.token_urlsafe, crypto/rand, crypto.randomBytes)."
+        }
+        SinkKind::JwtAlgNone => {
+            "Pin the accepted algorithm set on the verify/decode call and reject tokens whose header alg is not in it."
+        }
+        SinkKind::CorsWildcardCredentials => {
+            "Resolve the allowed origin from an allowlist and echo that exact value; never pair a wildcard or reflected origin with Access-Control-Allow-Credentials."
+        }
+        SinkKind::LogInjection => {
+            "Strip CR/LF and control characters from values before logging, or log structured fields instead of a formatted line."
+        }
+        SinkKind::MassAssignment => {
+            "Copy an explicit allowlist of fields into the model, or use DTO Input types instead of binding the payload object."
+        }
+        SinkKind::ReadModifyWrite => {
+            "Do the update in one atomic operation (UPDATE ... SET x = x + 1, a DB transaction with a row lock, or a compare-and-swap)."
         }
     }
 }

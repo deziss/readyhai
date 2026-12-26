@@ -182,3 +182,31 @@ pub fn is_sensitive_or_mutating_endpoint(ep: &DiscoveredEndpoint) -> bool {
     .iter()
     .any(|kw| p.contains(kw))
 }
+
+/// The first `max` named children of a node, skipping comments. Used by matchers that inspect an
+/// argument list without re-walking it.
+pub fn first_named_nodes(n: Node<'_>, max: usize) -> Vec<Node<'_>> {
+    let mut c = n.walk();
+    n.named_children(&mut c)
+        .filter(|ch| ch.kind() != "comment")
+        .take(max)
+        .collect()
+}
+
+/// Whether a node is an interpolated string (or concatenation) whose interpolated parts carry user
+/// data: `f"visit {req.args['u']}"`, `` `hi ${req.query.q}` ``, `"a" . $_GET['x']`.
+pub fn interpolation_is_dynamic(n: Node<'_>, src: &[u8], dynamic_vars: &BTreeSet<String>) -> bool {
+    match n.kind() {
+        "string" | "template_string" | "interpreted_string_literal" | "encapsed_string" => {
+            let mut c = n.walk();
+            n.named_children(&mut c).any(|ch| {
+                matches!(ch.kind(), "interpolation" | "template_substitution")
+                    && is_dynamic_expr(ch, src, dynamic_vars)
+            })
+        }
+        "binary_operator" | "binary_expression" | "concatenation" => {
+            is_dynamic_expr(n, src, dynamic_vars)
+        }
+        _ => false,
+    }
+}
