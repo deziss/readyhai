@@ -95,8 +95,10 @@ What is measured:
 So read the variable as "send more injection probes per run", not as "the pack payloads I added will
 reach this target". Whether a row reaches the wire depends on the parameters the target exposes and on
 the plan-wide case cap (`MAX_CASES`, 100 at deep) that injection competes with every other class for.
-The `injection budget:` note is the only trustworthy answer for a given target, because it reports the
-run's own arithmetic rather than this document's.
+The `injection budget:` note in a finished run's report is the only trustworthy answer for a given
+target, because it reports that run's own arithmetic rather than this document's. (It lives in the
+report: `--dry-run` prints a static preview without planning, and `eval` output carries check verdicts
+only, so verify against a real run report.)
 
 All of this is measured rather than assumed: the first version of this system let pack rows inherit
 the injection class's priority and two benchmark suites went red the same day — one lost a blind
