@@ -1633,7 +1633,10 @@ fn print_exploit_templates() {
 fn print_exploit_coverage(json: bool) -> anyhow::Result<u8> {
     let pack = agent::exploit::SkillPack::load(None);
     let audit = agent::exploit::coverage::audit(&pack);
-    let integrity = agent::exploit::coverage::ownership_problems();
+    let mut integrity = agent::exploit::coverage::ownership_problems();
+    // Not part of the taxonomy itself, but the same kind of lie: codes the detector compares
+    // against that no oracle outcome can ever carry.
+    integrity.extend(agent::exploit::coverage::oracle_vocabulary_warnings());
 
     if json {
         let value = serde_json::json!({

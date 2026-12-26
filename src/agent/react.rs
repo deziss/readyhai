@@ -106,7 +106,7 @@ pub fn detect_ooda_anomaly(r: &CaseExecutionResult) -> Option<OodaAnomaly> {
     let is_422 = status.is_some_and(|s| s == 422 || s == 400);
 
     // Canary reflection detection
-    let has_canary_oracle = has_fail_check(r, &["injection_reflection", "canary_reflection"]);
+    let has_canary_oracle = has_fail_check(r, &["injection_reflection"]);
     let has_canary_kw = low_ev.contains("canary")
         || low_body.contains("canary")
         || low_body.contains("rh-canary")
@@ -143,8 +143,13 @@ pub fn detect_ooda_anomaly(r: &CaseExecutionResult) -> Option<OodaAnomaly> {
         || ((is_500 || r.status == "FAIL") && has_ssti_kw)
         || low_body.contains("105623");
 
-    // SQL leak detection
-    let has_sql_oracle = has_fail_check(r, &["sqli", "sql_injection"]);
+    // SQL leak detection. There used to be an oracle arm here too, listing `sqli` and
+    // `sql_injection`; the judge has never emitted either code (a SQL error surfaces as
+    // `error_disclosure`/`server_error`, a working blind injection as `blind_boolean_injection`,
+    // which is labelled more precisely further down), so the whole term was `|| false` and the
+    // branch could never fire. It is deleted rather than renamed, and the test in
+    // `exploit::coverage::oracle_vocabulary_tests` fails if any un-emitted code returns.
+
     let sql_indicators = [
         "syntaxerror",
         "unterminated quoted string",
@@ -174,10 +179,10 @@ pub fn detect_ooda_anomaly(r: &CaseExecutionResult) -> Option<OodaAnomaly> {
         || sql_indicators
             .iter()
             .any(|ind| low_body.contains(ind) || low_ev.contains(ind) || low_fail.contains(ind));
-    let is_sql = has_sql_oracle || ((is_500 || r.status == "FAIL") && has_sql_kw);
+    let is_sql = (is_500 || r.status == "FAIL") && has_sql_kw;
 
     // AuthZ leak detection (403 authorization leak or created auth tokens)
-    let has_auth_oracle = has_fail_check(r, &["authz", "broken_auth"]);
+    let has_auth_oracle = has_fail_check(r, &["authz"]);
     let auth_indicators = [
         "role",
         "permission",
@@ -271,7 +276,6 @@ pub fn detect_ooda_anomaly(r: &CaseExecutionResult) -> Option<OodaAnomaly> {
             r,
             &[
                 "error_disclosure",
-                "stack_trace",
                 "server_error",
                 "injection_reflection",
                 "blind_boolean_injection",
