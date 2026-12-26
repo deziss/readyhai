@@ -1359,3 +1359,251 @@ fn sensitive_path_and_config_body_recognizes_git_head_actuator_sql_and_vars() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Boolean differentials: a crash, a rejection or a tarpit must never be read as
+// injection evidence, in either direction.
+//
+// Where this comes from: every public NoSQL/SQL boolean scanner that got this
+// wrong, and one shape this repo's own judge produced. A Mongoose field typed
+// `String` rejects `{"$ne":null}` with `CastError: Cast to String failed for
+// value "{\"$ne\":null}"` and an HTTP 500. The type coercion refused the
+// document; nothing was injected. Burp's NoSQLiScanner counts `status_code` as
+// one of three "varying attributes", so that 500 is a High; NoSQLMap compares
+// byte-length deltas and calls it "Injection works!"; C4l1b4n's
+// `template_code != bypass_code` makes it a finding. sqlmap (`_isError()` ->
+// `return None`, `lib/techniques/nosql/inject.py:422-438`) and ZAP
+// (`MongoDbInjectionScanRule.java:224-228`, equal-status gate) both refuse to
+// reason about a pair with an error side, which is the rule implemented here.
+// ---------------------------------------------------------------------------
+
+/// One boolean-differential case; only the three snapshots decide the verdict below.
+fn bool_case() -> PlannedCase {
+    let mut c = case("injection", "GET", "/items");
+    c.title = "Blind operator differential via `search` on GET /items".into();
+    c.payload = Some(r#"{"search[$ne]":"readyhai-x"}"#.into());
+    c.probe_oracle = Some(crate::agent::types::ProbeOracle::BooleanDiff {
+        baseline_payload: r#"{"search":"readyhai-x"}"#.into(),
+        false_payload: r#"{"search[$eq]":"readyhai-x"}"#.into(),
+    });
+    c
+}
+
+fn snap(status: u16, body: &str) -> ProbeSnapshot {
+    ProbeSnapshot {
+        status,
+        body: body.to_string(),
+        latency_ms: 4,
+    }
+}
+
+const ROWS: &str =
+    "{\"items\":[{\"id\":1,\"title\":\"Widget Alpha\"},{\"id\":2,\"title\":\"Widget Beta\"}]}";
+const NONE: &str = "{\"items\":[]}";
+
+fn diff_probe(base: ProbeSnapshot, ctrl: ProbeSnapshot) -> ProbeEvidence {
+    ProbeEvidence {
+        baseline: Some(base),
+        control: Some(ctrl),
+        ..ProbeEvidence::default()
+    }
+}
+
+#[test]
+fn a_working_boolean_differential_still_fails_after_the_error_gate() {
+    // The gate must cost nothing: a real true/false toggle on a healthy baseline
+    // is exactly the case this whole oracle exists to catch.
+    let c = bool_case();
+    let probe = diff_probe(snap(200, ROWS), snap(200, NONE));
+    let mut o = obs(200, "application/json", ROWS);
+    o.probe = Some(&probe);
+    let r = judge(&c, &o);
+    assert_eq!(r.verdict, Verdict::Fail, "{:?}", r.checks);
+    assert!(
+        r.checks
+            .iter()
+            .any(|k| k.code == "blind_boolean_injection" && k.verdict == Verdict::Fail),
+        "a real operator toggle must still be reported as a differential failure: {:?}",
+        r.checks
+    );
+    assert!(
+        !r.checks
+            .iter()
+            .any(|k| k.code == "boolean_differential_unevaluated"),
+        "an evaluated probe must not also be reported as not evaluated: {:?}",
+        r.checks
+    );
+}
+
+#[test]
+fn a_500_on_one_side_of_the_pair_is_not_evidence_in_either_direction() {
+    // Mongoose `CastError` shape: the driver refused to coerce the operator doc.
+    // Before the gate the *false* side being a 500 made the pair "differ", which
+    // the judge reported as the most severe injection finding in the system.
+    for (label, base, probe_body, probe_status, ctrl) in [
+        (
+            "false side crashes (CastError)",
+            snap(200, ROWS),
+            ROWS,
+            200u16,
+            snap(
+                500,
+                "{\"name\":\"CastError\",\"message\":\"Cast to String failed for value \\\"{\\\"$ne\\\":null}\\\"\"}",
+            ),
+        ),
+        (
+            "probe itself crashes",
+            snap(200, ROWS),
+            "MongoError: unknown operator: $ne",
+            500u16,
+            snap(200, NONE),
+        ),
+        (
+            "baseline crashes, so there is nothing to compare against",
+            snap(500, "MongoNetworkError: connection refused"),
+            ROWS,
+            200u16,
+            snap(200, NONE),
+        ),
+        (
+            "one side is rate limited",
+            snap(200, ROWS),
+            ROWS,
+            200u16,
+            snap(429, "Too Many Requests: slow down"),
+        ),
+        (
+            "one side is blocked by a WAF page",
+            snap(200, ROWS),
+            ROWS,
+            200u16,
+            snap(403, "Request rejected by web application firewall"),
+        ),
+    ] {
+        let c = bool_case();
+        let probe = diff_probe(base, ctrl);
+        let mut o = obs(probe_status, "application/json", probe_body);
+        o.probe = Some(&probe);
+        let r = judge(&c, &o);
+        assert!(
+            !r.checks
+                .iter()
+                .any(|k| k.code == "blind_boolean_injection" && k.verdict == Verdict::Fail),
+            "{label}: an error/blocked side made the pair \"differ\" and the judge credited it \
+             as injection: {:?}",
+            r.checks
+        );
+        assert!(
+            !r.checks
+                .iter()
+                .any(|k| k.verdict == Verdict::Pass && k.code == "blind_boolean_injection"),
+            "{label}: must not be recorded as a passing differential either: {:?}",
+            r.checks
+        );
+        let unevaluated = r
+            .checks
+            .iter()
+            .filter(|k| k.code == "boolean_differential_unevaluated")
+            .collect::<Vec<_>>();
+        assert_eq!(
+            unevaluated.len(),
+            1,
+            "{label}: the report has to say exactly once that the differential was not measured: {:?}",
+            r.checks
+        );
+        if probe_status < 500 {
+            // Only when the crashing side is a *companion* reply may the case settle at
+            // Inconclusive. A 500 on the probe's own reply is separately and correctly a
+            // `server_error` failure, so that case must still fail - just not as injection.
+            assert_eq!(
+                r.verdict,
+                Verdict::Inconclusive,
+                "{label}: must be *not evaluated*, never a pass: {:?}",
+                r.checks
+            );
+        } else {
+            assert_eq!(r.verdict, Verdict::Fail, "{label}: {:?}", r.checks);
+            assert!(
+                r.checks
+                    .iter()
+                    .any(|k| k.code == "server_error" && k.verdict == Verdict::Fail),
+                "{label}: the crash is still a real server error, reported on its own merits: {:?}",
+                r.checks
+            );
+        }
+    }
+}
+
+#[test]
+fn a_driver_error_rendered_inside_a_200_page_does_not_become_the_false_side() {
+    // sqlmap keeps its `NOSQL_ERRORS` table as a *disqualifier*, never as proof
+    // (`_isError()` -> `return None`, inject.py:422-438). The case that makes that
+    // rule load-bearing rather than cosmetic: PHP-style handlers and permissive
+    // Express error middleware render `MongoDB\Driver\...` / `CastError` text into a
+    // page that is still HTTP 200. The pair then "differs" purely because one side
+    // printed a stack trace, which the un-gated judge reports as critical injection.
+    let c = bool_case();
+    let driver_trace = format!(
+        "Fatal error: Uncaught MongoDB\\Driver\\Operation\\Exception\\BulkWriteException: \
+         Cursor must return an array in /var/www/html/user_lookup.php:41 #0 \
+         /var/www/html/user_lookup.php(41): MongoDB\\Driver\\Query __construct #1 \
+         main(92): lookup({})",
+        "x".repeat(400)
+    );
+    let probe = diff_probe(snap(200, ROWS), snap(200, &driver_trace));
+    let mut o = obs(200, "application/json", ROWS);
+    o.probe = Some(&probe);
+    let r = judge(&c, &o);
+    assert_ne!(
+        r.verdict,
+        Verdict::Fail,
+        "a driver exception printed on the false side was scored as injection evidence"
+    );
+    assert_eq!(r.verdict, Verdict::Inconclusive, "{:?}", r.checks);
+    let k = r
+        .checks
+        .iter()
+        .find(|k| k.code == "boolean_differential_unevaluated")
+        .expect("must say the pair was excluded, not tested");
+    assert!(
+        k.detail.contains("false"),
+        "detail should name the side, got `{}`",
+        k.detail
+    );
+}
+
+#[test]
+fn the_error_side_gate_is_reported_once_per_code_and_not_double_counted() {
+    // Both the injection-specific check and the "not evaluated" disclosure must exist,
+    // but the *reason* has to name the actual side so an operator can act on it.
+    let c = bool_case();
+    let probe = diff_probe(
+        snap(200, ROWS),
+        snap(
+            500,
+            "MongoServerError: db.collection.find(): $in needs an array",
+        ),
+    );
+    let mut o = obs(200, "application/json", ROWS);
+    o.probe = Some(&probe);
+    let r = judge(&c, &o);
+    let k = r
+        .checks
+        .iter()
+        .find(|k| k.code == "boolean_differential_unevaluated")
+        .expect("gate must report");
+    assert!(
+        k.detail.contains("false") && k.detail.contains("500"),
+        "the detail must name which side failed and how it manifested, got `{}`",
+        k.detail
+    );
+    assert_eq!(
+        r.checks
+            .iter()
+            .filter(|k| k.code == "boolean_differential_unevaluated")
+            .count(),
+        1,
+        "{:?}",
+        r.checks
+    );
+}

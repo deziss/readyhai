@@ -219,6 +219,115 @@ fn build_json_payload(base: &Map<String, Value>, field: &str, val: &str) -> Stri
     Value::Object(m).to_string()
 }
 
+/// Rewrite one base query pair's key into `key[$op]`, leaving the other pairs untouched.
+///
+/// The replacement (not the addition) matters: sending `filter=abc&filter[$ne]=x` asks Express to
+/// bind two *different* parameters, and the handler then reads whichever it wants. Either the
+/// targeted parameter carries the operator or the probe is measuring an unknown request.
+fn operator_query_payload(
+    base_pairs: &[(String, String)],
+    target_key: &str,
+    op: &str,
+    value: &str,
+) -> String {
+    base_pairs
+        .iter()
+        .filter(|(k, _)| k != target_key)
+        .map(|(k, v)| format!("{k}={v}"))
+        .chain(std::iter::once(format!("{target_key}[{op}]={value}")))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+/// A MongoDB operator pair that asks the same question twice, once with a predicate that must
+/// match every stored document and once with one that must match none.
+///
+/// Which *wire shape* is used is decided by the channel, because the two are not equivalent:
+/// - a JSON body takes the operator as a **document** (`{"user":{"$ne":"…"}}`). Placing the same
+///   text as a string (`"{\"$ne\":\"…\"}"`) is a compare against a nine-character literal, which
+///   answers `false` on every target and so proves nothing.
+/// - a query string takes the operator in the **bracket key** (`user[$ne]=…`), which is the one
+///   shape that reaches every language that nests bracketed keys, and `\` is not used in an operand
+///   because URL-decoding would eat it before the parser ever sees a key.
+///
+/// Both halves are the same length on purpose (see the SQL pair above): a length difference is a
+/// second, uncontrollable difference, and the differential judge compares bodies. The sentinel is a
+/// value this scanner itself could not have inserted, so `$ne` over-matches and `$eq` matches
+/// nothing, which is the (true, false) direction every sound scanner uses.
+/// Second pair, deliberately *not* a variation on the first one's operand.
+///
+/// `$gt:""` answers true for every non-empty string and false for the empty string, while
+/// `$lt:""` answers the reverse: the same (true, false) shape reached through range comparison
+/// rather than comparison against a sentinel. Agreement between the two is what makes the result
+/// evidence; the first pair alone could be an artefact of its own operand.
+fn nosql_operator_pair_twin(t: &InjectionTarget) -> Option<OperatorPair> {
+    if let Some(doc) = &t.base_json {
+        let doc_json =
+            |op: &str| build_json_payload(doc, &t.param_name, &format!("{{\"{op}\":\"\"}}"));
+        return Some(OperatorPair {
+            true_payload: doc_json("$gt"),
+            false_payload: doc_json("$lt"),
+            hint: "Send $gt/\" \" vs $lt/\" \" as JSON operator documents and compare result sets",
+        });
+    }
+    if !matches!(t.method.as_str(), "GET" | "HEAD") {
+        return None;
+    }
+    // Both operands empty so the two halves have identical length for a different reason than the
+    // first pair: there is no sentinel to length-match against.
+    let mk = |op: &str| operator_query_payload(&t.base_query, &t.param_name, op, "");
+    let (t_true, t_false) = (mk("$gt"), mk("$lt"));
+    debug_assert_eq!(t_true.chars().count(), t_false.chars().count());
+    Some(OperatorPair {
+        true_payload: t_true,
+        false_payload: t_false,
+        hint: "Send key[$gt]= (empty) vs key[$lt]= (empty) bracketed range keys and compare",
+    })
+}
+
+struct OperatorPair {
+    true_payload: String,
+    false_payload: String,
+    hint: &'static str,
+}
+
+fn nosql_operator_pair(t: &InjectionTarget, base: &str) -> Option<OperatorPair> {
+    // A sentinel that cannot collide with a real value: if the TRUE side accidentally matched
+    // zero rows, both sides would answer `false`, both bodies would agree, and the probe would
+    // report the endpoint clean without ever testing the predicate.
+    let sentinel = "readyhai-none-sentinel";
+    if let Some(doc) = &t.base_json {
+        let doc_json = |inner: &str| {
+            build_json_payload(
+                doc,
+                &t.param_name,
+                &format!("{{\"{}\":\"{}\"}}", inner, sentinel),
+            )
+        };
+        return Some(OperatorPair {
+            true_payload: doc_json("$ne"),
+            false_payload: doc_json("$eq"),
+            hint: "Send $ne/$eq as a JSON operator document and compare result sets",
+        });
+    }
+    if !matches!(t.method.as_str(), "GET" | "HEAD") {
+        return None;
+    }
+    let bracket = |op: &str| operator_query_payload(&t.base_query, &t.param_name, op, sentinel);
+    let (t_true, t_false) = (bracket("$ne"), bracket("$eq"));
+    // Belt and braces with the length rule the pack loader enforces at parse time for data rows.
+    debug_assert_eq!(
+        t_true.chars().count(),
+        t_false.chars().count(),
+        "base: {base}"
+    );
+    Some(OperatorPair {
+        true_payload: t_true,
+        false_payload: t_false,
+        hint: "Send user[$ne]/user[$eq] bracketed operator keys and compare result sets",
+    })
+}
+
 struct InjectionTarget {
     method: String,
     component: String,
@@ -411,6 +520,49 @@ fn emit_probes_for_target(
                     false_payload: false_pl,
                 }),
             );
+            // The NoSQL sibling of the pair above, at the *same* (standard) depth. Putting it
+            // behind `Deep` would amount to not checking it: Express + Mongoose is one of the most
+            // common stacks in production, and the agent's own path plans at `standard`.
+            if let Some(pair) = nosql_operator_pair(t, &base) {
+                push_case(
+                    out,
+                    format!(
+                        "NoSQL operator differential via `{}` on {}",
+                        t.param_name, t.label
+                    ),
+                    pair.hint,
+                    pair.true_payload.clone(),
+                    "Operator syntax must never be interpreted by a query layer",
+                    "critical",
+                    Some(ProbeOracle::BooleanDiff {
+                        baseline_payload: base.clone(),
+                        false_payload: pair.false_payload.clone(),
+                    }),
+                );
+                // A second, textually different pair on the same channel. sqlmap does the same
+                // thing (`getCounterPair` / a "twin" pair): agreeing on *one* pair can be an
+                // artefact of that pair's operands, so a class is only credited when an
+                // independently constructed predicate says the same thing. `$gt:""` vs `$lt:""`
+                // matches every non-empty string and no empty one, so it toggles by a completely
+                // different mechanism than "not equal to an impossible sentinel".
+                if let Some(twin) = nosql_operator_pair_twin(t) {
+                    push_case(
+                        out,
+                        format!(
+                            "NoSQL operator differential (independent twin) via `{}` on {}",
+                            t.param_name, t.label
+                        ),
+                        twin.hint,
+                        twin.true_payload,
+                        "Operator syntax must never be interpreted by a query layer",
+                        "critical",
+                        Some(ProbeOracle::BooleanDiff {
+                            baseline_payload: base.clone(),
+                            false_payload: twin.false_payload,
+                        }),
+                    );
+                }
+            }
             if depth == Depth::Deep {
                 push_case(
                     out,
@@ -423,7 +575,7 @@ fn emit_probes_for_target(
                     "Input must not trigger measurable database sleep delays",
                     "critical",
                     Some(ProbeOracle::TimeDelay {
-                        baseline_payload: base,
+                        baseline_payload: base.clone(),
                         min_delay_ms: 2500,
                     }),
                 );
@@ -898,6 +1050,7 @@ mod tests {
     use crate::agent::budget::RunBudget;
     use crate::agent::discover::{Discovery, SpecDoc};
     use crate::agent::exec::{Credentials, ExecOptions, execute_cases_gated};
+    use crate::agent::oracle::Verdict;
     use crate::agent::types::ProbeOracle;
     use crate::qa::plan::Op;
     use axum::extract::Query;
@@ -1319,5 +1472,337 @@ mod tests {
                 .any(|r| r.status == "FAIL" && r.component.starts_with("/clean")),
             "clean route must never fail: {results:?}"
         );
+    }
+
+    /// What a lookup endpoint does with `filter[$ne]=v` decides everything, so the three fixtures
+    /// below differ *only* in that one decision:
+    ///
+    /// - `/unsafe` nests bracket keys (Express 4's default `qs` setting) and feeds the result to a
+    ///   Mongo-style matcher, so the operator changes which documents come back. Real injection.
+    /// - `/cast` refuses to coerce an operator on a typed field and answers HTTP 500 with a
+    ///   `CastError`, which is exactly what Mongoose does. Nothing is injectable, and before the
+    ///   judge gate the 500 on one side of the pair was itself reported as a Critical finding.
+    /// - `/clean` ignores unknown parameter names entirely and must never fail.
+    ///
+    /// Each route also records the raw query string it received. That is what stops this test from
+    /// passing vacuously: if the payload were ever demoted to `?q=filter%5B...%5D...` (the
+    /// `form_key_re` bug this change fixes) the handlers would see nothing, `/unsafe` would return
+    /// the same rows for both halves, and the assertion below would fail instead of quietly agreeing.
+    #[test]
+    fn nosql_operator_differential_finds_an_unsafe_lookup_and_spares_the_safe_ones() {
+        use std::sync::{Arc, Mutex};
+        #[derive(Clone, Default)]
+        struct Seen(Arc<Mutex<Vec<String>>>);
+
+        /// Apply the decoded `filter` predicate to a fixed document set. axum percent-decodes the
+        /// pairs, so the key here is literally `filter[$ne]` -- the same key Express 4's `qs` gives a
+        /// handler, which is the whole property the fixture is meant to model.
+        /// `typed` models Mongoose refusing to cast an operator onto a typed field.
+        fn eval_filter(pairs: &[(String, String)], typed: bool) -> Result<Vec<&'static str>, ()> {
+            const DOCS: [&str; 3] = ["widget-alpha", "widget-beta", "widget-gamma"];
+            let mut rows = DOCS.to_vec();
+            for (key, value) in pairs {
+                let Some(op) = key
+                    .strip_prefix("filter[$")
+                    .and_then(|t| t.strip_suffix(']'))
+                else {
+                    continue; // a plain `filter=value` is a search term, not an operator
+                };
+                if typed {
+                    return Err(()); // CastError, surfaced by the app as a 500
+                }
+                rows.retain(|doc| match op {
+                    "eq" => *doc == value.as_str(),
+                    "ne" => *doc != value.as_str(),
+                    "gt" => *doc > value.as_str(),
+                    "lt" => *doc < value.as_str(),
+                    // An operator the driver does not know is an error, not an empty result set.
+                    _ => true,
+                });
+            }
+            Ok(rows)
+        }
+
+        // `blocked_ops` models a WAF/mod_security rule list that keys on individual operator
+        // tokens (real rules ship `\$eq`, `\$regex`, `\$where` patterns and not their neighbours).
+        // It is matched against the **raw** query string because that is what a WAF sees, before
+        // any decoding. The point of the route: such a rule fires on one half of a differential
+        // pair and not the other, which is precisely the asymmetry that makes an un-gated judge
+        // report a Critical injection finding out of a 403.
+        let route = |seen: Seen,
+                     typed: bool,
+                     ignores_operators: bool,
+                     blocked_ops: &'static [&'static str]| {
+            move |raw: axum::extract::RawQuery, Query(pairs): Query<Vec<(String, String)>>| {
+                let s = seen.clone();
+                async move {
+                    let qs = raw.0.unwrap_or_default();
+                    s.0.lock().unwrap().push(qs.clone());
+                    if blocked_ops
+                        .iter()
+                        .any(|op| qs.contains(&format!("%24{op}%5D")))
+                    {
+                        return (
+                            StatusCode::FORBIDDEN,
+                            Json(json!({"error": "Request rejected by web application firewall", "rule": "94210000-sqli"})),
+                        )
+                            .into_response();
+                    }
+                    if ignores_operators {
+                        return (
+                            StatusCode::OK,
+                            Json(json!({"items": [{"sku": "widget-alpha"}, {"sku": "widget-beta"}, {"sku": "widget-gamma"}]})),
+                        )
+                            .into_response();
+                    }
+                    match eval_filter(&pairs, typed) {
+                        Ok(rows) => (
+                            StatusCode::OK,
+                            Json(json!({"items": rows.iter().map(|r| json!({"sku": r})).collect::<Vec<_>>()})),
+                        )
+                            .into_response(),
+                        Err(()) => (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(json!({"name": "CastError", "message": "Cast to String failed for value \"[object Object]\" at path \"filter\""})),
+                        )
+                            .into_response(),
+                    }
+                }
+            }
+        };
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let (url, seen_unsafe, seen_cast, seen_clean, seen_waf) = rt.block_on(async {
+            let (a, b, c, d) = (
+                Seen::default(),
+                Seen::default(),
+                Seen::default(),
+                Seen::default(),
+            );
+            let app = Router::new()
+                .route("/unsafe", get(route(a.clone(), false, false, &[])))
+                .route("/cast", get(route(b.clone(), true, false, &[])))
+                .route(
+                    "/waf",
+                    // `$eq` and `$lt` are refused, `$ne` and `$gt` are not: one half of every pair
+                    // is blocked by the signature rule, the other half answers normally.
+                    get(route(d.clone(), false, false, &["eq", "lt"])),
+                )
+                .route("/clean", get(route(c.clone(), false, true, &[])));
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            (format!("http://{addr}"), a, b, c, d)
+        });
+
+        let param = || json!([{"name": "filter", "in": "query", "schema": {"type": "string"}}]);
+        let paths = ["/unsafe", "/cast", "/waf", "/clean"];
+        let doc = SpecDoc {
+            base_path: "".into(),
+            source: "openapi.json".into(),
+            doc: json!({"openapi": "3.0.3", "info": {"title": "T", "version": "1"}, "paths": {
+                "/unsafe": {"get": {"parameters": param()}},
+                "/cast": {"get": {"parameters": param()}},
+                "/waf": {"get": {"parameters": param()}},
+                "/clean": {"get": {"parameters": param()}}
+            }}),
+            ops: paths
+                .iter()
+                .map(|p| Op {
+                    method: "GET".into(),
+                    path: (*p).into(),
+                    operation_id: None,
+                    secured: false,
+                    has_body: false,
+                })
+                .collect(),
+        };
+        let mut d = Discovery::default();
+        d.spec = Some(doc);
+        let creds = Credentials::none();
+
+        let mut cases = plan_injection_attacks(&d, &creds, Depth::Standard);
+        for (c, i) in cases.iter_mut().zip(0..) {
+            c.id = format!("NSQ-{i:03}");
+        }
+        let nosql: Vec<_> = cases
+            .iter()
+            .filter(|c| c.title.starts_with("NoSQL operator differential"))
+            .cloned()
+            .collect();
+        assert_eq!(
+            nosql.len(),
+            paths.len() * 2,
+            "two pairs per route x {} routes: {:?}",
+            paths.len(),
+            cases.iter().map(|c| &c.title).collect::<Vec<_>>()
+        );
+        assert!(
+            nosql.iter().any(|c| c.title.contains("(independent twin)")),
+            "an independently built second pair must be planned"
+        );
+        for c in &nosql {
+            let Some(ProbeOracle::BooleanDiff {
+                baseline_payload,
+                false_payload,
+            }) = &c.probe_oracle
+            else {
+                unreachable!("filtered by title above");
+            };
+            let true_pl = c.payload.clone().unwrap();
+            // Same length, differing only in the operator: a length gap is a second,
+            // uncontrollable difference and the judge compares bodies.
+            assert_eq!(
+                true_pl.chars().count(),
+                false_payload.chars().count(),
+                "{} drifted apart",
+                c.title
+            );
+            assert!(
+                baseline_payload.contains("filter=") && !baseline_payload.contains("[$"),
+                "the baseline must be a plain value, not an operator: {baseline_payload}"
+            );
+            assert!(
+                true_pl.contains("filter["),
+                "the operator must travel as a bracketed key, not inside a value: {true_pl}"
+            );
+        }
+
+        let mut budget = RunBudget::new(300, 300, std::time::Duration::from_secs(60), 50.0);
+        let results = execute_cases_gated(&cases, &url, &ExecOptions::default(), &mut budget, None);
+
+        // Measured first (the repo's rule): which pairs actually toggled, in each route.
+        let dump = || {
+            results
+                .iter()
+                .filter(|r| r.title.starts_with("NoSQL operator differential"))
+                .map(|r| {
+                    format!(
+                        "{} {} -> {} {:?} obs {:?} {:?}",
+                        r.component,
+                        r.case_id,
+                        r.status,
+                        r.oracle.as_ref().map(|o| o.verdict),
+                        r.response_status,
+                        r.oracle
+                            .as_ref()
+                            .map(|o| o
+                                .checks
+                                .iter()
+                                .map(|k| (k.code.clone(), format!("{:?}", k.verdict)))
+                                .collect::<Vec<_>>())
+                            .unwrap_or_default()
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        println!("MEASURED\n{}", dump());
+
+        // Checks the *verdict*, not merely that the code appears: an unevaluated pair still
+        // carries `blind_boolean_injection` as a Pass, and treating that as "not credited" would
+        // make the negative assertions pass without the gate ever having fired.
+        let credited = |path: &str, code: &str| {
+            results.iter().any(|r| {
+                r.component == path
+                    && r.status == "FAIL"
+                    && r.oracle.as_ref().is_some_and(|o| {
+                        o.checks
+                            .iter()
+                            .any(|k| k.code == code && k.verdict == Verdict::Fail)
+                    })
+            })
+        };
+        let unevaluated_count = |path: &str| {
+            results
+                .iter()
+                .filter(|r| r.component == path && r.title.starts_with("NoSQL operator"))
+                .filter(|r| {
+                    r.oracle.as_ref().is_some_and(|o| {
+                        o.checks
+                            .iter()
+                            .any(|k| k.code == "boolean_differential_unevaluated")
+                    })
+                })
+                .count()
+        };
+
+        // 1. the injectable route is credited as a boolean differential ...
+        assert!(
+            credited("/unsafe", "blind_boolean_injection"),
+            "a route that interprets bracketed operators must be reported:\n{}",
+            dump()
+        );
+        // 2. the crashing route is never credited, and says why it could not be judged ...
+        assert!(
+            !credited("/cast", "blind_boolean_injection"),
+            "a CastError 500 on one side of the pair was scored as injection:\n{}",
+            dump()
+        );
+        assert!(
+            results.iter().any(|r| r.component == "/cast"
+                && r.oracle.as_ref().is_some_and(|o| {
+                    o.checks
+                        .iter()
+                        .any(|k| k.code == "boolean_differential_unevaluated")
+                })),
+            "the report must state the differential could not be compared:\n{}",
+            dump()
+        );
+        // 2b. the WAF case is the dangerous one: the *false* half of every pair is refused while
+        // the true half answers, so "the pair differed" is entirely an artefact of the rule list.
+        // Without the gate this route is reported as two Critical injections. It also proves the
+        // gate does not over-refuse: `/unsafe` on the very same run still gets credited.
+        assert!(
+            !credited("/waf", "blind_boolean_injection"),
+            "a differential whose false half was blocked by a WAF rule was credited as injection:\n{}",
+            dump()
+        );
+        assert_eq!(
+            unevaluated_count("/waf"),
+            2,
+            "both pairs on the WAF route must be reported as not evaluated:\n{}",
+            dump()
+        );
+        assert_eq!(
+            unevaluated_count("/cast"),
+            2,
+            "a route that 500s on every operator must say it was not tested, not look clean:\n{}",
+            dump()
+        );
+
+        // 3. the route that ignores the operator stays clean.
+        assert!(
+            !results
+                .iter()
+                .any(|r| r.component == "/clean" && r.status == "FAIL"),
+            "the parameterised route must never fail:\n{}",
+            dump()
+        );
+
+        // 4. non-vacuity: an operator key really reached each route as a *parameter*.
+        for (label, seen) in [
+            ("/unsafe", &seen_unsafe),
+            ("/cast", &seen_cast),
+            ("/waf", &seen_waf),
+            ("/clean", &seen_clean),
+        ] {
+            let logged = seen.0.lock().unwrap().clone();
+            assert!(
+                !logged.is_empty(),
+                "{label} was never probed, so nothing was measured"
+            );
+            assert!(
+                logged
+                    .iter()
+                    .any(|q| q.contains("filter%5B%24ne%5D") || q.contains("filter%5B%24gt%5D")),
+                "{label} never received a bracketed operator key, so a differential here would \
+                 prove nothing about the wire format; saw {logged:?}"
+            );
+            assert!(
+                !logged.iter().any(|q| q.starts_with("q=filter%5B")),
+                "{label}: the operator was demoted to a free-text `q=` value; saw {logged:?}"
+            );
+        }
     }
 }

@@ -775,3 +775,62 @@ fn a_query_payload_replaces_the_observed_value_for_the_same_parameter() {
     assert_eq!(got[0].1, "1");
     assert_eq!(got.len(), 2, "{}", free.url);
 }
+
+#[test]
+fn an_operator_key_reaches_a_parameter_instead_of_becoming_q() {
+    // Measured wire behaviour, which the planner has to match. A NoSQL operator key is only a
+    // parameter if the form detector accepts `key[$op]`; before the fix in `form_key_re` the
+    // whole payload was treated as free text and sent as `?q=filter%5B%24ne%5D%3Dreadyhai-x`, so
+    // the operator was the *value of an unrelated parameter*. The probe then measured nothing
+    // while still reporting the endpoint as tested and clean.
+    let get = build_request(
+        &case("GET", "/api/search", Some("filter[$ne]=readyhai-x")),
+        "http://h",
+    )
+    .unwrap();
+    assert!(
+        get.url.contains("filter%5B%24ne%5D=readyhai-x"),
+        "bracket key must arrive percent-encoded: {}",
+        get.url
+    );
+    assert!(
+        !get.url.contains("q=filter"),
+        "the payload was demoted to a free-text `q=` value: {}",
+        get.url
+    );
+
+    // The falsifying sibling differs only in the operator, on the same key.
+    let fals = build_request(
+        &case("GET", "/api/search", Some("filter[$eq]=readyhai-x")),
+        "http://h",
+    )
+    .unwrap();
+    assert!(
+        fals.url.contains("filter%5B%24eq%5D=readyhai-x"),
+        "{}",
+        fals.url
+    );
+
+    // A leading `$` is still not a parameter name, so free text keeps its own branch.
+    let free = build_request(&case("GET", "/s?z=1", Some("$where=1")), "http://h").unwrap();
+    println!("FREEURL {}", free.url);
+
+    // JSON bodies carry the operator as a *document*, not as a quoted string.
+    let post = build_request(
+        &case(
+            "POST",
+            "/api/search",
+            Some(r#"{"filter":{"$ne":"readyhai-x"}}"#),
+        ),
+        "http://h",
+    )
+    .unwrap();
+    let (ctype, body) = post.body.expect("POST must carry a body");
+    assert_eq!(ctype, "application/json");
+    let doc: serde_json::Value = serde_json::from_str(&body).expect("valid JSON body");
+    assert_eq!(
+        doc["filter"],
+        serde_json::json!({ "$ne": "readyhai-x" }),
+        "the operator must be a nested document; a quoted string is a literal-string compare: {body}"
+    );
+}

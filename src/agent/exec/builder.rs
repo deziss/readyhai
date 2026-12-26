@@ -79,9 +79,19 @@ pub fn normalize_component(raw: &str) -> Result<String, String> {
     })
 }
 
+/// Is `p` a `key=value&key=value` payload, as opposed to free text that belongs in `q=`?
+///
+/// `$` is allowed *inside brackets* only. Without it, a NoSQL operator key such as
+/// `search[$ne]=x` is not recognised as a form pair and falls through to the free-text branch,
+/// which sends it as `?q=search%5B%24ne%5D%3Dx` -- the operator is then a value of an unrelated
+/// parameter and the probe tests nothing while reporting a clean negative. A leading `$` is still
+/// rejected (`$foo=1` is not a parameter name), which keeps the free-text branch for payloads that
+/// merely contain an equals sign.
 fn form_key_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"^[A-Za-z_][A-Za-z0-9_.\-\[\]]*=").unwrap())
+    R.get_or_init(|| {
+        Regex::new(r"^[A-Za-z_][A-Za-z0-9_.\-\[\]]*(\[[$A-Za-z0-9_.\-]+\])*=").unwrap()
+    })
 }
 
 fn looks_like_form(p: &str) -> bool {

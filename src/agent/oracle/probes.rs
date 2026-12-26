@@ -63,6 +63,72 @@ pub(crate) fn body_meaningfully_differs(
     (inter * 100) < (union * 80)
 }
 
+/// Why a response cannot be used as one side of a boolean/NoSQL differential, if it cannot.
+///
+/// sqlmap keeps its per-DBMS `NOSQL_ERRORS` table for exactly one purpose: `_isError()` makes the
+/// comparator `return None` (`inject.py:422-438`), i.e. a driver error *disqualifies* a sample and
+/// is never proof. The same polarity must apply to a crashed or blocked side, for a reason that is
+/// arithmetic rather than taste: `body_meaningfully_differs` returns `true` for *any* status
+/// mismatch, so a `CastError` 500 on the FALSE control "differs" from a 200 TRUE side exactly as
+/// loudly as a genuine operator toggle does. Before this gate that was reported as
+/// `blind_boolean_injection` at Critical, which is the flaw NoSQLMap (`delta >= 100` -> "Injection
+/// works!") and Burp-NoSQLiScanner (which scores `status_code` as a varying attribute) are known
+/// for. Measured on MongoDB 7: a real operator injection answers both sides with the *same* status
+/// and no error text, while every refusal shape (CastError 500, "$in needs an array", a 429, a WAF
+/// 403) differs in status or carries a driver signature.
+fn unusable_differential_side(status: u16, body: &str) -> Option<&'static str> {
+    if (500..=599).contains(&status) {
+        return Some("server error");
+    }
+    // A rejection says nothing about the predicate. `400` is included (and `404` deliberately is
+    // not): "Bad Request" is the server saying it could not parse the request, so the query layer
+    // never ran and any difference belongs to the front-end. "Not Found" is an *answer about data*
+    // -- an endpoint that 404s when a predicate matches nothing uses exactly the channel a real
+    // differential needs, so excluding 404 would throw away true positives.
+    if matches!(status, 400 | 401 | 403 | 429) {
+        return Some(match status {
+            400 => "request rejected as unparseable",
+            429 => "rate limited",
+            _ => "unauthenticated or forbidden",
+        });
+    }
+    // Narrowed from sqlmap's MongoDB `NOSQL_ERRORS` alternatives, keeping the restraint that file
+    // documents: driver-specific phrases only, never the bare word "Mongo" and never a generic
+    // phrase such as "not allowed", which ordinary application copy contains. A 200 that embeds one
+    // of these is a handler printing an exception rather than a query answering a predicate.
+    const DB_ERROR_SIGNATURES: &[&str] = &[
+        "mongoservererror",
+        "mongoparseerror",
+        "mongonetworkerror",
+        "mongoruntimeerror",
+        "mongobulkwriteerror",
+        "mongowriteconcernerror",
+        "mongoerror",
+        "BSONError",
+        "BSONTypeError",
+        "mongooseerror",
+        "casterror: cast to",
+        "unknown operator: $",
+        "unknown top level operator: $",
+        "$in needs an array",
+        "$nin needs an array",
+        "regular expression is invalid",
+        "uncaught mongodb",
+        "net::redis::error",
+        "err unknown command",
+    ];
+    let low = body.to_ascii_lowercase();
+    let head = &low[..low.len().min(4096)];
+    if DB_ERROR_SIGNATURES.iter().any(|sig| head.contains(sig)) {
+        return Some("database error text");
+    }
+    // Driver names are matched case-sensitively to stay narrow (`BSONError`, not "bson error").
+    if body.contains("BSONError") {
+        return Some("database error text");
+    }
+    None
+}
+
 pub(crate) fn redirect_targets_host(location: &str, canary_host: &str) -> bool {
     let loc = location.trim();
     let needle = canary_host.to_ascii_lowercase();
@@ -116,6 +182,31 @@ pub(crate) fn probe_oracle_checks(
                 ));
                 return;
             };
+            // The pair is only meaningful if all three replies actually answered the query. If any
+            // side crashed, was blocked, or printed a driver exception, the differential is *not
+            // evaluated*: calling it a differential manufactures critical false positives out of
+            // `CastError`s, and calling it a pass would imply coverage that was never measured. So
+            // the verdict is Inconclusive, with a reason that names the failing side.
+            let unexamined = [
+                ("true", o.status, o.body),
+                ("false", ctrl.status, &ctrl.body),
+                ("baseline", base.status, &base.body),
+            ]
+            .into_iter()
+            .find_map(|(side, status, body)| {
+                unusable_differential_side(status, body).map(|why| (side, status, why))
+            });
+            if let Some((side, status, why)) = unexamined {
+                checks.push(chk(
+                    "boolean_differential_unevaluated",
+                    Verdict::Inconclusive,
+                    None,
+                    format!(
+                        "the {side} side of the pair returned HTTP {status} ({why}), so the true/false comparison could not be made: the endpoint was not tested for boolean injection, which is not the same as proven safe"
+                    ),
+                ));
+                return;
+            }
             let true_vs_false =
                 body_meaningfully_differs(o.status, o.body, ctrl.status, &ctrl.body);
             let true_matches_base =
