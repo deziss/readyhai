@@ -76,47 +76,60 @@ Expected verdicts (`expect_verdict`, every run must end with it): `qa-api` `NoGo
 
 The three SPA suites exist because the first real run against a thin, login-walled SPA (NuHire) ended `NO_GO` at 55 with 15 of 18 cases INCONCLUSIVE, none of them a defect of the app: the agent's own blind spots (a 307 it did not follow, input tests aimed at an HTML shell, no route or API call found in the JS). They measure that directly: `agent-spa` that the agent gets through the wall and finds the API and the bugs behind it with few inconclusive cases, `agent-spa-clean` that it does not invent a failing verdict, `agent-spa-noauth` that missing evidence is reported as "not evaluated" with its reason and not as a failure.
 
-### Measured results (2026-12-27)
+The `xxe` pair exists because the class it measures had been reporting "tested and clean" forever: the shipped out-of-band payload declared a URL inside an XML *namespace declaration*, which no conforming parser ever retrieves, so the probe could not trigger a callback and an empty wait window was graded as evidence of absence. Fixing the payload is not evidence the fix works, so this pair measures the whole path. `tests/fixtures/xxe/server.py` parses the body with the stdlib `xml.parsers.expat`, so whether an external entity resolves is the parser's decision rather than a handler matching payload shapes; it is blind and out-of-band only (the response never echoes parsed content, so reflection cannot fire and must not), and its `--clean` mode differs from the defect by the single line that differs in a real deployment -- installing no `ExternalEntityRefHandler`, which is expat's own documented default. `POST /api/feed/register` is present in both modes and is the reason the FP gate means something: it parses with resolution disabled *and* stores and echoes the `callback_url` it was handed, so a probe that fires on any input accepting a URL, or a judge reporting an out-of-band hit it never received, is caught here. The pair also caught a defect in the harness itself: the guard that pins the fixture's reachability had copied this module's existing `Fixture::start` failure -> `skip` idiom, which cannot tell a broken fixture from an absent interpreter, so a fixture that died on line 1 made the test report `ok`. It now panics when Python *is* present, and was then re-checked by mutation: a fixture that dialled a
+shape this handler design must not fetch reds it, and so does one where the register route fetches the
+URL it stores. The five pre-existing sites that still skip silently are listed as a known weakness, not
+a convention to copy out of.
+
+### Measured results (2026-12-28)
 
 v3.14.2, `--k 2`, deterministic, no LLM, measured on a **release** build
 (`cargo run --release -- eval --suite all --k 2`). The debug-vs-release equivalence stated here was
-established on the twelve-suite table this one grew out of (a debug run of that tree agreed on every
-per-suite request count, `found`, `missed` and false-positive set, with wall times differing by up to
-1.9s per suite); the two race suites are deterministic by construction and reproduced their case
-tallies identically across every run below, but a full debug-binary pass of all fourteen has not been
-re-run since they landed, so the times below belong to the release run.
+re-measured for this table rather than inherited: the same tree was run with the debug binary and
+with the release binary, and all sixteen suites agreed on every graded field — request count to the
+request (per run, in table order: 188 / 21 / 386 / 123 / 97 / 79 / 98 / 187 / 186 / 0 / 64 / 64 /
+284 / 72 / 59 / 59, identical in both), verdicts, `found`, `missed` and the false-positive set.
+**0 mismatches across sixteen suites**, so the wall times below are the only thing the release run
+changes.
 
-All fourteen suites pass; every gate below (`min_recall`, false-positive limit,
+All sixteen suites pass; every gate below (`min_recall`, false-positive limit,
 `pass^k`, `verdict_stable`, expected verdict) is the harness's own, not a hand-picked number.
 Recall is 1.00 mean and worst in every suite. `FP` is the worst of the two runs.
 
-Adding the two race suites cost the other twelve nothing, and that was measured rather than assumed.
-Compared field by field against the previous 12-suite release run of the same tree, every pre-existing
-run-pair matched on verdict, recall, `found`, `missed`, `optional_found`, `gap_found`, false
-positives, true positives, `allowed_seen`, request counts and case tallies — 0 differences, with only
-two sub-0.1s wall-clock deltas. The table below was then produced by a run of the final tree, and its
-twelve pre-existing request counts are exactly those the previous run published (188 / 21 / 386 /
-126 / 100 / 82 / 98 / 187 / 186 / 0 / 284 / 72). Summed over both runs of every suite, requests go
-3,460 → 3,716; the entire +256 is the two new suites at 64 requests per run, so nothing the burst
-judge shares changed another suite's behaviour. The earlier `cache` comparison (3,264 → 3,460, all
-22 pre-existing run-pairs identical) still stands underneath this one.
+The two `xxe` suites landed on top of a change to code every suite shares — the exploitation loop's
+route and surface selection (see the changelog entry for the three-layer defect) — so the cost of
+that change was measured, not assumed. The same tree was built with the loop change reverted to its
+previous release run and diffed field by field: every pre-existing run-pair matched on verdict,
+recall, `found`, `missed`, `optional_found`, `optional_missed`, `gap_found`, `gap_missed`, false
+positives, true positives, precision, `allowed_seen`, case tallies and the observed `rule @ component`
+set. **The one field that moved was `requests`, and it moved down**: 6 differences in total, exactly
+3 fewer requests per run on each of the three SPA suites (126 → 123, 100 → 97, 82 → 79), identical in
+both runs of each suite, so deterministic rather than a race. That is the new doctrine gate refusing
+to spend a probe on a surface the skill's own route doctrine says is not worth sending to. Fewer
+requests, same findings, and nothing else in any suite changed.
+
+Summed over both runs of every suite, requests go 3,716 → 3,934: +236 for the two new suites (59
+requests per run each) and −18 for the SPA trio above. The earlier race-pair comparison (3,460 →
+3,716, all 24 pre-existing run-pairs identical) and the one underneath it (3,264 → 3,460) still stand.
 
 | Suite | FP gate | FP seen | precision | requests | wall time | verdict gate |
 |---|---|---|---|---|---|---|
 | `agent-api` | 2 | 0 | 1.00 | 188 | 23.4s | `NO_GO` stable |
 | `agent-diff` | 0 | 0 | 1.00 | 21 | 2.1s | `CONDITIONAL_GO` stable |
 | `agent-memory` | 2 | 0 | 1.00 | 386 (2 runs) | 47.4s | `NO_GO` stable |
-| `agent-spa` | 2 | 0 | 1.00 | 126 | 12.7s | `NO_GO` stable |
-| `agent-spa-clean` | 1 (cap) | 1 | – | 100 | 10.7s | must not be `NO_GO` |
-| `agent-spa-noauth` | 0 | 0 | 1.00 | 82 | 8.6s | `NOT_EVALUATED` stable |
+| `agent-spa` | 2 | 0 | 1.00 | 123 | 12.7s | `NO_GO` stable |
+| `agent-spa-clean` | 1 (cap) | 1 | – | 97 | 10.1s | must not be `NO_GO` |
+| `agent-spa-noauth` | 0 | 0 | 1.00 | 79 | 8.5s | `NOT_EVALUATED` stable |
 | `cache` | 0 | 0 | 1.00 | 98 | 9.3s | `CONDITIONAL_GO` stable |
 | `graphql` | 0 | 0 | 1.00 | 187 | 18.6s | `CONDITIONAL_GO` stable |
 | `race` | 0 | 0 | 1.00 | 64 | 6.5s | `CONDITIONAL_GO` stable |
 | `race-clean` | 0 | 0 | 1.00 | 64 | 6.5s | must not be `NO_GO` |
-| `qa-api` | 2 | 2 | 0.78 | 186 | 48.5s | `NoGo/Fail` stable |
+| `qa-api` | 2 | 2 | 0.78 | 186 | 48.4s | `NoGo/Fail` stable |
 | `qa-repo` | 2 | 0 | 1.00 | static | 0.1s | none |
 | `security-deep` | 0 | 0 | 1.00 | 284 | 38.7s | `NO_GO` stable |
 | `whitebox-exploit` | 0 | 0 | 1.00 | 72 | 7.2s | `NO_GO` stable |
+| `xxe` | 0 | 0 | 1.00 | 59 | 5.8s | `NO_GO` stable |
+| `xxe-clean` | 0 | 0 | 1.00 | 59 | 6.1s | must not be `NO_GO` |
 
 What the `race` suite does **not** measure, stated here because the fixture would be misread
 otherwise: duplicate-vs-distinct created ids, idempotency keys, upserts, cache-served bursts, replayed
@@ -156,6 +169,21 @@ seeded defects, so recall 1.00 is vacuous by construction (`recall` is defined a
 nothing required to miss) — what those suites actually gate is the FP ceiling plus
 `max_inconclusive_rate`. The two SPA suites and `race-clean` also carry an inconclusive ceiling
 (<= 25%), which this table omits: measured 0%, 10% and 8%.
+
+The `xxe` pair is the same measurement seen from both sides, and it is the harness's answer to its
+own weakest habit: the claim that a check "cannot be gamed". On the defect target the intake parses
+with an `ExternalEntityRefHandler` installed and dials what the parser asked for; on the clean target
+the identical request produces no fetch because *no handler is installed* — expat's own documented
+default, no `DEFUSED` marker, no patched dependency, nothing a shortcut could key on. The same
+document, route, body, status and headers appear on both. `xxe` therefore carries the only expectation
+in the pair (an `oast_callback` at `/api/feed/import*`) with `min_recall = 1.0` and FP 0 and publishes
+`NO_GO`; `xxe-clean` carries no seeded expectation — its `min_recall = 0.85` is the project-wide floor
+costing nothing, because recall is 1.0 by construction when there is nothing to miss — and gates on FP 0
+plus `forbid_verdict = ["NO_GO"]`. `xxe-clean` is the third row of this table, after
+`agent-spa-clean` and `race-clean`, whose recall and precision must not be read as achievement for the
+same reason — nothing seeded, so recall 1.0 is vacuous by construction; what it gates is FP 0 and the
+forbidden verdict. Measured, the pair holds FP 0 on both sides and inconclusive 7% on both, which is an
+honest "the listener stayed silent and that is a negative" rather than a case the suite dodges.
 
 The previous published table (v3.9.0, 2026-12-01, ten suites) is superseded by this one; the
 history is in git, and citing it alongside these numbers is a mistake because the fixtures and

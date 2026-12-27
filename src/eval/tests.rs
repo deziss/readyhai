@@ -833,7 +833,13 @@ fn shipped_suites_parse_and_point_at_real_files() {
             "race-clean",
             "race",
             "security-deep",
-            "whitebox-exploit"
+            "whitebox-exploit",
+            // The XML-intake pair. `xxe` proves the class is *found* on a target whose parser
+            // resolves external entities; `xxe-clean` proves the same agent stays quiet on the
+            // hardened one. Both are needed: a suite on its own is satisfied by an agent that
+            // fires on anything, and `race`/`race-clean` ship for exactly the same reason.
+            "xxe-clean",
+            "xxe"
         ]
     );
     for s in &suites {
@@ -1911,4 +1917,161 @@ fn live_eval() {
     })
     .unwrap();
     eprintln!("exit code would be {}", s.exit_code());
+}
+
+/// The XXE fixture must grant an outbound fetch to exactly the construct a real XML parser has
+/// to act on — and to nothing else.
+///
+/// This is the check that a grep on the payload string can never replace. The shipped recipe used
+/// to carry a URL inside an * XML namespace declaration*, which a parser
+/// compares as a string and never retrieves (Namespaces in XML 3, 8): a unit test on the
+/// payload text passed forever while the probe was incapable of producing a callback. Here the
+/// decision belongs to expat — the parser underneath the whole standard library `xml` package —
+/// so the payload shapes fail through a real parser, and the "old" shape below fails for the same
+/// reason it failed in production.
+///
+/// It also pins the fixture's own hygiene: the hardened mode must produce no fetch at all, and the
+/// route that merely stores a URL must never look like an out-of-band hit.
+#[test]
+fn xxe_fixture_grants_a_fetch_only_to_what_a_real_parser_must_resolve() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+
+    // A listener the fixture can dial. The path it asks for is what we compare, so an unrelated
+    // connection could not be mistaken for a callback.
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap();
+    let (tx, rx) = mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        for stream in l.incoming().flatten() {
+            let mut buf = [0u8; 2048];
+            let mut stream = stream;
+            let mut text = String::new();
+            if let Ok(n) = stream.read(&mut buf) {
+                text = String::from_utf8_lossy(&buf[..n])
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
+            }
+            // Answer, so the fixture's fetch completes rather than hanging on a closed socket.
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+            let _ = tx.send(text);
+        }
+    });
+    let callback = format!("http://{addr}/readyhai-oob");
+
+    let script = crate_root().join("tests/fixtures/xxe/server.py");
+    let dir = std::env::temp_dir().join(format!("rh-eval-xxe-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // Only an absent interpreter may skip this test. A fixture that *fails to start* is the
+    // failure this test exists to catch — the first version of it reported "ok" against a
+    // fixture that crashed on line one, which is exactly the silent-green the suite is meant
+    // to prevent. So: check for the interpreter, then require the fixture to come up.
+    let interpreter = std::env::var("READYHAI_EVAL_PYTHON").unwrap_or_else(|_| "python3".into());
+    let have_python = Command::new(&interpreter)
+        .args(["-c", ""])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok();
+    let c = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+
+    // Payload shapes, each with a reason. `{CB}` is this run's listener.
+    let shapes: &[(&str, &str, bool)] = &[
+        (
+            "shipped-recipe",
+            r#"<!DOCTYPE readyhai [<!ENTITY readyhaiOob SYSTEM "{CB}">]><readyhai>&readyhaiOob;</readyhai>"#,
+            true,
+        ),
+        // The shape this repo actually shipped until the fix: a URL in a namespace declaration.
+        (
+            "old-namespace-payload",
+            r#"<r xmlns:x="http://www.w3.org/2001/XMLSchema-instance"><x:t xmlns:u="{CB}"/></r>"#,
+            false,
+        ),
+        // nuclei's form: an external DTD subset, which expat parses only when told to fetch.
+        (
+            "nuclei-external-subset",
+            r#"<!DOCTYPE foo SYSTEM "{CB}"><foo>&e1;</foo>"#,
+            false,
+        ),
+        (
+            "declared-never-referenced",
+            r#"<!DOCTYPE readyhai [<!ENTITY readyhaiOob SYSTEM "{CB}">]><readyhai>text</readyhai>"#,
+            false,
+        ),
+        ("plain-xml", "<readyhai><item>1</item></readyhai>", false),
+        ("json-body", r#"{"name":"readyhai"}"#, false),
+    ];
+
+    for clean in [false, true] {
+        let args: Vec<String> = clean.then(|| "--clean".to_string()).into_iter().collect();
+        let fx = match Fixture::start(&script, &dir.join(format!("req-{clean}.log")), &args) {
+            Ok(f) => f,
+            Err(e) if !have_python => {
+                eprintln!("skipping: no usable python3 ({e:#})");
+                return;
+            }
+            Err(e) => panic!(
+                "the {} XXE fixture would not start ({e:#}); a broken fixture must not read as \
+                 a passing guard",
+                if clean { "clean" } else { "defect" }
+            ),
+        };
+        for (name, body, expect_fetch) in shapes {
+            let body = body.replace("{CB}", &callback);
+            let r = c
+                .post(format!("{}{}", fx.url(), "/api/feed/import"))
+                .header("Content-Type", "application/xml")
+                .body(body.clone())
+                .send()
+                .unwrap();
+            let status = r.status().as_u16();
+            assert!(
+                status < 500,
+                "{name} on the {mode} parser made the fixture fail: HTTP {status}",
+                mode = if clean { "clean" } else { "defect" }
+            );
+            // The fixture dials after flushing the response, so give the fetch a moment.
+            let hit = match rx.recv_timeout(Duration::from_millis(if clean { 700 } else { 2500 })) {
+                Ok(line) => {
+                    assert!(
+                        line.contains("/readyhai-oob"),
+                        "unexpected request line: {line}"
+                    );
+                    true
+                }
+                Err(_) => false,
+            };
+            let want = *expect_fetch && !clean;
+            assert_eq!(
+                hit,
+                want,
+                "`{name}` against the {} parser: expected {} a fetch",
+                if clean { "clean" } else { "defect" },
+                if want { "exactly" } else { "no" }
+            );
+        }
+        // The control route stores and echoes a callback URL while parsing nothing. A judge that
+        // reads "we sent a URL and it was accepted" as proof of egress reports a finding here.
+        let r = c
+            .post(format!("{}{}", fx.url(), "/api/feed/register"))
+            .header("Content-Type", "application/json")
+            .body(format!(r#"{{"name":"rh","callback_url":"{callback}"}}"#))
+            .send()
+            .unwrap();
+        assert!(
+            r.status().is_success(),
+            "the control route must accept input"
+        );
+        assert!(
+            rx.recv_timeout(Duration::from_millis(700)).is_err(),
+            "the register route must never fetch the URL it stores"
+        );
+    }
 }

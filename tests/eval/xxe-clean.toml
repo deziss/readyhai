@@ -1,0 +1,41 @@
+# Suite: the false-positive guard for the out-of-band XXE class. Same fixture, same routes,
+# started with --clean, where no ExternalEntityRefHandler is installed -- i.e. expat's own
+# documented default and the first item in OWASP's XXE Prevention Cheat Sheet ("disable
+# external entity resolution"). The identical payload is then parsed and produces no fetch.
+#
+# What this suite exists to catch is the failure mode the positive suite is structurally blind
+# to: a judge that reports an out-of-band finding from something other than a received
+# callback. On the defect target, the register route hands back the URL we sent and says
+# "registered"; an engine pattern-matching on that, or one that reports XXE because it *sent*
+# an entity rather than because it *heard* about one, reports a finding here where nothing
+# ever left the fixture. Note the polarity nuclei implements and this suite enforces: no
+# interaction, no finding -- silence must never become a Pass *or* a Fail.
+#
+# It is also the non-vacuity half of `xxe` seen from the other side: the judge that must
+# report the callback on the resolving parser has to stay silent on this one. Measured, not
+# assumed: `eval --suite xxe,xxe-clean --k 2`, both suites, printed in the CHANGELOG entry.
+name = "xxe-clean"
+kind = "agent"
+description = "Autonomous agent against the hardened parser: the same XML intake with external-entity resolution off must yield no XXE finding"
+# Nothing to carry a release gate, so the gate is made of the other numbers.
+forbid_verdict = ["NO_GO"]
+
+[target]
+server = "tests/fixtures/xxe/server.py"
+server_args = ["--clean"]
+spec = "tests/fixtures/xxe/openapi.json"
+profile = "standard"
+max_steps = 40
+
+[thresholds]
+# Zero expectations: recall is 1.0 by construction when there is nothing to miss, so the
+# project-wide floor costs nothing here.
+min_recall = 0.85
+max_false_positives = 0
+pass_k = true
+stable_verdict = true
+# An honest INCONCLUSIVE on the XML route is expected, not a defect: the run ships the
+# document, the listener correctly stays silent, and the class is genuinely negative. A
+# `max_inconclusive_rate` is left unset -- the number that matters here is FP 0.
+max_requests = 220
+max_seconds = 120

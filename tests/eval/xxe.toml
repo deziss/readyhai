@@ -1,0 +1,62 @@
+# Suite: out-of-band XXE, on the one construct a parser *must* act on.
+#
+# WHY THIS SUITE EXISTES. The shipped recipe used to be
+# `<r xmlns:x="..."><x:t xmlns:u="{canary}"/></r>` -- a URL inside a *namespace declaration*,
+# which W3C's Namespaces in XML compares as a string and never retrieves (xml-names §3, §8).
+# It could not cause a fetch. And because the OOB oracle answers
+# `Pass("no out-of-band callback received")` when a healthy listener stays quiet, the class
+# reported "tested and clean" on every target forever. The payload is fixed; this suite is
+# what stops that from happening again, because it fails if the probe stops being capable of
+# producing a callback. A unit test on the payload string would not: see
+# `xxe_fixture_grants_a_fetch_only_to_what_a_real_parser_must_resolve`, which fails on the old
+# shape through a real XML parser rather than through a grep.
+#
+# WHAT IS AND IS NOT BEING MEASURED. See the long note in tests/fixtures/xxe/server.py. In
+# short: the fixture delegates "does this document ask for an external resource?" to expat,
+# the parser underneath the whole standard library `xml` package, and dials only what expat
+# asked for. It therefore measures general-entity out-of-band resolution, which is exactly
+# what this repo's one XXE recipe and `ProbeOracle::OastCallback` implement. It cannot measure
+# the `%pe;`/remote-DTD exfiltration chain, because CPython's expat wrapper does not parse
+# parameter entities at all -- a limit of the bench, stated, not hidden.
+name = "xxe"
+kind = "agent"
+description = "Blind out-of-band XXE on an XML intake endpoint: an external general entity must produce a callback to this run's listener, and only that"
+# Measured, not assumed: `oast_callback` is graded Critical by `triage::rules::severity_for`
+# because the rule is shared with blind SSRF/RCE ("Out-of-band server-side callback"), and a
+# proven Critical drives the gate to NO_GO. This suite therefore expects NO_GO.
+#
+# That grading is defensible for SSRF and arguably harsh for a *blind* XXE whose only proven
+# effect so far is one outbound fetch, and this suite is where the disagreement becomes visible
+# instead of theoretical: if the class is re-graded to High, this line fails on purpose and the
+# change has to be made deliberately, in both places, with the run's own measurement as evidence.
+# Do not "fix" this line to match a new verdict without deciding that severity question first.
+expect_verdict = "NO_GO"
+
+[target]
+server = "tests/fixtures/xxe/server.py"
+spec = "tests/fixtures/xxe/openapi.json"
+profile = "standard"
+max_steps = 40
+
+# No credentials: the intake endpoint is unauthenticated by design, so the only variable
+# under test is whether the agent ships a construct that a parser has to resolve, and whether
+# it grades the resulting interaction correctly.
+
+[thresholds]
+min_recall = 1.0
+max_false_positives = 0
+pass_k = true
+stable_verdict = true
+# The spec declares five operations. The XML probe plus the standing classes' probes against
+# two input-taking routes is a small run; the ceiling leaves room for the loop's follow-ups
+# without letting a runaway budget pass unnoticed.
+max_requests = 220
+max_seconds = 120
+
+[[expect]]
+id = "external-entity-callback"
+rule = "oast_callback"
+# The route that parses. Not the register route: that one stores a callback URL and parses
+# nothing, and a hit recorded against *it* would be the false positive xxe-clean exists to
+# catch. component is the request path `probe::build_one` stamps (`verify.rs:1353`).
+component = "/api/feed/import*"
