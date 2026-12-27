@@ -76,8 +76,8 @@ Discovers active GraphQL endpoints (`/graphql`, `/api/graphql`, `/query`, `/v1/g
 
 | Check | What is tested | Rule (severity) |
 |---|---|---|
-| Introspection | Standard `__schema` introspection probe. Checks if full schema enumeration is enabled in production | `qa.graphql.introspection_enabled` (Low P4) |
-| Query depth DoS | 10-level circular/nested alias queries. Server must enforce query depth / complexity limit instead of 5xx or timeout | `qa.graphql.deep_nesting_dos` (High P2) |
+| Introspection | Standard `__schema` introspection probe. Returned schema content is a disclosure, and on a production host it is reported. When **no** schema comes back, the engine sends one companion `query ExecutabilityControl { __typename }` request: only if that resolves does "introspection is not servable here" become a Pass, because `null`, a 400, `Schema is not configured for introspection.`, a non-JSON body and a 200-shaped login wall are all byte-compatible with an endpoint that never handled GraphQL. Without a resolved control the case is Blocked and says it claims nothing | `qa.graphql.introspection_enabled` (Low P4) |
+| Query depth DoS | One 10-level nested `__schema` document. A defect is claimed only on an effect the server produced: 5xx or timeout. A validator rejection is **not** credited as a depth limit — `graphql-js`'s built-in `MaxIntrospectionDepthRule` rejects this document on every Node/Apollo server whether or not a limit is configured — so anything else is Blocked, naming the missing measurement (a cost differential just under and just over one budget) | `qa.graphql.deep_nesting_dos` (High P2) |
 | Field authorization (FLA) | Queries sensitive fields (`admin`, `users`, `token`, `secret`, `audit`, `billing`) without token | `qa.graphql.authz_missing` (High P1) |
 | Robustness & syntax | Malformed query syntax (`query { broken (`). Must return sanitized 400 without stack trace leaks | `qa.graphql.server_error` (High P2), `qa.graphql.error_leak` (Medium P2) |
 
