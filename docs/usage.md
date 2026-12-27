@@ -139,6 +139,28 @@ The agent runs `git diff --name-only origin/main...HEAD` in the checkout (no hoo
 
 If an index of the checkout exists (`$READYHAI_CONTEXT_INDEX`, or `<repo>/.readyhai/context-index`, built with `runners/context_retriever`), the agent asks the retriever about the changed operations (one subprocess, 60 s by default, `READYHAI_CONTEXT_TIMEOUT_SECS`). What it prints is untrusted text: it is redacted, bounded and shown as advisory notes, and adds no case. With no index the step is skipped with a note.
 
+### What "Attack chains" shows
+
+A case with `stateful_steps` (create as Alice, read as Bob, replay a token) records one entry per
+step while it runs. Both the Markdown and HTML reports print those entries under **Attack chains**
+(`src/agent/report/chains.rs`) before the executed-cases table: the identity that made each request,
+the path *after* variable substitution, the HTTP answer, the latency, and every identifier that step
+handed to the steps after it, plus the defect that cites the case.
+
+Three properties are deliberate:
+
+- **It is a transcript, not a verdict.** The section adds no relationship, score or likelihood, and
+  does not re-judge anything: the violation flag and `passed` bit are printed exactly as the runner
+  recorded them, and `judge_stateful` remains the only place a chain becomes a finding.
+- **`Completed` does not mean "expected status matched".** The step record carries no expectation,
+  only the answer, so the column says what the bit means (answered, no transport error, no violation
+  condition) and nothing more.
+- **Nothing new is unredacted, and nothing is padded.** Values are printed as stored, so a
+  secret-named harvest reads `[REDACTED]`. A step that was never sent is absent rather than
+  invented: when an earlier step fails to yield a value, the runner aborts before sending, so the
+  chain shows the steps that actually ran and the case's own assertion text carries the reason.
+  Runs with no multi-step case get no section at all.
+
 ### What the agent remembers between runs
 
 Every run against the same URL (scheme, host, port and path) reads what the earlier runs found and writes what this one found, in `<data_dir>/memory/<target_key>.json`. It is deterministic and written only from the run's test results (never from LLM text or response bodies), and it never changes a verdict by itself:

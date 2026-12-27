@@ -121,7 +121,7 @@ The pipeline orchestrator is structured according to four core engineering disci
 | `pipeline/` | Software Factory StateGraph (`graph.rs`), conditional routing, station entrance/exit Quality Gates (`gates.rs`), pipeline stages (`stages.rs`), release attestation (`gate.rs`), memory hooks, checkpoints |
 | `memory/` | Per-target memory, "Since last run", acceptance |
 | `remediation.rs` | Generic example guidance per defect class |
-| `report/` | HTML, Markdown, SARIF, JSON and JUnit renderings of a run |
+| `report/` | HTML, Markdown, SARIF, JSON and JUnit renderings of a run, including the **Attack chains** section (`report/chains.rs`): the per-step records of every multi-step case, printed as stored and joined to defects through `case_ids` -- a transcript, not a second judgement |
 | `store.rs` | Persistence under `<data>/agent-runs/`, per-run locks, sign-off, retest, delete |
 | `types/` | Shared types: request, report, planned case, result, defect, ledger, cleanup, verification, cancel token |
 

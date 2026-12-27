@@ -2,6 +2,7 @@
 //! text is escaped for the format it lands in; nothing is invented when data is missing:
 //! absent values render as "not evaluated" / "not detected".
 
+pub mod chains;
 pub mod helpers;
 pub mod html;
 pub mod html_sections;

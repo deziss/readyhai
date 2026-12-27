@@ -184,6 +184,10 @@ pub fn generate_agent_markdown_report(rep: &AgentRunReport) -> String {
         md.push_str(&md_agents(a));
     }
 
+    // Multi-step cases first: they are the ones whose evidence spans several requests, so the
+    // single-request table below cannot show how a finding was actually reached.
+    md.push_str(&super::chains::chains_markdown(rep));
+
     md.push_str("## Executed scenarios\n\n| ID | Method | Component | Technique | Status | HTTP | Latency |\n| :--- | :--- | :--- | :--- | :--- | :--- |\n");
     for c in &rep.executed_results {
         md.push_str(&format!(
