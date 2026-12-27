@@ -853,6 +853,83 @@ fn stateful_oracle_table() {
     );
 }
 
+/// A refusal and a conflict are different facts, and the Pass arm of the
+/// single-use-flow invariant used to read both of them as "duplicates were
+/// safely rejected". These assert the three-way split, and — just as important —
+/// that the suppression cannot smother a real finding.
+#[test]
+fn a_throttled_or_conflicted_burst_never_reads_as_safely_rejected() {
+    let r = |status: u16| BurstResponse {
+        status,
+        body: "{\"ok\":true}".into(),
+    };
+    let redeem = |rs: &[BurstResponse]| {
+        judge_burst_on_path(
+            &BurstFacts {
+                method: "POST",
+                requested: rs.len(),
+                responses: rs,
+                pre_read: None,
+                post_read: None,
+            },
+            "/coupons/redeem",
+        )
+    };
+    // 1 success + 1 rate-limited: the limiter did not prevent a race, it shed load.
+    let mixed: Vec<_> = [r(200), r(429)].into_iter().collect();
+    let o = redeem(&mixed);
+    assert_eq!(o.verdict, Verdict::Inconclusive, "{o:?}");
+    assert!(
+        o.checks
+            .iter()
+            .any(|c| c.detail.contains("proves rate limiting")),
+        "the reason must name the mechanism: {:?}",
+        o.checks
+    );
+    // 1 success + 1 Conflict: the target handles concurrency, so nothing is proven.
+    let conflicted: Vec<_> = [r(200), r(409)].into_iter().collect();
+    let o = redeem(&conflicted);
+    assert_eq!(o.verdict, Verdict::Inconclusive, "{o:?}");
+    assert_eq!(
+        o.max_fail_severity(),
+        None,
+        "a 409 must not be reported as a finding"
+    );
+    // The suppression must be weaker than the evidence: two concurrent successes
+    // on a single-use flow violate the invariant even when a third request was
+    // refused. Guarding this ordering explicitly, because an earlier draft of the
+    // fix put the refusal check first and quietly lost this finding.
+    let real: Vec<_> = [r(200), r(200), r(409)].into_iter().collect();
+    let o = redeem(&real);
+    assert_eq!(
+        (o.verdict, o.max_fail_severity()),
+        (Verdict::Fail, Some(Severity::High)),
+        "{o:?}"
+    );
+    let throttled_pair: Vec<_> = [r(200), r(200), r(503)].into_iter().collect();
+    assert_eq!(redeem(&throttled_pair).verdict, Verdict::Fail);
+    // A genuine rejection (4xx that is not throttling or conflict) still passes:
+    // that is a target that serialises duplicates, which is the clean answer.
+    let safe: Vec<_> = [r(200), r(400), r(422)].into_iter().collect();
+    assert_eq!(redeem(&safe).verdict, Verdict::Pass, "{safe:?}");
+    // And the operator sees a throttle even where another invariant decides.
+    let warned = redeem(&mixed);
+    assert!(
+        warned
+            .warnings
+            .iter()
+            .any(|w| w.contains("429/503") && w.contains("narrower")),
+        "a shed burst must be visible in the run: {:?}",
+        warned.warnings
+    );
+    let warned = redeem(&conflicted);
+    assert!(
+        warned.warnings.iter().any(|w| w.contains("409 Conflict")),
+        "{:?}",
+        warned.warnings
+    );
+}
+
 #[test]
 fn burst_oracle_fails_only_on_a_violated_invariant() {
     let r = |status: u16, body: &str| BurstResponse {
@@ -1817,7 +1894,7 @@ fn the_corroboration_names_a_miss_as_a_miss() {
 fn an_error_page_setting_a_cookie_is_not_reported() {
     // F5: 4xx/5xx bodies with `x-cache: Error from cloudfront` are a whole template family's FP
     // source. A denial page is not a per-user representation being shared.
-    let mut c = case("negative", "GET", "/admin");
+    let c = case("negative", "GET", "/admin");
     let h = hs(&[
         ("cache-control", "public, max-age=60"),
         ("set-cookie", "visit=1"),
