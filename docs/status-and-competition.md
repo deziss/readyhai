@@ -65,7 +65,7 @@ every header shape in both fixture modes, and flipping the fixture (`RH_FIXTURE_
 recall to 0.00 while FP stays 0. The claim graded there is deliberately weaker than "cache
 poisoning": confirming that needs writing through the cache, which this tool never does.
 
-Verdict: a security and readiness scanner with a gate, a senior-QA layer whose API and UI paths are proven live, and a deep-security autonomous agent (AST white-box + OAST + Playwright browser checks + modular exploits) whose detection is measured across 12 eval suites gating CI. What is still unproven in CI: large real-world targets (outside opt-in `bench_owasp.*` runs) and the Windows SSH probe.
+Verdict: a security and readiness scanner with a gate, a senior-QA layer whose API and UI paths are proven live, and a deep-security autonomous agent (AST white-box + OAST + Playwright browser checks + modular exploits) whose detection is measured across 14 eval suites gating CI. What is still unproven in CI: large real-world targets (outside opt-in `bench_owasp.*` runs) and the Windows SSH probe.
 
 ## Competitor comparison
 

@@ -81,7 +81,7 @@ The pipeline orchestrator is structured according to four core engineering disci
    - Type-safe `StateGraph` state machine governing the 6-station lifecycle.
    - Conditional edge routing (`RoutingCondition::NormalProgression`, `AnomalyDetected`, `ReplayRequired`, `BudgetExhausted`).
    - Attack DAG dependency engine sorting complex multi-step exploits into topological execution chains.
-   - Guarded execution semantics (`execute_guarded`) preventing cascade false positives if prerequisites fail.
+   - Guarded execution semantics (`execute_guarded`) preventing cascade false positives if prerequisites fail: a node whose prerequisite did not succeed marks its entire downstream subtree `SKIPPED (prerequisite failed)`. This is the DAG's *compilation-time* contract — the runtime case executed for a DAG is the one case it lowers to (`to_planned_case`), and `to_stateful_steps` emits every step with `actor: "user"`, so multi-actor (Alice-creates / Bob-reads) chains arrive through the stateful engine and the deterministic `attacks/{bopla,logic}.rs` generators, not through the DAG. `execute_guarded` has no caller in the pipeline yet; see the Attack DAG bullet in the README for what is and is not wired.
    - Execution graph telemetry (`GraphTelemetry`) embedded into every run report.
 
 3. **Prompt Engineering (`src/agent/prompts/`)**
