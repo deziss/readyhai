@@ -1398,6 +1398,7 @@ pub(crate) fn agent_stages(
                 },
             ),
             created: created.clone(),
+            known_routes: &disc.routes,
             tried_skills,
             max_iterations: if depth == Depth::Deep { 4 } else { 2 },
         };
