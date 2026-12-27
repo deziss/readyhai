@@ -6,65 +6,93 @@
 //! so a matcher that silently stops matching fails here rather than shrinking coverage unnoticed.
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
 
-use super::audit_tree;
 use super::types::SinkKind;
 
-fn temp_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "rh-sinkkinds-{tag}-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
+// The snippet-on-disk harness. Every fixture-writing test in this file is gated on one of these
+// four grammar features (`grammar-typescript` has no fixture here), so with `--no-default-features`
+// the helpers compiled unreferenced — and the CI job whose purpose is keeping the slim build
+// warning-free (`.github/workflows/ci.yml`, "Run clippy (no default features)": "a
+// `--no-default-features` build must stay warning-free too, or the slim build rots silently") failed
+// on *the guard itself*, four `function is never used` errors, ever since the B2 taxonomy work
+// added them. Gating the harness on exactly the features that use it is the same rule the tests
+// already follow. The two grammar-independent registry tests below stay ungated on purpose, because
+// CI runs the test suite with the grammars compiled out too.
+#[cfg(any(
+    feature = "grammar-python",
+    feature = "grammar-javascript",
+    feature = "grammar-go",
+    feature = "grammar-php"
+))]
+mod harness {
+    use crate::code_audit::{audit_tree, types::SinkKind};
+    use std::collections::BTreeSet;
+    use std::path::{Path, PathBuf};
 
-fn write(dir: &Path, rel: &str, body: &str) {
-    let p = dir.join(rel);
-    if let Some(parent) = p.parent() {
-        std::fs::create_dir_all(parent).unwrap();
+    pub(super) fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "rh-sinkkinds-{tag}-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
     }
-    std::fs::write(p, body).unwrap();
+
+    pub(super) fn write(dir: &Path, rel: &str, body: &str) {
+        let p = dir.join(rel);
+        if let Some(parent) = p.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(p, body).unwrap();
+    }
+
+    /// Rule ids present in the findings, as a set for exact membership assertions.
+    pub(super) fn rules(dir: &Path) -> BTreeSet<String> {
+        let inv = audit_tree(dir);
+        inv.findings.iter().map(|f| f.rule.clone()).collect()
+    }
+
+    /// Asserts the kind fired *and* that nothing was silently un-parsed (a skipped grammar would make
+    /// a "no sinks" result meaningless, which the repo treats as a false negative).
+    pub(super) fn assert_fires(dir: &Path, kind: SinkKind) {
+        let inv = audit_tree(dir);
+        assert!(
+            inv.grammar_skipped.is_empty(),
+            "grammar was compiled out for {kind:?}: {:?}",
+            inv.grammar_skipped
+        );
+        let present: BTreeSet<&str> = inv.findings.iter().map(|f| f.rule.as_str()).collect();
+        assert!(
+            present.contains(kind.rule_id()),
+            "expected {} in findings, got {present:?}",
+            kind.rule_id()
+        );
+        // And the finding must carry a file:linkage so white-box -> dynamic linkage can use it.
+        let f = inv
+            .findings
+            .iter()
+            .find(|f| f.rule == kind.rule_id())
+            .unwrap();
+        assert!(
+            f.location.contains(':') && f.location != ":",
+            "{} Finding must locate file:line, got {:?}",
+            kind.rule_id(),
+            f.location
+        );
+    }
 }
 
-/// Rule ids present in the findings, as a set for exact membership assertions.
-fn rules(dir: &Path) -> BTreeSet<String> {
-    let inv = audit_tree(dir);
-    inv.findings.iter().map(|f| f.rule.clone()).collect()
-}
-
-/// Asserts the kind fired *and* that nothing was silently un-parsed (a skipped grammar would make
-/// a "no sinks" result meaningless, which the repo treats as a false negative).
-fn assert_fires(dir: &Path, kind: SinkKind) {
-    let inv = audit_tree(dir);
-    assert!(
-        inv.grammar_skipped.is_empty(),
-        "grammar was compiled out for {kind:?}: {:?}",
-        inv.grammar_skipped
-    );
-    let present: BTreeSet<&str> = inv.findings.iter().map(|f| f.rule.as_str()).collect();
-    assert!(
-        present.contains(kind.rule_id()),
-        "expected {} in findings, got {present:?}",
-        kind.rule_id()
-    );
-    // And the finding must carry a file:linkage so white-box -> dynamic linkage can use it.
-    let f = inv
-        .findings
-        .iter()
-        .find(|f| f.rule == kind.rule_id())
-        .unwrap();
-    assert!(
-        f.location.contains(':') && f.location != ":",
-        "{} Finding must locate file:line, got {:?}",
-        kind.rule_id(),
-        f.location
-    );
-}
+// The gated tests below call these by bare name, exactly as before.
+#[cfg(any(
+    feature = "grammar-python",
+    feature = "grammar-javascript",
+    feature = "grammar-go",
+    feature = "grammar-php"
+))]
+use harness::{assert_fires, rules, temp_dir, write};
 
 // ---------------------------------------------------------------------------------------------
 // Python
