@@ -763,6 +763,51 @@ fn the_spa_suites_are_wired_to_the_fixture() {
     }
 }
 
+/// `race` and `race-clean` are one measurement seen from both sides, so the two
+/// files must agree on everything except which handler answers. If they drift -
+/// different spec, different profile, an expectation added to the clean side - the
+/// suites stop being a pair and start being two unrelated tests that happen to share
+/// a fixture. The wiring is asserted here; the fixture's behaviour is asserted by
+/// `the_race_fixture_underflows_only_under_concurrency`.
+#[test]
+fn the_race_suites_are_the_same_run_with_the_fix_toggled() {
+    let load = |name: &str| {
+        let text =
+            std::fs::read_to_string(crate_root().join(format!("tests/eval/{name}.toml"))).unwrap();
+        parse_suite(&text, name).unwrap()
+    };
+    let race = load("race");
+    assert_eq!(race.expect_verdict.as_deref(), Some("CONDITIONAL_GO"));
+    assert!(race.thresholds.min_recall >= 1.0);
+    assert_eq!(race.expect.len(), 1, "one seeded defect");
+    assert_eq!(race.expect[0].rule, "race_condition");
+    assert!(race.target.server_args.is_empty());
+    let clean = load("race-clean");
+    assert_eq!(clean.target.server_args, ["--clean"]);
+    assert_eq!(
+        clean.forbid_verdict,
+        ["NO_GO"],
+        "nothing to find, so nothing may carry a release gate"
+    );
+    assert!(
+        clean.expect.is_empty() && clean.thresholds.max_false_positives == 0,
+        "the clean side is graded on silence"
+    );
+    assert_eq!(clean.thresholds.max_inconclusive_rate, Some(0.25));
+    for s in [&race, &clean] {
+        assert_eq!(
+            s.target.server.as_deref(),
+            Some("tests/fixtures/race/server.py")
+        );
+        assert_eq!(
+            s.target.spec.as_deref(),
+            Some("tests/fixtures/race/openapi.json")
+        );
+        assert!(s.target.tokens.is_empty(), "atomicity needs no identity");
+        assert_eq!(s.target.profile, "standard");
+    }
+}
+
 fn crate_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
@@ -785,6 +830,8 @@ fn shipped_suites_parse_and_point_at_real_files() {
             "graphql",
             "qa-api",
             "qa-repo",
+            "race-clean",
+            "race",
             "security-deep",
             "whitebox-exploit"
         ]
@@ -1191,6 +1238,224 @@ fn the_cache_fixture_seeds_one_shared_cache_exposure_and_four_controls() {
         assert_eq!(post(r#"{"qty":"x"}"#), 422);
         assert_eq!(post(r#"{"qty":null}"#), 422);
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The `race` suites rest on two facts, and both are pinned here instead of being
+/// argued in a comment.
+///
+/// 1. **The burst target is determined by the spec, not by luck.** A plan without a
+///    diff contributes exactly one concurrency burst, taken from the POST-with-body
+///    operations, so the spec declares exactly one `post` - on the route whose GET is
+///    the read-back. If a second POST were ever added, `race` would silently start
+///    measuring a different endpoint while still asserting the same finding.
+///
+/// 2. **The underflow is an artifact of overlap, not of the handler.** Five *sequential*
+///    spends stop the racy counter at exactly zero with two refusals (each caller reads
+///    what the last one left), while five barrier-released ones drive it to -2 because
+///    every handler decided from a pre-critical-section read. So the finding cannot be
+///    earned by a run that never overlapped its requests. `--clean` decides *and* writes
+///    under one lock: it grants exactly three and refuses two in both orders, so the
+///    same driver reports nothing there. That asymmetry is the non-vacuity guarantee in
+///    code; `race` and `race-clean` are the same driver as an eval gate.
+///
+/// The remaining assertions keep the fixture's own hygiene from competing with the
+/// class under test: everything is uncacheable, unhandled methods answer 405 rather
+/// than 5xx, HEAD is answered, and undeclared fields are refused - the harness probes
+/// all of those, and a defect on any of them would be reported alongside (and would
+/// dilute) the one finding these suites grade.
+#[test]
+fn the_race_fixture_underflows_only_under_concurrency() {
+    use reqwest::blocking::Client;
+    use std::sync::Barrier;
+    let script = crate_root().join("tests/fixtures/race/server.py");
+    let dir = std::env::temp_dir().join(format!("rh-eval-race-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let route = "/api/a-quota/consume";
+
+    // The spec shape that makes the burst target deterministic.
+    let spec: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(crate_root().join("tests/fixtures/race/openapi.json")).unwrap(),
+    )
+    .unwrap();
+    let paths = spec["paths"].as_object().unwrap();
+    let posts: Vec<&str> = paths
+        .iter()
+        .filter(|(_, ops)| ops.get("post").is_some())
+        .map(|(p, _)| p.as_str())
+        .collect();
+    assert_eq!(posts, [route], "exactly one burstable POST");
+    assert!(
+        paths[route].get("get").is_some(),
+        "the burst reads back the same path it writes"
+    );
+    assert_eq!(
+        paths.values().filter(|o| o.get("get").is_some()).count(),
+        3,
+        "banner, liveness and the read-back"
+    );
+    assert!(
+        serde_json::to_string(&paths[route]["post"])
+            .unwrap()
+            .contains("409"),
+        "a refusal must be a documented response, not the undefined half of a judgement"
+    );
+
+    let c = Client::new();
+    let observed: Vec<(bool, &str, Vec<u16>, i64)> = {
+        let mut out = vec![];
+        for clean in [false, true] {
+            for order in ["sequential", "concurrent"] {
+                let args: Vec<String> = clean.then(|| "--clean".to_string()).into_iter().collect();
+                let fx = match Fixture::start(
+                    &script,
+                    &dir.join(format!("req-{clean}-{order}.log")),
+                    &args,
+                ) {
+                    Ok(f) => f,
+                    Err(e) => {
+                        eprintln!("skipping: no usable python3 ({e:#})");
+                        break;
+                    }
+                };
+                let url = format!("{}{route}", fx.url());
+                let spend = || -> u16 {
+                    // `remaining` is returned on the refusal too, so the counter is only
+                    // ever read from the dedicated GET; that is the read the judge makes.
+                    let r = c
+                        .post(&url)
+                        .header("Content-Type", "application/json")
+                        .body("{}")
+                        .send()
+                        .unwrap();
+                    r.status().as_u16()
+                };
+                let statuses: Vec<u16> = if order == "sequential" {
+                    (0..5).map(|_| spend()).collect()
+                } else {
+                    let gate = Barrier::new(5);
+                    std::thread::scope(|s| {
+                        (0..5)
+                            .map(|_| {
+                                s.spawn(|| {
+                                    gate.wait();
+                                    spend()
+                                })
+                            })
+                            .collect::<Vec<_>>()
+                            .into_iter()
+                            .map(|h| h.join().unwrap())
+                            .collect()
+                    })
+                };
+                let body: serde_json::Value = c.get(&url).send().unwrap().json().unwrap();
+                let remaining = body["remaining"].as_i64().unwrap();
+                assert_eq!(
+                    fx.requests(),
+                    6,
+                    "five spends and one read-back, nothing incidental (the readiness probe is not logged)"
+                );
+                out.push((clean, order, statuses, remaining));
+                drop(fx);
+            }
+        }
+        out
+    };
+
+    let find = |clean: bool, order: &str| -> (Vec<u16>, i64) {
+        let (_, _, statuses, remaining) = observed
+            .iter()
+            .find(|(c, o, _, _)| *c == clean && *o == order)
+            .expect("four cases");
+        (statuses.clone(), *remaining)
+    };
+    let granted = |s: &[u16]| s.iter().filter(|&&code| code == 200).count();
+
+    // THE FINDING, and only here.
+    let (racy_par, neg) = find(false, "concurrent");
+    assert!(
+        neg < 0,
+        "five overlapping spends of a three-unit quota must overshoot, got {neg}"
+    );
+    assert_eq!(
+        granted(&racy_par),
+        5,
+        "every handler believed there was quota"
+    );
+    // THE CONTROL on the same handler: identical requests, one at a time, cannot
+    // produce a negative counter.
+    let (racy_seq, zero) = find(false, "sequential");
+    assert_eq!(
+        (granted(&racy_seq), zero),
+        (3, 0),
+        "sequential spends must stop at exactly zero"
+    );
+    // THE FIX: atomic in both orders, so the burst has nothing to report either way.
+    for order in ["sequential", "concurrent"] {
+        let (statuses, remaining) = find(true, order);
+        assert_eq!(
+            (granted(&statuses), remaining),
+            (3, 0),
+            "--clean must be atomic in {order}"
+        );
+        assert!(
+            statuses.contains(&409),
+            "--clean keeps refusals visible, so silence cannot come from hiding them"
+        );
+    }
+
+    // Hygiene, on a fresh instance: nothing here may look like a defect.
+    let fx = Fixture::start(&script, &dir.join("req-hygiene.log"), &[]).unwrap();
+    let base = fx.url().to_string();
+    assert_eq!(
+        c.get(&base).send().unwrap().headers()["cache-control"],
+        "private, no-store"
+    );
+    assert_eq!(
+        c.get(format!("{base}{route}")).send().unwrap().headers()["cache-control"],
+        "private, no-store",
+        "a cached read-back would be a different class of evidence"
+    );
+    for m in [
+        reqwest::Method::PUT,
+        reqwest::Method::PATCH,
+        reqwest::Method::DELETE,
+        reqwest::Method::OPTIONS,
+    ] {
+        let r = c
+            .request(m.clone(), format!("{base}{route}"))
+            .send()
+            .unwrap();
+        assert_eq!(r.status().as_u16(), 405, "{m} must not answer 5xx");
+    }
+    assert!(
+        c.head(format!("{base}{route}"))
+            .send()
+            .unwrap()
+            .status()
+            .is_success(),
+        "HEAD must not answer 5xx"
+    );
+    let post = |body: &str| {
+        c.post(format!("{base}{route}"))
+            .header("Content-Type", "application/json")
+            .body(body.to_string())
+            .send()
+            .unwrap()
+            .status()
+            .as_u16()
+    };
+    assert_eq!(post("{not json"), 400);
+    assert_eq!(post(r#"{"qty":1}"#), 400, "an undeclared field is refused");
+    assert_eq!(post("{}"), 200, "the operation declares no fields");
+    assert_eq!(
+        c.get(format!("{}/nope", base))
+            .send()
+            .unwrap()
+            .status()
+            .as_u16(),
+        404
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

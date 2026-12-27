@@ -67,31 +67,39 @@ silently and cannot turn the job red for something that is not a regression:
 | `security-deep` | `agent` | the agent (`profile = "deep"`, `max_steps = 120`, `alice` + `admin` JWTs) against `tests/fixtures/security-deep/server.py` + `openapi.json`, deterministic, no LLM | 12 seeded security loopholes (boolean & time-delay blind SQLi, SSTI, blind OAST SSRF, open redirect, JWT `alg:none`, BFLA, mass assignment, negative quantity, TOCTOU race, DOM XSS, stored XSS) plus clean negative controls; `max_false_positives = 0`, `min_recall = 0.85`, verdict `NO_GO` |
 | `graphql` | `agent` | the agent (`profile = "deep"`, `max_steps = 60`, **no credentials**) against `tests/fixtures/graphql/server.py` + `openapi.json`, deterministic, no LLM | three GraphQL endpoints differing **only** in configuration — introspection enabled; introspection disabled with field suggestions enabled (the parity case: closed to introspection, yet still leaking names); both disabled (the sanitized control). Seeded exposures: `graphql_introspection` on the open endpoint and `graphql_name_enumeration` on the suggestion one; `graphql_schema_disclosure` is `optional`, because whether the stronger claim is earned depends on whether a scalar was among the suggestions, and the alternative outcome is a weaker claim rather than a miss. `min_recall = 1.0`, `max_false_positives = 0`, verdict `CONDITIONAL_GO` |
 | `cache` | `agent` | the agent (`profile = "deep"`, `max_steps = 60`, **no credentials**) against `tests/fixtures/cache/server.py` + `openapi.json`, deterministic, no LLM | six routes that differ only in cache discipline, one of which is a defect: `/account/summary` sets a cookie while `Cache-Control: public, max-age=604800` invites a shared cache to keep it (`cacheable_session_exposure`, Medium). The other five are the counter-fixtures and must stay silent at `max_false_positives = 0`: `private` + `Vary: Cookie` on a day-fresh response, `public` + `immutable` on a static bundle with no identity on it, an `X-Cache: MISS` / `X-Cache-Hits: 0` counter beside a cacheable directive (it counts *misses*), six presence-only CDN headers plus `Age: 10800` on a `no-store` response, `stale-while-revalidate` with a 6-hour `Age` on a `private` response, and a 403 that still sets a cookie. Verdict `CONDITIONAL_GO` because the seeded defect is Medium and the stronger claim (a cache really did serve those bytes to someone else) is never made — it needs a cache write, which this tool does not perform. Non-vacuity is asserted twice: in code (`the_cache_fixture_seeds_one_shared_cache_exposure_and_four_controls` pins every header shape in both modes) and by hand (`RH_FIXTURE_CLEAN=1 target/debug/readyhai eval --suite cache --k 1` fails recall at 0.00 while the defect route answers `private, no-store`) |
+| `race` | `agent` | the agent (`profile = "standard"`, `max_steps = 40`, **no credentials**) against `tests/fixtures/race/server.py` + `openapi.json`, deterministic, no LLM | one quota route and one defect: `POST /api/a-quota/consume` decides from a counter it read *outside* its critical section and then subtracts from the live value. Five overlapping spends of a three-unit quota all see quota available, all subtract, and the GET read-back goes negative (`race_condition`, High). The spec declares **exactly one** POST, which is what makes the burst target deterministic: a plan without a diff contributes a single burst, taken from the POST-with-body operations (`plan/openapi.rs`), so there is no dependence on property order. Verdict `CONDITIONAL_GO`, because the gate reserves `NO_GO` for a proven Critical or readiness < 70 (`ledger/scoring.rs`) and this class triages High - measured readiness 86, confidence 92. The other hostile shapes of the class (duplicate vs distinct created ids, idempotency keys, upserts, cache-served bursts, replayed nonces, per-session locking, replica lag, 429-filled bursts, multi-endpoint force-browse) are **not** seeded: no planner sends them, they are pinned by judge tests in `src/agent/oracle/tests.rs` over byte-exact bodies, and seeding routes for them would test the fixture rather than the tool |
+| `race-clean` | `agent` | the same fixture and spec with `server_args = ["--clean"]` (`--clean` decides *and* writes inside one lock, gated on the live value) | none - that is the point. The granted spends take the counter to exactly zero, the surplus callers get a documented 409 with `Retry-After` (measured: statuses `[409, 409, 409, 200, 200]`, "counter 'remaining' moved by 2 for 2 acknowledged requests"), and the burst has nothing to report. The false-positive guard for the class, and deliberately maximal on concurrency *appearance* (it still sleeps inside the window, still answers 409, still returns a changing `remaining`), so a judge grading on any of those instead of on the arithmetic fails here |
 | `whitebox-exploit` | `agent` | the agent (`profile = "standard"`, `max_steps = 40`) with `[target.repo]` (`diff_base = false`, `require_source_context = true`) against `tests/fixtures/whitebox-exploit` | discovers undocumented `/internal/debug-export` via Tree-sitter AST analysis, exploits its SQLi, and attaches `file:line` source linkage (`app.py:9 handler debug_export`); `min_recall = 1.0`, `max_false_positives = 0`, verdict `NO_GO` |
 | `qa-repo` | `repo` | static `engine::scan` (QA checks on) of `tests/fixtures/qa-repo`, findings with the `qa.` prefix | the suite/release defects in `tests/fixtures/qa-repo/EXPECTED.md` |
 
-Expected verdicts (`expect_verdict`, every run must end with it): `qa-api` `NoGo/Fail`, `qa-repo` none, `agent-api`, `agent-memory`, `agent-spa`, `security-deep` and `whitebox-exploit` `NO_GO`, `agent-diff`, `cache` and `graphql` `CONDITIONAL_GO`, `agent-spa-noauth` `NOT_EVALUATED`. `agent-spa-clean` forbids `NO_GO` instead of naming one. `graphql` and `cache` ask for `CONDITIONAL_GO` rather than `NO_GO` on purpose: every exposure those two fixtures seed is a disclosure or a configuration defect graded Medium or Low, so demanding `NO_GO` there would write an over-claim into the benchmark — and the assertion therefore doubles as a drift guard, since inflating those severities would flip the gate and fail the suite.
+Expected verdicts (`expect_verdict`, every run must end with it): `qa-api` `NoGo/Fail`, `qa-repo` none, `agent-api`, `agent-memory`, `agent-spa`, `security-deep` and `whitebox-exploit` `NO_GO`, `agent-diff`, `cache`, `graphql` and `race` `CONDITIONAL_GO`, `agent-spa-noauth` `NOT_EVALUATED`. `agent-spa-clean` and `race-clean` forbid `NO_GO` instead of naming one. `graphql`, `cache` and `race` ask for `CONDITIONAL_GO` rather than `NO_GO` on purpose, for two different reasons. For `graphql` and `cache`, every exposure those fixtures seed is a disclosure or a configuration defect graded Medium or Low. For `race`, the seeded defect is graded High, but `ledger/scoring.rs` reserves `NO_GO` for a *proven Critical* or a readiness score under 70, and the measured run scores 86 — so `NO_GO` is not what the gate computes, and asserting it would be an over-claim. In all three cases the assertion therefore doubles as a drift guard: inflating those severities (or a scoring change that pushed readiness down) would flip the gate and fail the suite.
 
 The three SPA suites exist because the first real run against a thin, login-walled SPA (NuHire) ended `NO_GO` at 55 with 15 of 18 cases INCONCLUSIVE, none of them a defect of the app: the agent's own blind spots (a 307 it did not follow, input tests aimed at an HTML shell, no route or API call found in the JS). They measure that directly: `agent-spa` that the agent gets through the wall and finds the API and the bugs behind it with few inconclusive cases, `agent-spa-clean` that it does not invent a failing verdict, `agent-spa-noauth` that missing evidence is reported as "not evaluated" with its reason and not as a failure.
 
-### Measured results (2026-12-26)
+### Measured results (2026-12-27)
 
 v3.14.2, `--k 2`, deterministic, no LLM, measured on a **release** build
-(`cargo run --release -- eval --suite all --k 2`). A debug-binary run of the same tree agrees on
-every per-suite request count, `found`, `missed` and false-positive set — all twelve compared
-element by element; wall times differ by up to 1.9s per suite, so the times below belong to the
-release run.
+(`cargo run --release -- eval --suite all --k 2`). The debug-vs-release equivalence stated here was
+established on the twelve-suite table this one grew out of (a debug run of that tree agreed on every
+per-suite request count, `found`, `missed` and false-positive set, with wall times differing by up to
+1.9s per suite); the two race suites are deterministic by construction and reproduced their case
+tallies identically across every run below, but a full debug-binary pass of all fourteen has not been
+re-run since they landed, so the times below belong to the release run.
 
-All twelve suites pass; every gate below (`min_recall`, false-positive limit,
+All fourteen suites pass; every gate below (`min_recall`, false-positive limit,
 `pass^k`, `verdict_stable`, expected verdict) is the harness's own, not a hand-picked number.
 Recall is 1.00 mean and worst in every suite. `FP` is the worst of the two runs.
 
-Adding `cache` cost the other eleven nothing, and that was measured rather than assumed: comparing
-this run against the pre-`cache` release run of the same tree, all 22 pre-existing run-pairs are
-identical on verdict, recall, `found`, `missed`, false positives, request counts and case tallies.
-Summed requests across both runs of every suite go 3,264 → 3,460; the entire +196 is the new suite
-(98 requests per run), so the shared oracle code the new class lives in changed nothing else's
-behaviour.
+Adding the two race suites cost the other twelve nothing, and that was measured rather than assumed.
+Compared field by field against the previous 12-suite release run of the same tree, every pre-existing
+run-pair matched on verdict, recall, `found`, `missed`, `optional_found`, `gap_found`, false
+positives, true positives, `allowed_seen`, request counts and case tallies — 0 differences, with only
+two sub-0.1s wall-clock deltas. The table below was then produced by a run of the final tree, and its
+twelve pre-existing request counts are exactly those the previous run published (188 / 21 / 386 /
+126 / 100 / 82 / 98 / 187 / 186 / 0 / 284 / 72). Summed over both runs of every suite, requests go
+3,460 → 3,716; the entire +256 is the two new suites at 64 requests per run, so nothing the burst
+judge shares changed another suite's behaviour. The earlier `cache` comparison (3,264 → 3,460, all
+22 pre-existing run-pairs identical) still stands underneath this one.
 
 | Suite | FP gate | FP seen | precision | requests | wall time | verdict gate |
 |---|---|---|---|---|---|---|
@@ -103,10 +111,33 @@ behaviour.
 | `agent-spa-noauth` | 0 | 0 | 1.00 | 82 | 8.6s | `NOT_EVALUATED` stable |
 | `cache` | 0 | 0 | 1.00 | 98 | 9.3s | `CONDITIONAL_GO` stable |
 | `graphql` | 0 | 0 | 1.00 | 187 | 18.6s | `CONDITIONAL_GO` stable |
+| `race` | 0 | 0 | 1.00 | 64 | 6.5s | `CONDITIONAL_GO` stable |
+| `race-clean` | 0 | 0 | 1.00 | 64 | 6.5s | must not be `NO_GO` |
 | `qa-api` | 2 | 2 | 0.78 | 186 | 48.5s | `NoGo/Fail` stable |
 | `qa-repo` | 2 | 0 | 1.00 | static | 0.1s | none |
 | `security-deep` | 0 | 0 | 1.00 | 284 | 38.7s | `NO_GO` stable |
 | `whitebox-exploit` | 0 | 0 | 1.00 | 72 | 7.2s | `NO_GO` stable |
+
+What the `race` suite does **not** measure, stated here because the fixture would be misread
+otherwise: duplicate-vs-distinct created ids, idempotency keys, upserts, cache-served bursts, replayed
+nonces, per-session locking, read-replica lag, bursts filled with 429s, multi-endpoint force-browse,
+and HTTP/2 single-packet or H1 last-byte delivery. Those shapes are *not_planned* in the specific
+sense that no planner sends them — a plan without a diff contributes exactly one concurrency burst,
+taken from the POST-with-body operations — so seeding routes for them would exercise the fixture, not
+the tool. They are pinned where they can be pinned: as judge tests in `src/agent/oracle/tests.rs` over
+byte-exact bodies of each shape. HTTP/2 single-packet is additionally impossible today (no `h2` in the
+lockfile, reqwest built without the `http2` feature, so nothing can put a request on the wire
+byte-by-byte) and is reported `not_evaluated` rather than claimed.
+
+The `race` pair is one measurement seen from both sides, and both halves were checked to be
+capable of failing. `race` reports `TOCTOU underflow: concurrent requests drove 'remaining' negative
+(-3)` with `race_condition` FAIL at High; `race-clean` reports nothing and holds 11 PASS / 1 WARN /
+1 INCONCLUSIVE in both runs. Non-vacuity is pinned in code rather than by hand:
+`the_race_fixture_underflows_only_under_concurrency` boots the fixture four ways and asserts that the
+*racy* handler underflows only when the five spends overlap (sent one at a time it stops at exactly
+zero with two refusals), so no run that failed to actually overlap its requests could earn the
+expectation. Flip the handler to decide-and-write under one lock and that same test fails with
+`must overshoot, got 0`.
 
 `agent-spa` is at recall 1.00 with FP 0 here, where the published v3.9.0 run measured 0.75 and 1;
 `security-deep` costs 284 requests where it cost 259 (the CRLF differential needs both halves of
@@ -116,13 +147,15 @@ were tuned to: `qa-api`'s limit is 2 because the QA engine's generic heuristics 
 limit, permissive CORS) can each fire once on the fixture beyond the seeded set, and
 `agent-spa-clean`'s limit is 1 because the bug-free app still legitimately warrants one
 hardening note. Both are tracked numbers, not accepted sloppiness: the gates fail the build the
-moment a third (clean-suite: second) false positive appears. `cache`, `graphql` and `whitebox-exploit` gate
-on recall 1.00 *and* zero false positives; the `cache` row's zero is the whole point of that suite,
-since five of its six routes exist only to be *not* reported. `agent-spa-clean` is the one row whose recall and
-precision must not be read as achievement: it has no seeded defects, so recall 1.00 is vacuous by
-construction and precision computes to 0.00 — what that suite actually gates is the FP ceiling (1)
-plus `max_inconclusive_rate`. The two SPA suites also carry an inconclusive ceiling (<= 25%), which
-this table omits: measured 0% and 10%.
+moment a third (clean-suite: second) false positive appears. `cache`, `graphql`, `race`,
+`race-clean` and `whitebox-exploit` gate on recall 1.00 *and* zero false positives; the zero on the
+FP-guard suites is the whole point — five of `cache`'s six routes exist only to be *not* reported,
+and `race-clean` exists so that a single reported race would fail the build. `agent-spa-clean` and
+`race-clean` are the two rows whose recall and precision must not be read as achievement: neither has
+seeded defects, so recall 1.00 is vacuous by construction (`recall` is defined as 1.0 when there is
+nothing required to miss) — what those suites actually gate is the FP ceiling plus
+`max_inconclusive_rate`. The two SPA suites and `race-clean` also carry an inconclusive ceiling
+(<= 25%), which this table omits: measured 0%, 10% and 8%.
 
 The previous published table (v3.9.0, 2026-12-01, ten suites) is superseded by this one; the
 history is in git, and citing it alongside these numbers is a mistake because the fixtures and

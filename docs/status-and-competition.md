@@ -27,26 +27,27 @@ Since 0.9.0 the trust story got its own spine: the LLM juror is advisory-only (d
 | Supply chain (`tool.osv_reachability`, scorecard, spectral, oasdiff, mutation) | Built | OSV Go call-graph + AST import enrichment (`enrich_osv_with_ast`), unit on recorded outputs; ReadyHai's *own* tree is gated by `cargo deny` (advisories/licenses/bans/sources) in CI, actions SHA-pinned — the first live run caught RUSTSEC-2026-0592 (`url` stack-overflow DoS) before release | not exercised live against external GitHub API in CI |
 | Offline bundle | Built | **live round trip: core bundle 3.63 GB, export -> import into a fresh data dir** | `full` set not exported end to end; manifest unsigned |
 | Reports: HTML, MD, Jira/GitLab/TestRail/Xray, SARIF, JUnit, dashboard | Built | unit (shape, escaping, no secrets) | tracker imports not tried in real tools |
-| **Agent** (`readyhai agent`) | **Strong on fixtures** | **eval-gated across 12 suites (`security-deep` 12 loopholes, `whitebox-exploit` AST linkage, `agent-api` 7/7, `agent-diff`, `agent-memory`, `agent-spa*`, `graphql` three-config endpoint trio, `cache` six-shape cache discipline)**; includes Playwright `BrowserSecurity`, in-process OAST collector, white-box AST bridge, and adaptive ReAct waves | opt-in `bench_owasp.{sh,ps1}` harness for live Juice Shop / VAmPI not run in CI |
+| **Agent** (`readyhai agent`) | **Strong on fixtures** | **eval-gated across 14 suites (`security-deep` 12 loopholes, `whitebox-exploit` AST linkage, `agent-api` 7/7, `agent-diff`, `agent-memory`, `agent-spa*`, `graphql` three-config endpoint trio, `cache` six-shape cache discipline, `race`/`race-clean` concurrency-burst pair)**; includes Playwright `BrowserSecurity`, in-process OAST collector, white-box AST bridge, and adaptive ReAct waves | opt-in `bench_owasp.{sh,ps1}` harness for live Juice Shop / VAmPI not run in CI |
 | Agent verifier and cleanup | Built | unit + eval (pass^k, verdict stability, timing/OAST/redirect replay); cleanup reads every 2xx DELETE back | write-method failures on real records stay `unverified` by design |
 | Agent lead, change-aware planning, memory | Built | unit + eval; white-box `--repo` works with or without diff | context retriever advisory only, unrun in CI |
 | MCP | Built | scripted-session tests, stdio isolation subprocess test; async swarm | no live Claude Code session |
-| **Eval harness and CI gates** | **Done** | the `eval` job, fmt, clippy `-D warnings`, tests, frontend, Python, PR image builds | 12 suites gated on every CI run (CI runs `eval --suite all`, so a new suite is gated the moment it lands) |
+| **Eval harness and CI gates** | **Done** | the `eval` job, fmt, clippy `-D warnings`, tests, frontend, Python, PR image builds | 14 suites gated on every CI run (CI runs `eval --suite all`, so a new suite is gated the moment it lands) |
 | Vulnerability record & exchange (vulndb, `vulns … vex`) | Built | cross-scan JSONL DB with triage statuses surviving re-scans; OpenVEX v0.2.0 export whose only `affected` claim is an exploit-template reproduction (`verified`), everything else `under_investigation` with notes, never `not_affected`/`fixed`; 9 honesty tests | no VEX *ingestion* yet; no CSAF |
 | Agent Studio | Built | vitest (**243 cases, 22 files**: run status, cancel, composer, ledger, verdict badge, network lab, stepper, API helpers, plus the dashboard derivation layer, the fleet-trends readers, the UI/UX rating tab, the localStorage cache contract and the prefs store); own design tokens, prefs (theme/density/accents/colour-blind palette), Dashboard that renders absent measurements as absent, Fleet trends tab, UI/UX tab with per-dimension score bars | no browser end-to-end test in CI |
 | Ops | One scan worker, file store, bearer token (+RBAC matrix), static dashboard; hardened image (non-root, read-only rootfs, 239 MB) | bounded 1-in-flight worker, bounded offload pool shedding `503`/`Retry-After` under pressure, mutate/fix API budgets — live-tested in the released container | no multi-user mode, no persisted queue |
 
-### Measured detection (2026-12-26, v3.14.2, `eval --k 2`, deterministic, no LLM, release build)
+### Measured detection (2026-12-27, v3.14.2, `eval --k 2`, deterministic, no LLM, release build)
 
-12/12 suites pass their gates. Recall is 1.00 (mean and worst run) in all twelve; pass^k and verdict
-stability hold everywhere. False positives, worst run of two: **0 in ten suites**, including all
-five gates that demand zero — `security-deep` (12 loopholes in 284 requests, 38.9s),
+14/14 suites pass their gates. Recall is 1.00 (mean and worst run) in all fourteen; pass^k and verdict
+stability hold everywhere. False positives, worst run of two: **0 in twelve suites**, including all
+eight gates that demand zero — `security-deep` (12 loopholes in 284 requests, 38.7s),
 `whitebox-exploit` (recall 1.00 with `file:line` source linkage), `agent-diff` / `agent-spa-noauth`,
-the `graphql` suite (187 requests, `min_recall = 1.0`) and the new `cache` suite (98 requests,
-`min_recall = 1.0`) — with the remaining two at their declared ceilings: 1 on the bug-free SPA
-(cap 1) and 2 on `qa-api` (cap 2). `agent-spa` measured 0
+the `graphql` suite (187 requests, `min_recall = 1.0`), the `cache` suite (98 requests,
+`min_recall = 1.0`) and the new `race` / `race-clean` pair (64 requests each, `race` at
+`min_recall = 1.0` and `race-clean` graded on silence) — with the remaining two at their declared
+ceilings: 1 on the bug-free SPA (cap 1) and 2 on `qa-api` (cap 2). `agent-spa` measured 0
 here; the v3.9.0 run measured 1. Full table with per-suite numbers:
-[eval.md](eval.md#measured-results-2026-12-26).
+[eval.md](eval.md#measured-results-2026-12-27).
 
 The `graphql` suite exists to refute a claim rather than to flatter one. Its three endpoints differ
 **only** in configuration — introspection on; introspection off with field suggestions still on;

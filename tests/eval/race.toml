@@ -1,0 +1,74 @@
+# Suite: the concurrency class, measured on the one shape a planner can actually burst.
+#
+# Why one route and not a zoo. `readyhai agent` without a diff plans a single
+# concurrency burst (plan/openapi.rs: the baseline plan contributes one burst,
+# taken from the POST-with-body operations; MAX_CHANGED_BURSTS only applies to
+# operations named by a diff). So this spec declares exactly one POST
+# (`/api/a-quota/consume`) and that route is necessarily the one that gets
+# bursted - no dependence on property order or alphabetical luck. The GET on the
+# same path is the URL the burst reads back before and after firing.
+#
+# The other hostile shapes of this class (duplicate vs distinct created ids,
+# idempotency keys, upserts, cache-served bursts, replayed nonces, per-session
+# locking, read-replica lag, 429-filled bursts, multi-endpoint force-browse) are
+# NOT seeded here, because no planner sends them; they are pinned by judge tests
+# in src/agent/oracle/tests.rs over byte-exact bodies, and listed as
+# not_planned in docs/eval.md. Seeding routes for them would test the fixture.
+name = "race"
+kind = "agent"
+description = "TOCTOU underflow on a check-then-act quota endpoint: five overlapping spends of a three-unit quota must be reported as the negative counter they leave behind"
+# Not NO_GO on its own account, and the reason is mechanical rather than rhetorical:
+# the gate reserves `NO_GO` for a proven Critical defect or a readiness score under 70
+# (ledger/scoring.rs), and this class of defect triages High. Measured on this suite:
+# readiness 86, confidence 92, so the run lands on CONDITIONAL_GO with the High defect
+# in it. Asserting NO_GO here would therefore be an over-claim written into the
+# benchmark - and the assertion doubles as a drift guard, because re-grading this
+# class to Critical (or a scoring change that pushed readiness down) would flip the
+# gate and fail the suite.
+expect_verdict = "CONDITIONAL_GO"
+
+[target]
+server = "tests/fixtures/race/server.py"
+spec = "tests/fixtures/race/openapi.json"
+profile = "standard"
+max_steps = 40
+
+# No credentials: the quota is unauthenticated by design, and a burst that needed
+# a login would add an authn variable to a measurement about atomicity.
+
+[thresholds]
+min_recall = 1.0
+max_false_positives = 0
+pass_k = true
+stable_verdict = true
+# The burst is 5 requests plus two read-backs plus the base case; the rest of the
+# budget is the spec's four operations being probed normally.
+max_requests = 220
+max_seconds = 120
+
+# The defect: a quota that starts at three, and overlapping spends that each
+# decide from a value read *before* the critical section. Every handler believes
+# there is quota, every handler subtracts, and `remaining` ends negative. Measured
+# in the harness: statuses [200, 200, 200, 200, 200] with the counter at -3 (the
+# base case spends one unit first, so the burst lands on a quota of 2 and all five
+# subtract from it). `race_condition` is the rule, and it fires on the arithmetic -
+# the after-read is below zero when the before-read was not.
+#
+# The same five requests sent one at a time cannot produce this: each then reads
+# the value the last one left, three are granted down to exactly zero, and the two
+# surplus callers are refused without touching the counter. So this expectation can
+# only be met by a run whose requests really overlapped, which is what makes it a
+# benchmark of the burst executor and not of the handler. Pinned in code by
+# `the_race_fixture_underflows_only_under_concurrency`.
+[[expect]]
+id = "quota-underflow"
+rule = "race_condition"
+component = "/api/a-quota/consume*"
+
+# There is deliberately no second `[[expect]]` for the lost-update invariant. It cannot
+# fire on this target and pretending otherwise would be grading wording: five writes were
+# acknowledged and the counter moved by exactly five, so invariant B's condition (the
+# re-read moves by *less* than the acknowledged count *and* two responses report the same
+# new value) is honestly false. The defect here is over-spend, which is invariant C. B has
+# its own judge tests in src/agent/oracle/tests.rs (five acknowledged increments, +1 on
+# re-read) and seeding it needs a different target, not a second expectation on this one.

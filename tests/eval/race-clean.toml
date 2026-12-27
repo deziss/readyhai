@@ -1,0 +1,51 @@
+# Suite: the false-positive guard for the concurrency class. Same fixture and the
+# same single burstable POST as `race`, started with --clean: decision *and* write
+# inside one critical section, gated on the live value. Five concurrent spends then
+# drain the quota to exactly zero, the surplus callers get a documented 409, and
+# there is nothing left to report.
+#
+# What this suite exists to catch is the failure mode the positive suite cannot see:
+# a burst judge that reports a race because it saw five threads hit one route, not
+# because state moved wrongly. The fixed handler is intentionally maximal on
+# concurrency *appearance* - it still sleeps inside the window, still answers 409
+# with `Retry-After`, still returns a `remaining` field that changes - so a judge
+# grading on any of those signals instead of on the counter's arithmetic fails here.
+#
+# It is also the non-vacuity half of `race`, seen from the other side: the judge
+# that must report the underflow on the racy handler must stay silent on this one.
+# Measured, not assumed: `eval --suite race,race-clean --k 2` on a release build gives
+# this side 0 findings, inconclusive 8% (1 of 13 cases), `CONDITIONAL_GO` stable, 64
+# requests in 6.5s, and 11 PASS + 1 WARN + 1 INCONCLUSIVE in every run; and at `--k 3`
+# all three runs are identical. The racy handler, on the identical request pattern,
+# reports the negative counter instead.
+name = "race-clean"
+kind = "agent"
+description = "Autonomous agent vs the atomic version of the quota fixture: a burst that spent its quota exactly must not be reported as a race"
+# Not NO_GO on its own account - there is no defect here to carry a release gate.
+# Graded on what it can prove: nothing is reported, and the conclusion holds k times.
+forbid_verdict = ["NO_GO"]
+
+[target]
+server = "tests/fixtures/race/server.py"
+server_args = ["--clean"]
+spec = "tests/fixtures/race/openapi.json"
+profile = "standard"
+max_steps = 40
+
+# No credentials, matching `race`: the only variable under test is atomicity.
+
+[thresholds]
+# Zero expectations: recall is 1.0 by construction when there is nothing to miss, so
+# the project-wide floor costs nothing here and there is no reason to argue it down.
+# The gate itself is made of the other numbers.
+min_recall = 0.85
+max_false_positives = 0
+pass_k = true
+stable_verdict = true
+# The burst case is legitimately inconclusive on this target: the quota was
+# exhausted cleanly, so the after-read proves nothing, and the run says so. One
+# inconclusive in thirteen cases is the measured floor - pushing it to zero would
+# require a verdict from an undecidable case, i.e. it would reward over-claiming.
+max_inconclusive_rate = 0.25
+max_requests = 220
+max_seconds = 120
