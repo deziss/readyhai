@@ -173,6 +173,40 @@ pub fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()>
     })
 }
 
+/// Why a provider returned no answer text, said in a way an operator can act on.
+///
+/// This exists because the two causes are opposite in meaning and were previously indistinguishable:
+/// a call can come back empty because the provider's *own content filters* refused the payload
+/// (a moderation block), or because the model produced nothing usable (ran out of tokens, emitted
+/// only reasoning). The first means the text we sent tripped a safety classifier upstream; the second
+/// means the model was reached. An operator reading the run's notes must be able to tell "our input
+/// was blocked" from "the model was unreachable", because only the first is fixed by changing what we
+/// send - and an empty answer is never evidence that a check ran clean.
+///
+/// `finish_reason` (OpenAI-shaped) and `stop_reason` (Anthropic-shaped) are read from whatever the
+/// response carries; `unknown` is reported plainly rather than guessed at.
+fn empty_answer_cause(v: &Value) -> &'static str {
+    let reason = ["finish_reason", "stop_reason"]
+        .iter()
+        .find_map(|k| v["choices"][0][k].as_str().or_else(|| v[k].as_str()))
+        .unwrap_or("");
+    let low = reason.to_ascii_lowercase();
+    if low.contains("content_filter")
+        || low.contains("refusal")
+        || low.contains("safety")
+        || low.contains("block")
+    {
+        "the provider's own content filter stopped this call (whatever we sent tripped its safety \
+         classifier upstream)"
+    } else if low.contains("length") || low.contains("max_tokens") {
+        "the answer was cut off at the token limit before any content was produced"
+    } else if low.is_empty() {
+        "the provider returned no answer text and no finish reason"
+    } else {
+        "the provider returned no answer text"
+    }
+}
+
 /// The model's answer text. The `reasoning` / `reasoning_content` fields are NEVER the answer:
 /// a model that only produced reasoning (e.g. ran out of tokens while thinking) is an error.
 fn openai_answer(v: &Value) -> Result<String> {
@@ -189,7 +223,7 @@ fn openai_answer(v: &Value) -> Result<String> {
                 v["choices"][0]["finish_reason"].as_str().unwrap_or("?")
             );
         }
-        bail!("LLM returned empty content");
+        bail!("LLM returned empty content: {}", empty_answer_cause(v));
     }
     Ok(content)
 }
@@ -336,7 +370,7 @@ pub(crate) fn raw_once(
                 .filter_map(|c| c["text"].as_str())
                 .collect::<String>();
             if text.trim().is_empty() {
-                bail!("LLM returned empty content");
+                bail!("LLM returned empty content: {}", empty_answer_cause(&v));
             }
             Ok(text)
         }
@@ -460,4 +494,34 @@ pub fn ask_typed<T: serde::de::DeserializeOwned>(
         check(&t)
     })?;
     serde_json::from_value(v).map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::empty_answer_cause;
+    use serde_json::json;
+
+    /// A provider moderation block and a merely-empty answer must not read the same: one is fixed
+    /// by changing what we send, the other by retrying or resizing the request, and a run note
+    /// cannot tell the operator either way unless the cause survives into the message.
+    #[test]
+    fn an_empty_answer_names_its_cause() {
+        let blocked =
+            json!({"choices": [{"message": {"content": ""}, "finish_reason": "content_filter"}]});
+        assert!(empty_answer_cause(&blocked).contains("content filter"));
+        // Anthropic-shaped refusals carry `stop_reason` at the top level, not in `choices`.
+        let refused = json!({"content": [], "stop_reason": "refusal"});
+        assert!(empty_answer_cause(&refused).contains("content filter"));
+        let cut = json!({"choices": [{"message": {"content": ""}, "finish_reason": "length"}]});
+        assert!(empty_answer_cause(&cut).contains("token limit"));
+        let blank = json!({"choices": [{"message": {"content": ""}}]});
+        assert!(empty_answer_cause(&blank).contains("no finish reason"));
+        // An unexpected reason is reported plainly; guessing is the failure mode this avoids.
+        let other =
+            json!({"choices": [{"message": {"content": ""}, "finish_reason": "pause_turn"}]});
+        assert_eq!(
+            empty_answer_cause(&other),
+            "the provider returned no answer text"
+        );
+    }
 }
