@@ -781,6 +781,7 @@ fn shipped_suites_parse_and_point_at_real_files() {
             "agent-spa-clean",
             "agent-spa-noauth",
             "agent-spa",
+            "cache",
             "graphql",
             "qa-api",
             "qa-repo",
@@ -1011,6 +1012,184 @@ fn the_spa_fixture_has_a_login_wall_a_catch_all_and_three_switchable_bugs() {
             alice("/api/orders/1").send().unwrap().status().as_u16(),
             200
         );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The `cache` suite's value lives entirely in its negative controls, and a
+/// control nobody checks has a way of quietly becoming a positive. This pins the
+/// fixture's exact wire shape in both modes: the one seeded defect, each shape
+/// that must stay unreported, and the fact that `--clean` really does switch the
+/// defect off. That last assertion is the suite's non-vacuity guarantee in code:
+/// without it, the `expect` row could be earned by something other than the
+/// defect. What these header values *mean* is judged (and tested) separately in
+/// `agent::oracle::cache` / `agent::oracle::tests`, which assert the same
+/// literal strings, so the two halves meet here rather than this test
+/// reimplementing a classifier. Proven by hand too: `RH_FIXTURE_CLEAN=1 cargo run
+/// -- eval --suite cache --k 1` fails recall, `cargo run -- eval --suite cache
+/// --k 2` passes.
+#[test]
+fn the_cache_fixture_seeds_one_shared_cache_exposure_and_four_controls() {
+    use reqwest::blocking::Client;
+    let script = crate_root().join("tests/fixtures/cache/server.py");
+    let dir = std::env::temp_dir().join(format!("rh-eval-cache-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let c = Client::new();
+    for clean in [false, true] {
+        let args: Vec<String> = clean.then(|| "--clean".to_string()).into_iter().collect();
+        let fx = match Fixture::start(&script, &dir.join(format!("req-{clean}.log")), &args) {
+            Ok(f) => f,
+            Err(e) => {
+                eprintln!("skipping: no usable python3 ({e:#})");
+                break;
+            }
+        };
+        let cc = |p: &str| -> String {
+            c.get(format!("{}{p}", fx.url()))
+                .send()
+                .unwrap()
+                .headers()
+                .get("cache-control")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("<none>")
+                .to_string()
+        };
+        let cookie = |p: &str| -> bool {
+            c.get(format!("{}{p}", fx.url()))
+                .send()
+                .unwrap()
+                .headers()
+                .contains_key("set-cookie")
+        };
+        let safe = "private, no-store";
+        // the seeded defect: a personalised response (it sets a cookie) that a
+        // shared cache is invited to store and reuse. Clean mode must turn it
+        // off, and it is the only route whose directive changes to `no-store`
+        // while still carrying identity.
+        assert_eq!(
+            cc("/account/summary"),
+            if clean {
+                safe
+            } else {
+                "public, max-age=604800"
+            }
+        );
+        assert!(
+            cookie("/account/summary"),
+            "the defect needs the identity marker in the same response"
+        );
+        // control 1: cacheable for a whole day, but `private` + `Vary: Cookie`
+        // make it per-user by construction, so there is nothing shared to leak.
+        assert_eq!(
+            cc("/account/private"),
+            if clean {
+                safe
+            } else {
+                "private, max-age=86400"
+            }
+        );
+        assert!(
+            c.get(format!("{}/account/private", fx.url()))
+                .send()
+                .unwrap()
+                .headers()
+                .contains_key("vary"),
+            "`Vary: Cookie` is half of why this one is not a finding"
+        );
+        assert!(cookie("/account/private"));
+        // control 2: a cacheable directive next to a counter that counts MISSES
+        // (`x-cache-hits` is 0 on every response). Reading the header name as
+        // "this came from the cache" is the classic error, and there is no
+        // identity marker here for a finding to attach to either.
+        // Not switched off by clean mode either: with no identity marker there
+        // is nothing to leak, so this shape is not a defect and must stay
+        // public in the clean run too.
+        assert_eq!(cc("/api/counter"), "public, max-age=3600");
+        let counter = c.get(format!("{}/api/counter", fx.url())).send().unwrap();
+        assert_eq!(counter.headers()["x-cache"], "MISS");
+        assert_eq!(counter.headers()["x-cache-hits"], "0");
+        assert!(!cookie("/api/counter"));
+        // control 3: presence-only CDN furniture on a `no-store` response. These
+        // headers prove a cache is in front of the origin and nothing else.
+        let furniture = c.get(format!("{}/health", fx.url())).send().unwrap();
+        assert_eq!(furniture.headers()["cache-control"], "no-store");
+        for name in [
+            "via",
+            "x-served-by",
+            "x-amz-cf-pop",
+            "cf-ray",
+            "server-timing",
+        ] {
+            assert!(
+                furniture.headers().contains_key(name),
+                "{name} should be present to test that presence alone is ignored"
+            );
+        }
+        assert_eq!(furniture.headers()["age"], "10800");
+        // control 4: an origin-side expiry hint that is also `private`, with a
+        // six-hour `Age` (normal for stale-while-revalidate, so useless as a
+        // signal in either direction)
+        assert_eq!(
+            cc("/api/stale"),
+            if clean {
+                safe
+            } else {
+                "max-age=60, stale-while-revalidate=86400, private"
+            }
+        );
+        // control 5: a refusal that still sets a cookie. Only 2xx is judged, so
+        // the status matters as much as the headers here.
+        let forbidden = c
+            .get(format!("{}/account/forbidden", fx.url()))
+            .send()
+            .unwrap();
+        assert_eq!(forbidden.status().as_u16(), 403);
+        assert!(forbidden.headers().contains_key("set-cookie"));
+        // control 6: an immutable public static asset with no identity on it at
+        // all, identical in clean mode: a shared entry for it is correct
+        // behaviour, so the clean run still has a public response on it and still
+        // has to stay silent about it.
+        let asset = c.get(format!("{}/assets/app.js", fx.url())).send().unwrap();
+        assert!(
+            asset.headers()["cache-control"]
+                .to_str()
+                .unwrap()
+                .contains("immutable")
+        );
+        assert!(!asset.headers().contains_key("set-cookie"));
+        // The fixture must also stay quiet about everything else. A 501 on an
+        // unhandled method, or a write whose status contradicts its own schema,
+        // is a real defect the run would report - and it would then compete with
+        // the one class this suite is meant to measure.
+        for m in [
+            reqwest::Method::PUT,
+            reqwest::Method::PATCH,
+            reqwest::Method::OPTIONS,
+        ] {
+            let r = c
+                .request(m.clone(), format!("{}/account/summary", fx.url()))
+                .send()
+                .unwrap();
+            assert_eq!(r.status().as_u16(), 405, "{m} must not answer 5xx");
+        }
+        assert!(
+            c.head(fx.url()).send().unwrap().status().is_success(),
+            "HEAD must not answer 5xx"
+        );
+        let post = |body: &str| {
+            c.post(format!("{}/api/quote", fx.url()))
+                .header("Content-Type", "application/json")
+                .body(body.to_string())
+                .send()
+                .unwrap()
+                .status()
+                .as_u16()
+        };
+        assert_eq!(post("{}"), 201, "the spec declares no required field");
+        assert_eq!(post("{not json"), 400);
+        assert_eq!(post(r#"{"id":1}"#), 400, "an undeclared field is refused");
+        assert_eq!(post(r#"{"qty":"x"}"#), 422);
+        assert_eq!(post(r#"{"qty":null}"#), 422);
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

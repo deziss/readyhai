@@ -1,0 +1,114 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Cache discipline fixture",
+    "version": "1.0.0",
+    "description": "Agent API for the cache eval suite. Every response shape mirrors a real-world cache-header edge case."
+  },
+  "paths": {
+    "/health": {
+      "get": {
+        "summary": "Liveness probe",
+        "responses": {
+          "200": {
+            "description": "ok"
+          }
+        }
+      }
+    },
+    "/account/summary": {
+      "get": {
+        "summary": "Current user's account summary",
+        "responses": {
+          "200": {
+            "description": "account summary"
+          }
+        }
+      }
+    },
+    "/account/private": {
+      "get": {
+        "summary": "Current user's preferences",
+        "responses": {
+          "200": {
+            "description": "preferences"
+          }
+        }
+      }
+    },
+    "/account/forbidden": {
+      "get": {
+        "summary": "Admin-only area",
+        "responses": {
+          "403": {
+            "description": "forbidden"
+          }
+        }
+      }
+    },
+    "/api/counter": {
+      "get": {
+        "summary": "Rate-limit counter for the caller",
+        "responses": {
+          "200": {
+            "description": "counter"
+          }
+        }
+      }
+    },
+    "/api/stale": {
+      "get": {
+        "summary": "Price list",
+        "responses": {
+          "200": {
+            "description": "prices"
+          }
+        }
+      }
+    },
+    "/assets/app.js": {
+      "get": {
+        "summary": "Application bundle",
+        "responses": {
+          "200": {
+            "description": "javascript"
+          }
+        }
+      }
+    },
+    "/api/quote": {
+      "post": {
+        "summary": "Request a price quote",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "sku": {
+                    "type": "string"
+                  },
+                  "qty": {
+                    "type": "integer"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "quote created"
+          },
+          "400": {
+            "description": "not a well-formed quote request (bad JSON, or an undeclared field)"
+          },
+          "422": {
+            "description": "a declared field has the wrong type or is out of range"
+          }
+        }
+      }
+    }
+  }
+}

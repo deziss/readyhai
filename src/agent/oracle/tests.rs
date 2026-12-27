@@ -1607,3 +1607,221 @@ fn the_error_side_gate_is_reported_once_per_code_and_not_double_counted() {
         r.checks
     );
 }
+
+/// The judge's cacheable-session check, graded against the counter-fixtures this module's research
+/// produced. `obs()` carries no headers, so each case builds its own `Observation`.
+fn hdrs<'a>(
+    status: u16,
+    ct: &'a str,
+    body: &'a str,
+    headers: &'a [(String, String)],
+) -> Observation<'a> {
+    Observation {
+        status,
+        content_type: ct,
+        headers,
+        body,
+        sent_values: &[],
+        is_spa_shell: false,
+        authenticated: false,
+        https: true,
+        request_body: None,
+        origin: None,
+        latency_ms: 5,
+        probe: None,
+    }
+}
+
+fn hs(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+    pairs
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+}
+
+fn session_code(r: &OracleOutcome) -> Option<&OracleCheck> {
+    r.checks
+        .iter()
+        .find(|k| k.code == "cacheable_session_exposure")
+}
+
+#[test]
+fn a_cookie_setting_response_publicly_storable_fails_once() {
+    let mut c = case("boundary", "GET", "/account/settings");
+    c.expected_status = Some(200);
+    let h = hs(&[
+        ("cache-control", "public, max-age=600"),
+        ("set-cookie", "session=abc; Secure"),
+        ("content-type", "text/html"),
+    ]);
+    let r = judge(
+        &c,
+        &hdrs(
+            200,
+            "text/html",
+            "<html>the signed-in dashboard body</html>",
+            &h,
+        ),
+    );
+    let k = session_code(&r).unwrap_or_else(|| panic!("must fire: {:?}", r.checks));
+    assert_eq!(k.severity, Some(Severity::Medium));
+    assert_eq!(
+        r.checks
+            .iter()
+            .filter(|k| k.code == "cacheable_session_exposure")
+            .count(),
+        1,
+        "one finding per response, however many headers matched"
+    );
+    // Rides along as corroboration only; the `Silent` wording also proves a header-less CDN
+    // response is described honestly rather than being called uncached.
+    assert!(k.detail.contains("no cache header at all"), "{}", k.detail);
+}
+
+#[test]
+fn a_correctly_private_session_response_is_never_reported() {
+    // The single most common healthy shape. A check that reports this is the noise the audited
+    // toxicache-style tools produce (they ask only "is there a cache header / is there a cookie").
+    for raw in [
+        "private, no-store",
+        "private, max-age=0, must-revalidate",
+        "no-cache, no-store, max-age=0",
+    ] {
+        let mut c = case("boundary", "GET", "/account/settings");
+        c.expected_status = Some(200);
+        let h = hs(&[("cache-control", raw), ("set-cookie", "csrf=1; HttpOnly")]);
+        let r = judge(
+            &c,
+            &hdrs(
+                200,
+                "text/html",
+                "<html>the signed-in dashboard body</html>",
+                &h,
+            ),
+        );
+        assert!(
+            session_code(&r).is_none(),
+            "`{raw}` is correct practice, got {:?}",
+            r.checks
+        );
+    }
+}
+
+#[test]
+fn a_cacheable_static_asset_without_a_cookie_is_not_a_finding() {
+    let mut c = case("boundary", "GET", "/assets/app.js");
+    c.expected_status = Some(200);
+    let h = hs(&[("cache-control", "public, max-age=31536000, immutable")]);
+    let r = judge(
+        &c,
+        &hdrs(200, "application/javascript", "console.log(1)", &h),
+    );
+    assert!(
+        session_code(&r).is_none(),
+        "an immutable asset is exactly what a CDN is for: {:?}",
+        r.checks
+    );
+}
+
+#[test]
+fn max_age_zero_invites_nobody() {
+    // `max-age=0` is how a site says "revalidate every time". A rule that reads any `max-age` as a
+    // positive TTL flags every HTML page on the web, so this must stay silent.
+    let mut c = case("boundary", "GET", "/");
+    c.expected_status = Some(200);
+    let h = hs(&[("cache-control", "max-age=0"), ("set-cookie", "s=1")]);
+    let r = judge(
+        &c,
+        &hdrs(200, "text/html", "<html>a normal home page body</html>", &h),
+    );
+    assert!(session_code(&r).is_none(), "{:?}", r.checks);
+}
+
+#[test]
+fn cdn_prestige_headers_alone_do_not_create_the_finding() {
+    // F7: the fully dynamic Cloudflare/Varnish/Fastly front door. `canSeeCache`-style checks treat
+    // this as "cache visible"; a finding built on it would fire on every CDN-backed site.
+    let mut c = case("boundary", "GET", "/api/session");
+    c.expected_status = Some(200);
+    let h = hs(&[
+        ("server-timing", "cdn-cache;desc=Hit, edge;dur=42"),
+        ("x-served-by", "cache-lhr7346-LHR"),
+        ("via", "1.1 varnish"),
+        ("cf-ray", "8c1f0a4b9d-cdg"),
+        ("age", "10800"),
+        ("set-cookie", "sid=1"),
+    ]);
+    let r = judge(&c, &hdrs(200, "application/json", r#"{"user":"ana"}"#, &h));
+    assert!(
+        session_code(&r).is_none(),
+        "presence and a large Age must not substitute for a `Cache-Control` invitation: {:?}",
+        r.checks
+    );
+}
+
+#[test]
+fn a_hit_on_a_private_response_is_still_not_reported() {
+    // F1/F3 shape, the serve-stale case: `Age` far beyond `max-age` plus a HIT word on a response
+    // the origin explicitly keeps private. Healthy and high-traffic; poisoning-grade claims here are
+    // exactly what RFC 9111's stale-serving rules forbid.
+    let mut c = case("boundary", "GET", "/account/settings");
+    c.expected_status = Some(200);
+    let h = hs(&[
+        ("cf-cache-status", "STALE"),
+        ("age", "10800"),
+        (
+            "cache-control",
+            "private, max-age=3600, stale-while-revalidate=86400",
+        ),
+        ("set-cookie", "session=x"),
+    ]);
+    let r = judge(
+        &c,
+        &hdrs(
+            200,
+            "text/html",
+            "<html>the signed-in dashboard body</html>",
+            &h,
+        ),
+    );
+    assert!(session_code(&r).is_none(), "{:?}", r.checks);
+}
+
+#[test]
+fn the_corroboration_names_a_miss_as_a_miss() {
+    // When the finding does fire on a MISS, the detail must not imply the body was already served
+    // from the cache; the defect is that it *may* be, which is what a MISS on this response means.
+    let mut c = case("boundary", "GET", "/account/settings");
+    c.expected_status = Some(200);
+    let h = hs(&[
+        ("cache-control", "public, max-age=600"),
+        ("x-cache", "MISS from cloudfront"),
+        ("x-cache-hits", "0"),
+        ("set-cookie", "session=x"),
+    ]);
+    let r = judge(
+        &c,
+        &hdrs(
+            200,
+            "text/html",
+            "<html>the signed-in dashboard body</html>",
+            &h,
+        ),
+    );
+    let k = session_code(&r).expect("must fire");
+    assert!(k.detail.contains("MISS for this response"), "{}", k.detail);
+    assert!(!k.detail.contains("already served"), "{}", k.detail);
+}
+
+#[test]
+fn an_error_page_setting_a_cookie_is_not_reported() {
+    // F5: 4xx/5xx bodies with `x-cache: Error from cloudfront` are a whole template family's FP
+    // source. A denial page is not a per-user representation being shared.
+    let mut c = case("negative", "GET", "/admin");
+    let h = hs(&[
+        ("cache-control", "public, max-age=60"),
+        ("set-cookie", "visit=1"),
+    ]);
+    let r = judge(&c, &hdrs(403, "text/html", "<html>forbidden</html>", &h));
+    assert!(session_code(&r).is_none(), "{:?}", r.checks);
+}

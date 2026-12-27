@@ -1,8 +1,12 @@
 //! Central oracle evaluation engine: dispatches security checks, contract enforcement, and invariants.
+//!
+//! Cache evidence is read here through `oracle::cache`, which owns every rule about what a CDN
+//! header can prove; this file only decides when to ask.
 
 use super::super::triage::severity_for;
 use super::super::types::PlannedCase;
 use super::access::{cors_check, denied_check, sensitive_checks};
+use super::cache::{CacheHit, interpret_headers, shared_cache_invitation};
 use super::contract::{
     class_evidence, contract_checks, excessive_data_exposure_check, is_traversal_probe, json_of,
     mass_assignment_reflection, traversal_signature,
@@ -76,6 +80,42 @@ pub fn judge(case: &PlannedCase, o: &Observation) -> OracleOutcome {
             denied_check(case, o, tech, &mut checks);
         } else if exp != Expect::Denied {
             expectation_checks(case, o, tech, exp, &mut checks);
+        }
+    }
+
+    // 4b. cacheable session response: judged off headers the run already has, so it costs no
+    // request and writes nothing. The claim is deliberately narrower than "cache poisoning":
+    // this response *invites* a shared cache to store and reuse it while also handing out a
+    // cookie, which is a configuration defect provable from the headers alone. Whether any CDN
+    // actually served those bytes to somebody else needs a second identity and is never claimed
+    // here (see `oracle/cache.rs`, rule 1). No `Pass` is emitted when it does not fire: this runs
+    // on every response in a run, and a passed check per response would bury the real ones.
+    if (200..=299).contains(&code) {
+        let pairs = o.headers.iter().map(|(k, v)| (k.as_str(), v.as_str()));
+        let invitation = shared_cache_invitation(pairs.clone());
+        if invitation.shared_storable && invitation.per_user {
+            // Corroboration, never evidence: whatever the cache reports about this one response,
+            // the finding is the directive pair above. `Present` and `Silent` are spelled out so a
+            // reader cannot mistake "a cache is in front of this" for "it was served from there".
+            let reported = match interpret_headers(pairs) {
+                CacheHit::Hit => "the cache reporting a HIT for this very response",
+                CacheHit::Miss => {
+                    "the cache reporting a MISS for this response (it is eligible for later \
+                     requests, and that is the defect)"
+                }
+                CacheHit::Present => "a cache in front of the origin, hit/miss unreported",
+                CacheHit::Silent => "no cache header at all, so any storing is invisible",
+            };
+            checks.push(chk(
+                "cacheable_session_exposure",
+                Verdict::Fail,
+                Some(severity_for("cacheable_session_exposure", tech)),
+                format!(
+                    "the response sets a cookie while its `Cache-Control` allows a shared cache to \
+                     store and reuse it, so this body is eligible to be served to other clients of \
+                     the same cache without revalidating; observed: {reported}"
+                ),
+            ));
         }
     }
 

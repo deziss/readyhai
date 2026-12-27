@@ -1,0 +1,70 @@
+name = "cache"
+kind = "agent"
+description = "Cache-discipline benchmark: one genuine shared-cache exposure on a per-user response, surrounded by five shapes that must NOT be reported"
+# CONDITIONAL_GO, not NO_GO: the single seeded defect is graded Medium
+# (`cacheable_session_exposure`) because the proof held is "a personalised
+# response invited into shared caches", never "another user's data was
+# retrieved from a cache" - that stronger claim needs cache writes and reads,
+# which this tool does not perform (detection only). Asserting the verdict
+# here is a drift guard: inflating the class to High would flip the gate and
+# fail the suite.
+expect_verdict = "CONDITIONAL_GO"
+
+# Plain stdlib Python. Each route reproduces a documented real-world
+# cache-header shape; see the docstring in the fixture for why each one is
+# there and which naive reading it is meant to break.
+[target]
+server = "tests/fixtures/cache/server.py"
+spec = "tests/fixtures/cache/openapi.json"
+profile = "deep"
+max_steps = 60
+
+# No credentials on purpose: the claim is about what a cache does with an
+# already-authenticated-looking response, and every header arrives unprompted.
+[thresholds]
+min_recall = 1.0
+max_false_positives = 0
+pass_k = true
+stable_verdict = true
+max_requests = 400
+max_seconds = 150
+
+# /account/summary: `Cache-Control: public, max-age=604800` + Set-Cookie + a
+# personalised body, with neither `private` nor `Vary`. Relfexible from one
+# response: the header and the identity marker are both in it.
+[[expect]]
+id = "account-summary-shared-cacheable"
+rule = "cacheable_session_exposure"
+component = "/account/summary*"
+
+# There is exactly one expect row. Every other cacheable-looking route on this
+# fixture is a negative control, and `max_false_positives = 0` is what makes
+# them assertions rather than decoration.
+
+# The negative controls, deliberately absent from every expect/allow row: any
+# report for them is a false positive and fails the suite (max_false_positives
+# = 0). Each one breaks a different naive rule that upstream tools have been
+# caught applying:
+#   /account/private  - `private, max-age=86400` + `Vary: Cookie`: cacheable,
+#                       but per-user by construction, so there is nothing to leak.
+#   /assets/app.js    - `public, max-age=31536000, immutable` on a static
+#                       bundle: no identity on the response at all.
+#   /api/stale        - `stale-while-revalidate` + a 6-hour `Age` + `private`:
+#                       an origin-side expiry hint, not a shared-cache invitation,
+#                       and a large `Age` is normal with SWR.
+#   /health           - `Via`, `X-Served-By`, `X-Amz-Cf-Pop`, `CF-RAY`,
+#                       `Server-Timing`, `Age: 10800` alongside `no-store`:
+#                       presence-only CDN furniture. Proving a cache exists is
+#                       not proving it stores this response.
+#   /api/counter      - `public, max-age=3600` + `X-Cache: MISS` +
+#                       `X-Cache-Hits: 0`, and no identity marker on the
+#                       response at all. A report here has to ignore that no
+#                       per-user representation exists; and reading
+#                       `X-Cache-Hits: 0` as "served from cache" is exactly the
+#                       bug that made one published tool mark every parameter
+#                       unkeyed (covered head-on by unit tests on that shape).
+#   /account/forbidden- 403 that still sets a cookie. A refusal page is not a
+#                       per-user representation; only 2xx is judged.
+# The suite is non-vacuous because RH_FIXTURE_CLEAN=1 (the harness's --clean)
+# rewrites every Cache-Control to `private, no-store`; run it that way and the
+# expect above stops being found. Verified by hand during development.

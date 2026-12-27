@@ -84,8 +84,9 @@ Legend: **yes** = code + test/eval link, **partial**, **no** = not implemented,
 | Scope / egress guard incl. prod refusal | **yes**, single guard for every server-initiated request; `env = "prod"` refused | partial | no built-in equivalent | no | partial | unpub | no | unpub | n/a |
 | Payloads from data, not model text | **yes** (TSV packs validated at load; skill-pack loader) | yes | mixed | no | mixed | mixed | no | unpub | n/a |
 | Cost / request budget as first-class output | **yes** — requests and wall clock per run in eval and reports | unpub | unpub | unpub | unpub | unpub | unpub | cost post only | token stats only |
-| CI gate / exit-code contract | **yes** — `eval --suite all` in CI (11 suites), fmt, clippy `-D warnings`, 1,514 tests collected (1,510 pass offline; the one live-LLM test needs a real API) | partial | no | no | partial | no | no | no | no |
+| CI gate / exit-code contract | **yes** — `eval --suite all` in CI (12 suites), fmt, clippy `-D warnings`, 1,539 tests collected (1,535 pass offline; the one live-LLM test needs a real API) | partial | no | no | partial | no | no | no | no |
 | GraphQL judged beyond "it answered 200" | **yes** — three graded claims with different proof strengths: introspection only from *returned* schema content; a name leaked by an error only counts when a **second request resolves it** (`graphql_schema_disclosure`); names an attributable `errors[].message` proved to exist, with values not proven readable, grade **Low** (`graphql_name_enumeration`); "introspection closed" requires a `{__typename}` executability control and is INCONCLUSIVE without one ([`oracle/graphql.rs`](../src/agent/oracle/graphql.rs), eval-gated by [`tests/eval/graphql.toml`](../tests/eval/graphql.toml) with `max_false_positives = 0`) | partial (GraphQL *payloads* ship in skill text, and the GraphQL its code executes talks to Caido's own API — not the target; target GraphQL work is the LLM using generic HTTP tools) | no (its `graphql_*.go` is the opposite: introspection limits hardening **its own** server) | no | partial (a refusal-test prompt mentions introspection; no code) | partial (self-declared `WSTG-APIT-99 ✅` in `COVERAGE.md`, no GraphQL code path — LLM + shell) | no | no writeup (its benchmark *contains* GraphQL challenges; agent closed-source) | no public source |
+| Web-cache discipline judged from the response | **yes** — one graded claim from headers the run already has (`cacheable_session_exposure`: a response that hands out a cookie *while* `Cache-Control` invites a shared cache to store and reuse it, 2xx only, `private=`/`Vary` closing it), never a cache-poisoning claim, because that needs a write and ReadyHai writes nothing ([`oracle/cache.rs`](../src/agent/oracle/cache.rs), eval-gated by [`tests/eval/cache.toml`](../tests/eval/cache.toml) with `max_false_positives = 0`) | no (cache *deception* is named in `skills/vulnerabilities/header_injection.md:75-81` and `scan_modes/deep.md:102`, and validation is told to "show two distinct users"; greps of `tools/`, `core/`, `agents/` for cache headers return only LLM/tool caching — prompt text, no code path) | no (the only cache-exploit text in the tree is a downloaded Sploitus result sitting in a unit-test fixture, `backend/pkg/tools/searchers/testdata/sploitus_result_nginx.json:34`) | no | no public source | no (`WSTG-CONF-14` is a taxonomy row in `knowledge/data/wstg.json:731-738` served by a read-only tool; its one header code path is *negative* — `server/native_http_receipt.go:63` invalidates request-ID evidence when `Age`/`X-Cache`/`CF-Cache-Status`/… is present) | no | no public source | no |
 | Benchmarks the *agent*, not the model | eval fixtures with seeded defects; **no public cross-agent number claimed** | XBEN | XBEN-like | XBEN 85% | — | Shannon 100/104 | XBEN 6% (own report) | 100% (saturated) | own repos 92% |
 | Post-freeze random-flag proof | **planned** ([docs/oast.md](oast.md#mako-style-post-freeze-flags-planned)) | no | no | no | no | Mako does | no | no | no |
 | Differential judge refuses an error/blocked side as evidence | **yes** — a 5xx, a 400/401/403/429 or driver-error text on *either* side disqualifies the pair and yields `boolean_differential_unevaluated`, never a finding ([`oracle/probes.rs`](../src/agent/oracle/probes.rs)) | unpub | unpub | unpub | unpub | unpub | no | n/a | unpub |
@@ -103,6 +104,31 @@ primary source it is `unpub`, not "no". Several well-known project names in this
 blog-post scores without a repo that reproduces them; those are excluded entirely rather than
 transcribed.
 
+The web-cache row is not the strongest capability in this table and is not presented as one. It scores
+*one narrow claim* — that a per-user response was marked storable by shared caches — and ReadyHai
+never claims a cache was actually poisoned, because confirming that means writing a controlled value
+through the cache and reading it back, which this tool does not do (the same detection-only rule
+`attacks/crlf.rs` applies to CRLF injection). Two facts from the audit are worth recording exactly.
+First, the row is "no code path" rather than "no awareness" for most of these systems: cache wording is
+common in prompt and skill text and absent from execution, which is precisely the gap between a topic a
+model knows about and something a tool checks. Second, and against our own interest: the audit found
+**one** LLM-agent-era system that really does implement this class in code, **RedAmon**
+(`samugit83/redamon`, `recon/cache_scan/`, ~2,310 LOC wired into recon at `recon/main.py:2089-2090`).
+It is better than a prompt in three verifiable ways — it asks whether the URL is served through a cache
+*before* probing (`oracle.py:1-16`, with Cloudflare `dynamic`/`none` in `_UNCACHEABLE_TOKENS` at
+`:58`), it baselines the poison slot *after* poisoning because baselining first would warm the slot with
+a clean response and produce a false negative (`confirm.py:26-29`), and it refuses to let a header carry
+the verdict alone (`scoring.py:49-60`: persistence on a clean request is required, an explicit `miss`
+vetoes even a persisted canary, reflection without a hit is "not WCP"). It also still probes deception
+only when an auth profile exists, tries three static suffixes across two delimiters, and scores a CPDoS
+impact bucket that no detector in its own module writes. ReadyHai's shipped claim is *weaker* than
+RedAmon's and *costs zero extra requests* — it reads headers an ordinary run already fetched — and it is
+deliberately weaker than what a naive implementation would say: an `X-Cache-Hits: 0` counter, presence
+headers like `Via`/`CF-RAY`/`X-Amz-Cf-Pop`, and a six-hour `Age` on a `stale-while-revalidate` response
+are all in the eval fixture as negative controls for exactly the misreadings published tools have been
+caught making. Nobody in this comparison, RedAmon included, grades a *precondition* claim about cache-key
+behaviour (`cache_key_ignores_query`); ReadyHai has that classifier written and reserved but no emitter
+for it, and a test fails if the code is ever listed as tested before something emits it.
 The GraphQL row was re-audited against source trees rather than read off a feature list, because the
 honest answers there are awkward in both directions. Strix ships literal `__schema`/`__typename`
 query bodies — in a *skill* document — and the GraphQL its Python actually executes goes to

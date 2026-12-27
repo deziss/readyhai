@@ -31,6 +31,14 @@ pub fn severity_for(code: &str, tech: Technique) -> Severity {
         },
         // spec / hygiene deviations
         "expected_redirect" | "content_type" => Severity::Low,
+        // A shared cache *invited* to store a per-user response. Medium, on purpose, and it is
+        // worth being exact about why not High: the evidence in hand is a directive pair on one
+        // response — `Cache-Control` permitting shared storage while the same response hands out a
+        // cookie. The further step (somebody else's browser actually received it) needs a second
+        // identity to observe, which no header set can give us. Raising this to cache-poisoning
+        // severity would be claiming an observation we did not make, the exact error the audited
+        // WCVS/autopoisoner/toxicache checks make.
+        "cacheable_session_exposure" => Severity::Medium,
         // Names proved to exist, values not proved readable. Deliberately one notch under
         // `graphql_schema_disclosure`, which additionally holds a resolve request returning the
         // field: without that half this is an aid to blind enumeration, not a demonstrated read.
@@ -87,6 +95,7 @@ pub const FAILURE_CODES: &[&str] = &[
     "graphql_introspection",
     "graphql_schema_disclosure",
     "graphql_name_enumeration",
+    "cacheable_session_exposure",
     "control_differential",
     "expected_status",
     "expected_redirect",
@@ -171,6 +180,13 @@ pub(crate) fn class_meta(
             "Clickjacking via missing anti-framing protections",
             "OWASP A05:2021 Security Misconfiguration",
             "Set Content-Security-Policy frame-ancestors 'none' (or explicit allow-listed origins) and X-Frame-Options.",
+        ),
+        "cacheable_session_exposure" => (
+            "Per-user response marked cacheable by shared caches",
+            "OWASP A05:2021 Security Misconfiguration (CWE-525)",
+            "Send `Cache-Control: private, no-store` (or add a `Vary` covering every header and \
+cookie that changes the body) on any response that sets a cookie or renders a session, so a shared \
+cache cannot hold one user's body under another user's key.",
         ),
         "cookie_hygiene" => (
             "Session cookie missing HttpOnly or Secure attributes",
