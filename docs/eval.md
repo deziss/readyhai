@@ -78,8 +78,8 @@ The three SPA suites exist because the first real run against a thin, login-wall
 
 The `xxe` pair exists because the class it measures had been reporting "tested and clean" forever: the shipped out-of-band payload declared a URL inside an XML *namespace declaration*, which no conforming parser ever retrieves, so the probe could not trigger a callback and an empty wait window was graded as evidence of absence. Fixing the payload is not evidence the fix works, so this pair measures the whole path. `tests/fixtures/xxe/server.py` parses the body with the stdlib `xml.parsers.expat`, so whether an external entity resolves is the parser's decision rather than a handler matching payload shapes; it is blind and out-of-band only (the response never echoes parsed content, so reflection cannot fire and must not), and its `--clean` mode differs from the defect by the single line that differs in a real deployment -- installing no `ExternalEntityRefHandler`, which is expat's own documented default. `POST /api/feed/register` is present in both modes and is the reason the FP gate means something: it parses with resolution disabled *and* stores and echoes the `callback_url` it was handed, so a probe that fires on any input accepting a URL, or a judge reporting an out-of-band hit it never received, is caught here. The pair also caught a defect in the harness itself: the guard that pins the fixture's reachability had copied this module's existing `Fixture::start` failure -> `skip` idiom, which cannot tell a broken fixture from an absent interpreter, so a fixture that died on line 1 made the test report `ok`. It now panics when Python *is* present, and was then re-checked by mutation: a fixture that dialled a
 shape this handler design must not fetch reds it, and so does one where the register route fetches the
-URL it stores. The five pre-existing sites that still skip silently are listed as a known weakness, not
-a convention to copy out of.
+URL it stores. The four pre-existing sites that still treat a dead fixture as "no interpreter" are a
+recorded weakness, not a convention to copy out of.
 
 ### Measured results (2026-12-28)
 
