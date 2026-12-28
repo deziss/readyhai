@@ -89,16 +89,28 @@ class that **no suite ever asserted**: enumerating every `rule` id in every `[[e
 pass mapped to (`authz`, missing authentication, blind OAST callback, JWT `alg:none`, redirect
 following) were already expected one to three times over. The pair therefore measures one class, on
 one route, through the two request shapes the harness can actually emit — and is explicit about the
-one it cannot: ReadyHai's sender builds the URL with a parser that resolves `..` out of a *path*
-before the request is written, and `src/` has no raw-path sender, so the advisory's literal
-`/public/plugins/alertlist/../../…` request is only producible by curl (`--path-as-is`, pinned in
-`tests/fixtures/cve-2021-43798/EXPECTED.md` and asserted mechanically for the rest by the test
-`cve_2021_43798_fixture_leaks_only_the_escape_and_only_in_defect_mode` in `src/eval/tests.rs`).
+one it cannot -- and stated there wrongly at first, which is worth more than the limitation itself.
+The first version blamed the transport ("`src/` has no raw-path sender"), and that was **false**:
+`attacks::crlf` has always written its request line verbatim off a parsed URL, so this codebase *can*
+put arbitrary bytes in a request target. What is true, and is now pinned by
+`the_url_parser_resolves_literal_dotdot_but_preserves_encoded_dotdot` in `src/eval/tests.rs` rather
+than asserted in prose, is narrower and splits in half: the URL parser resolves **literal** `..` and
+`%2e%2e` segments out of the path (so the advisory's exact
+`/public/plugins/alertlist/../../…` request never reaches the wire and is only producible by curl
+`--path-as-is`), while `..%2f` and `..%252f` survive parsing **byte-for-byte** -- so an *encoded*
+path escape would arrive intact. The remaining gap is therefore in what the planner builds, not what
+the sender could send, and it is an open item rather than a ceiling: nothing in `plan/` or
+`attacks/` constructs a path-carried traversal URL (`plan/baseline.rs:287` attaches its traversal as
+query parameters). A planner that emits that shape should add the second `[[expect]]` on the mounted
+route, and would find that route already leaks when probed (`tests/fixtures/cve-2021-43798/EXPECTED.md`
+records `..%2f` and `..%252f` on the plugin path answering 200 + content in defect mode and the fixed
+400 in clean; the pair's other mechanical gate,
+`cve_2021_43798_fixture_leaks_only_the_escape_and_only_in_defect_mode`, pins the rest of the shape
+table).
 The suite asserts the class through the first-shot
 baseline's `file=..%2f…&path=%2e%2e%2f…` and the spec-driven `ParamKind::FilePath`
 `..%252f..%252f..%252fetc%252fpasswd`, both aimed at the single documented `?file=` parameter; the
-path-carried mount is served, provably leaks in defect mode, and is left unasserted rather than
-claimed. A future raw-path sender should add a second `[[expect]]` there, not weaken this one.
+
 Non-vacuity has the usual two halves: mechanically, the fixture-pinning test above boots both modes
 and proves the clean mode answers **every** escaping shape with a fixed 400
 `{"error": "invalid path"}`, is byte-identical to the defect mode everywhere else, and never 5xxes

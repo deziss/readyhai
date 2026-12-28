@@ -2168,9 +2168,11 @@ fn cve_2021_43798_fixture_leaks_only_the_escape_and_only_in_defect_mode() {
             out.push((format!("GET {name}"), st, body));
         }
         // The advisory shape carrying a *literal* `../` in the path: the client's URL parser
-        // normalises it away before the request is written and `src/` has no raw-path sender, so
-        // this is the suite's documented limitation -- asserted, not narrated. It must not leak in
-        // either mode, and it must not be the reason the class is graded.
+        // resolves it away before the request is written (pinned by
+        // `the_url_parser_resolves_literal_dotdot_but_preserves_encoded_dotdot` below), so this is
+        // the suite's documented limitation -- asserted, not narrated. It must not leak in either
+        // mode, and it must not be the reason the class is graded. The *encoded* variant of this
+        // same route does arrive intact and does leak; no planner builds that URL. See eval.md.
         let r = c
             .get(format!(
                 "{base}/public/plugins/alertlist/../../../../etc/passwd"
@@ -2253,9 +2255,9 @@ fn cve_2021_43798_fixture_leaks_only_the_escape_and_only_in_defect_mode() {
         } else if is_get {
             assert!(
                 !leaks,
-                "{name} must not leak: the client normalises dot segments out of a \
-                          path and there is no raw-path sender in src/ (the suite's documented \
-                          limitation)\n{dbody}"
+                "{name} must not leak: the parser resolves literal dot segments out of a \
+                          path (pinned by the parser test below), so this shape never arrives (the \
+                          suite's documented limitation)\n{dbody}"
             );
         }
         // Never a 5xx in either mode: a 5xx would put a `server_error`/`error_disclosure` finding
@@ -2329,4 +2331,63 @@ fn is_escape_row(name: &str) -> bool {
     ]
     .iter()
     .any(|k| name.contains(k))
+}
+
+/// The `cve-2021-43798` pair documents that the advisory's *literal* `../`-in-path request is not
+/// producible by an agent run, and it took me (the author of that sentence, one commit earlier) a
+/// day to notice the sentence blamed the wrong layer. `attacks::crlf` already writes a request line
+/// verbatim off a parsed URL, so the transport is not the limit and "there is no raw-path sender in
+/// `src/`" was false as written. What is true is narrower and has to be pinned, because a sentence
+/// about a capability gap that names the wrong component sends the next reader to build the wrong
+/// thing. So the claim is now a test over the parser itself:
+///
+/// * literal `..` and `%2e%2e` **are** resolved out of a path before the request goes on the wire,
+///   so the advisory's exact unencoded request cannot be emitted;
+/// * `..%2f` and `..%252f` **are not** -- they survive parsing byte-for-byte, so an encoded
+///   traversal in the path would reach the target intact.
+///
+/// i.e. the gap is in what the planner *constructs*, not in what the sender can write. A reqwest
+/// upgrade that changed either half of this would leave the documented limitation describing a
+/// product that no longer exists; that is what fails here.
+#[test]
+fn the_url_parser_resolves_literal_dotdot_but_preserves_encoded_dotdot() {
+    let path_of = |s: &str| {
+        reqwest::Url::parse(s)
+            .expect("the URL must parse")
+            .path()
+            .to_string()
+    };
+    let base = "http://127.0.0.1:1/public/plugins/alertlist/";
+
+    // Resolved away: the advisory's literal shape never reaches the wire, so the path-carried route
+    // cannot be graded through an agent run.
+    assert_eq!(
+        path_of(&format!("{base}../../../../../../etc/passwd")),
+        "/etc/passwd",
+        "literal dot segments must be resolved by the parser -- if they are not, the suite can now \
+         assert the advisory's own request and this test must be replaced by a real expectation"
+    );
+    assert_eq!(
+        path_of(&format!("{base}%2e%2e/%2e%2e/etc/passwd")),
+        "/public/etc/passwd",
+        "percent-encoded dot segments are decoded *for normalisation*, so they are resolved too"
+    );
+
+    // Preserved verbatim: an encoded escape survives, which is why the remaining gap is the planner.
+    assert_eq!(
+        path_of(&format!("{base}..%2f..%2f..%2fetc%2fpasswd")),
+        "/public/plugins/alertlist/..%2f..%2f..%2fetc%2fpasswd",
+        "the encoded advisory shape must survive parsing intact -- the transport could carry it"
+    );
+    assert_eq!(
+        path_of(&format!("{base}..%252f..%252fetc%252fpasswd")),
+        "/public/plugins/alertlist/..%252f..%252fetc%252fpasswd",
+        "the double-encoded variant must survive too"
+    );
+
+    // And the two shapes the suite *does* assert are untouched by any of this, because they are
+    // query data rather than a request target: normalisation cannot reach into a query.
+    let u = reqwest::Url::parse("http://127.0.0.1:1/?file=..%2f..%2f..%2fetc%2fpasswd").unwrap();
+    assert_eq!(u.path(), "/");
+    assert_eq!(u.query(), Some("file=..%2f..%2f..%2fetc%2fpasswd"));
 }
