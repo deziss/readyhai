@@ -101,6 +101,15 @@ secret as a credential.
 
 ## Known limits, stated plainly
 
+- **A callback is one observation, and it cannot say which class it proves.** An `OastHit` is the
+  inbound *request* — path and token — never the response the target read. So "the target fetched my
+  URL" (blind SSRF, blind RCE: `oast_callback`, Critical) and "the parser resolved my external entity"
+  (blind XXE: `oast_xxe_oob`, High) are distinguished by **which recipe provoked the callback**, not by
+  the callback: the exploit loop stamps the producing skill id into `ProbeOracle::OastCallback::skill`
+  (`exploit/probe.rs`) and the judge reads it (`oracle/probes.rs`). Anything that does not come from a
+  recipe — first-shot SSRF/RCE injections, whitebox, ReAct — has no producer to consult and keeps the
+  shared Critical id. That is also why there is no Critical XXE rule: exfiltration *with content* would
+  deserve one, and no evidence class here can observe the content.
 - **URL without a secret is weaker, and nothing detects the gap.** It exists for the "same listener,
   another name" case. Pointed at a *separate* collector, callbacks land somewhere this process will
   never read and the resulting silence means nothing. It cannot be auto-detected — an advertised port

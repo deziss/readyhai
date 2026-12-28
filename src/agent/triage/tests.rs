@@ -8,7 +8,7 @@ mod tests {
     use super::super::derivation::{derive_defects, derive_defects_verified};
     use super::super::grouping::endpoint_template;
     use super::super::llm_advisory::add_llm_notes;
-    use super::super::rules::severity_for;
+    use super::super::rules::{DEFAULT_CLASS_TITLE, FAILURE_CODES, class_meta, severity_for};
     use crate::agent::oracle::{OracleCheck, OracleOutcome, Severity, Technique, Verdict};
     use crate::agent::types::{
         CaseExecutionResult, VerificationRecord, VerificationSummary, VerifyVerdict,
@@ -349,6 +349,89 @@ mod tests {
             .map(|(i, c)| mk(&format!("TC-{i}"), c, ""))
             .collect();
         assert_eq!(derive_defects(&empty).len(), 3);
+    }
+
+    /// The pair that must never collapse back into one number. Both come from the same observation
+    /// (a verified inbound callback) and differ only in what that observation can prove: the shared
+    /// id may rest on content access, the XXE id cannot. Pinned at the table as well as at the judge
+    /// so a one-line edit here fails with a message naming the doctrine, not just the value.
+    #[test]
+    fn an_oob_xxe_callback_is_high_while_the_shared_callback_stays_critical() {
+        assert_eq!(
+            severity_for("oast_xxe_oob", Technique::Injection),
+            Severity::High,
+            "`oast_xxe_oob` is High because the evidence is the callback REQUEST only: the judge \
+             never sees what the target read. Critical would claim data access the oracle cannot \
+             observe (GHSA CWE-611 sample: 9/100 critical, high modal; nuclei ships high; Burp \
+             caps out-of-band resource load at High)"
+        );
+        // The shared id is what blind SSRF/RCE emit and what every existing consumer counts on;
+        // its Critical is deliberate and unchanged.
+        assert_eq!(
+            severity_for("oast_callback", Technique::Injection),
+            Severity::Critical,
+            "degrading `oast_callback` would silently re-rate every SSRF and blind-RCE finding in \
+             every report and gate"
+        );
+        // Severity does not depend on the technique for either id: the table is the single source.
+        for tech in [Technique::Injection, Technique::Other, Technique::Authz] {
+            assert_eq!(
+                severity_for("oast_xxe_oob", tech),
+                Severity::High,
+                "the OOB evidence class is the same whatever the ledger called the case"
+            );
+            assert_eq!(severity_for("oast_callback", tech), Severity::Critical);
+        }
+    }
+
+    /// A defect's title, OWASP line and fix are triage's whole explanation of a finding, and
+    /// `class_meta` answers an unknown code with the generic "unexpected response status" arm. The
+    /// exploit-side test only checks those strings are non-empty, which the catch-all always
+    /// satisfies -- so an entry could join FAILURE_CODES with no metadata of its own and nothing
+    /// would notice. This walks the closed list and asserts each code either says something specific
+    /// or is on the accepted-default list, with a reason.
+    #[test]
+    fn every_failure_code_has_a_deliberate_class_meta_arm_or_an_accepted_default() {
+        // Codes that intentionally answer with the generic contract wording, each because the class
+        // IS a contract mismatch. Adding to this list is a decision about how a finding reads.
+        const ACCEPTED_GENERIC: &[&str] = &["expected_status", "expected_redirect", "content_type"];
+        let mut unexplained = Vec::new();
+        for code in FAILURE_CODES {
+            let (title, owasp, fix) = class_meta(code, "injection");
+            let falls_to_default = title == DEFAULT_CLASS_TITLE;
+            if falls_to_default && !ACCEPTED_GENERIC.contains(code) {
+                unexplained.push(*code);
+            }
+            assert!(
+                !title.is_empty() && !owasp.is_empty() && !fix.is_empty(),
+                "`{code}` returns empty class metadata"
+            );
+        }
+        assert!(
+            unexplained.is_empty(),
+            "these FAILURE_CODES entries reach the catch-all arm of `class_meta` and so would be \
+             reported as \"Unexpected response status\": {unexplained:?}. Give each its own arm \
+             (title, OWASP category, fix) or, if the generic wording really is right, add it to \
+             ACCEPTED_GENERIC with a reason."
+        );
+
+        // The new id specifically: it must not borrow `oast_callback`'s framing, because its fix and
+        // its category are different (a parser flag, not a URL allow-list).
+        let (xxe_title, xxe_owasp, xxe_fix) = class_meta("oast_xxe_oob", "injection");
+        let (shared_title, shared_owasp, shared_fix) = class_meta("oast_callback", "injection");
+        assert_ne!(
+            xxe_title, shared_title,
+            "different classes must not print alike"
+        );
+        assert_ne!(xxe_fix, shared_fix);
+        assert_ne!(xxe_owasp, shared_owasp);
+        assert!(xxe_title.contains("XML external entity"), "{xxe_title}");
+        assert!(xxe_owasp.contains("CWE-611"), "{xxe_owasp}");
+        assert!(
+            xxe_fix.to_lowercase().contains("external") && xxe_fix.to_lowercase().contains("dtd"),
+            "the fix must name the parser setting that removes the class: {xxe_fix}"
+        );
+        assert_ne!(xxe_title, DEFAULT_CLASS_TITLE);
     }
 
     #[test]

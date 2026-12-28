@@ -1428,6 +1428,7 @@ fn verify_replays_blind_timing_open_redirect_and_oast_k_times() {
     c_oast.probe_oracle = Some(crate::agent::types::ProbeOracle::OastCallback {
         placeholder: "__OAST_URL__".into(),
         wait_ms: 500,
+        skill: None,
     });
 
     let mut c_clean = case("TC-TD-SAFE", "injection", "GET", "/delay");

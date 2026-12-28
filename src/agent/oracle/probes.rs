@@ -7,6 +7,12 @@ use super::signatures::has_dom_xss_sink_flow;
 use super::types::{Observation, OracleCheck, Severity, Technique, Verdict, chk};
 use crate::llm::untrusted::redact_then_truncate;
 
+/// The exploit-loop skill whose only OOB probe is an external-entity reference. Its callback is
+/// graded `oast_xxe_oob` (High) instead of the shared `oast_callback` (Critical) — see the
+/// `ev.oast_hit` arm below. Kept here because the judge is the consumer that must not drift from
+/// the recipe; `exploit/tests.rs` pins it against the recipe's own `skill_id`.
+pub(crate) const XXE_SKILL_ID: &str = "xxe-and-entity";
+
 /// Normalize volatile digits and whitespace so timestamps/request IDs don't masquerade as boolean diffs.
 pub(crate) fn normalize_diff_body(s: &str) -> String {
     let mut out = String::with_capacity(s.len().min(8192));
@@ -330,7 +336,7 @@ pub(crate) fn probe_oracle_checks(
                 ));
             }
         }
-        ProbeOracle::OastCallback { .. } => {
+        ProbeOracle::OastCallback { skill, .. } => {
             let Some(ev) = o.probe else {
                 checks.push(chk(
                     "oast_callback",
@@ -372,11 +378,27 @@ pub(crate) fn probe_oracle_checks(
                     .oast_detail
                     .as_deref()
                     .unwrap_or("callback received on OAST listener");
+                // The evidence class decides the id, and the id decides the severity. An
+                // `OastHit` is only the inbound request (path + token); the judge can never see
+                // what the target read, so it cannot distinguish "target fetched an attacker URL"
+                // from "target handed the attacker internal content". That is why the producer of
+                // the probe is the discriminator: the XXE recipe's callback proves external-entity
+                // resolution and nothing more, so it grades `oast_xxe_oob` (High). Every other
+                // producer keeps the shared `oast_callback` id, byte-identical, Critical.
+                let (code, reason) = if skill.as_deref() == Some(XXE_SKILL_ID) {
+                    (
+                        "oast_xxe_oob",
+                        "out-of-band external-entity resolution observed (callback request only; \
+                         response content not observable): ",
+                    )
+                } else {
+                    ("oast_callback", "out-of-band HTTP callback observed: ")
+                };
                 checks.push(chk(
-                    "oast_callback",
+                    code,
                     Verdict::Fail,
-                    Some(severity_for("oast_callback", Technique::Injection)),
-                    format!("out-of-band HTTP callback observed: {detail}"),
+                    Some(severity_for(code, Technique::Injection)),
+                    format!("{reason}{detail}"),
                 ));
             } else {
                 checks.push(chk(

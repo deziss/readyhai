@@ -140,6 +140,7 @@ pub fn send_with_probe_oracle(
         Some(ProbeOracle::OastCallback {
             placeholder,
             wait_ms,
+            ..
         }) => {
             if let Some(col) = oast {
                 let (tok, cb_url) = col.issue_token();

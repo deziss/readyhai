@@ -937,6 +937,7 @@ pub fn plan_whitebox_cases_noting(
                         Some(ProbeOracle::OastCallback {
                             placeholder: "{{OAST_URL}}".into(),
                             wait_ms: 800,
+                            skill: None,
                         }),
                     ));
                 }
@@ -960,6 +961,7 @@ pub fn plan_whitebox_cases_noting(
                     Some(ProbeOracle::OastCallback {
                         placeholder: "{{OAST_URL}}".into(),
                         wait_ms: 800,
+                        skill: None,
                     }),
                 ));
             }

@@ -268,7 +268,10 @@ pub fn detect_ooda_anomaly(r: &CaseExecutionResult) -> Option<OodaAnomaly> {
     // unreachable label reads like coverage, which is the failure the test below forbids.
     let blind_bool = has_fail_check(r, &["blind_boolean_injection"]);
     let blind_time = has_fail_check(r, &["blind_time_injection"]);
-    let is_oob = has_fail_check(r, &["oast_callback"]);
+    // Both out-of-band ids. `oast_xxe_oob` is the same observation (an inbound callback) graded by
+    // a different rule because the XXE recipe cannot prove content access; if only the old id were
+    // listed here, a confirmed blind XXE would be the one piece of hard evidence the lead never saw.
+    let is_oob = has_fail_check(r, &["oast_callback", "oast_xxe_oob"]);
     let has_oracle_fail = blind_bool
         || blind_time
         || is_oob
@@ -281,6 +284,7 @@ pub fn detect_ooda_anomaly(r: &CaseExecutionResult) -> Option<OodaAnomaly> {
                 "blind_boolean_injection",
                 "blind_time_injection",
                 "oast_callback",
+                "oast_xxe_oob",
                 "ssti",
             ],
         );
@@ -298,6 +302,12 @@ pub fn detect_ooda_anomaly(r: &CaseExecutionResult) -> Option<OodaAnomaly> {
 
     // Orient: Categorize anomaly signatures into canonical taxonomy
     let anomaly_type = if is_oob {
+        // The label stays the canonical `oast_callback` for both ids: `synthesize_mutation_probe`
+        // dispatches on this string and both ids want the same follow-up (a token-bearing OOB
+        // probe), and `no_decider_arm_names_a_label_the_orienter_can_never_emit` forbids a label
+        // nothing here can emit. The rule id (and therefore the severity) lives on the check, not on
+        // the anomaly taxonomy.
+        //
         // Measured first, because a callback is a *confirmed* signal while every label below is
         // inferred from response text. An OOB hit that also returned a 500 used to be labelled
         // `sql_leak`/`error_disclosure` from its body, so the one piece of hard evidence in the run
@@ -353,6 +363,7 @@ pub fn detect_ooda_anomaly(r: &CaseExecutionResult) -> Option<OodaAnomaly> {
             "blind_boolean_injection",
             "blind_time_injection",
             "oast_callback",
+            "oast_xxe_oob",
             "ssti",
         ],
     ) {
@@ -596,6 +607,7 @@ pub fn synthesize_mutation_probe(anomaly: &OodaAnomaly, target: &str) -> Planned
                 probe_oracle = Some(ProbeOracle::OastCallback {
                     placeholder: marker.into(),
                     wait_ms: 2000,
+                    skill: None,
                 });
                 (
                     "injection".to_string(),
@@ -932,6 +944,7 @@ fn enrich_react_oracle(c: &mut PlannedCase) {
         c.probe_oracle = Some(ProbeOracle::OastCallback {
             placeholder: "{{OAST_URL}}".into(),
             wait_ms: 800,
+            skill: None,
         });
     } else if payload.contains("evil.invalid") {
         c.probe_oracle = Some(ProbeOracle::OpenRedirect {

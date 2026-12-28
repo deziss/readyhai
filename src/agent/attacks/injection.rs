@@ -406,6 +406,7 @@ fn emit_probes_for_target(
                 Some(ProbeOracle::OastCallback {
                     placeholder: "{{OAST_URL}}".into(),
                     wait_ms: 800,
+                    skill: None,
                 }),
             );
         }
@@ -420,6 +421,7 @@ fn emit_probes_for_target(
                 Some(ProbeOracle::OastCallback {
                     placeholder: "{{OAST_URL}}".into(),
                     wait_ms: 800,
+                    skill: None,
                 }),
             );
             if depth == Depth::Deep && matches!(t.method.as_str(), "GET" | "HEAD") {
@@ -616,6 +618,7 @@ fn emit_probes_for_target(
                     Some(ProbeOracle::OastCallback {
                         placeholder: "{{OAST_URL}}".into(),
                         wait_ms: 800,
+                        skill: None,
                     }),
                 );
             }

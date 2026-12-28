@@ -21,16 +21,32 @@
 name = "xxe"
 kind = "agent"
 description = "Blind out-of-band XXE on an XML intake endpoint: an external general entity must produce a callback to this run's listener, and only that"
-# Measured, not assumed: `oast_callback` is graded Critical by `triage::rules::severity_for`
-# because the rule is shared with blind SSRF/RCE ("Out-of-band server-side callback"), and a
-# proven Critical drives the gate to NO_GO. This suite therefore expects NO_GO.
+# Measured, not assumed. `./target/debug/readyhai eval --suite xxe --k 1` on this tree prints
+# `verdict CONDITIONAL_GO` with exactly one finding, `oast_xxe_oob @ /api/feed/import`, and
+# eval-report.json records the same. The id and its severity are the point of this line, so here is
+# the history that produced it:
 #
-# That grading is defensible for SSRF and arguably harsh for a *blind* XXE whose only proven
-# effect so far is one outbound fetch, and this suite is where the disagreement becomes visible
-# instead of theoretical: if the class is re-graded to High, this line fails on purpose and the
-# change has to be made deliberately, in both places, with the run's own measurement as evidence.
-# Do not "fix" this line to match a new verdict without deciding that severity question first.
-expect_verdict = "NO_GO"
+# This suite used to expect NO_GO, and only because of an inherited number: the judge emitted the
+# shared rule id `oast_callback` for *every* out-of-band callback, and that id is Critical because
+# SSRF and blind-RCE callbacks can mean "access to data or files the caller must not see". Blind XXE
+# cannot show that. The judge's evidence (`OastHit`) is the inbound callback *request* -- path and
+# token -- and it can never see what the target read, so the most an XXE callback proves is that the
+# parser resolved an attacker-defined external entity. Grading it Critical claimed an effect the
+# oracle is structurally incapable of observing. Primary research agrees on the ceiling: in a
+# 100-advisory GHSA sample of CWE-611, severity is high=38 / medium=31 / unknown=16 / low=6 /
+# critical=9 (high is modal); nuclei's blind-XXE template ships `severity: high`; Burp caps
+# out-of-band resource load at High and calls it something that "does not constitute a vulnerability
+# in its own right".
+#
+# So the split is by *rule id*, not by editing the shared one: the judge emits the new
+# `oast_xxe_oob` (High, `triage::rules::severity_for`) only for a callback a `xxe-and-entity` recipe
+# provoked -- the producer is carried on `ProbeOracle::OastCallback::skill`, stamped by
+# `exploit::probe`, never by the model. Blind SSRF/RCE still emit `oast_callback` and still drive
+# NO_GO. A High finding warns instead of hard-failing under `policies/default.toml`
+# (`fail_severity = "critical"`), and one High puts the agent gate at CONDITIONAL_GO, which is what
+# the run above printed. If you re-grade this class again, this line fails on purpose: decide the
+# severity question first, in `triage::rules.rs`, with a fresh measurement, not here.
+expect_verdict = "CONDITIONAL_GO"
 
 [target]
 server = "tests/fixtures/xxe/server.py"
@@ -55,7 +71,7 @@ max_seconds = 120
 
 [[expect]]
 id = "external-entity-callback"
-rule = "oast_callback"
+rule = "oast_xxe_oob"
 # The route that parses. Not the register route: that one stores a callback URL and parses
 # nothing, and a hit recorded against *it* would be the false positive xxe-clean exists to
 # catch. component is the request path `probe::build_one` stamps (`verify.rs:1353`).

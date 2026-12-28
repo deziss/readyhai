@@ -491,6 +491,7 @@ fn build_oracle(
         OracleSpec::Oast => ProbeOracle::OastCallback {
             placeholder: OAST_PLACEHOLDER.to_string(),
             wait_ms: 800,
+            skill: None,
         },
     })
 }

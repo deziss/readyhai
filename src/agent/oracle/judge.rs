@@ -393,6 +393,7 @@ pub fn judge(case: &PlannedCase, o: &Observation) -> OracleOutcome {
                 | "ssti"
                 | "open_redirect"
                 | "oast_callback"
+                | "oast_xxe_oob"
                 | "excessive_data_exposure"
                 | "injection_sanitized"
                 | "boundary_tolerance"

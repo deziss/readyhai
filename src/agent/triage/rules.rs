@@ -24,7 +24,19 @@ pub fn severity_for(code: &str, tech: Technique) -> Severity {
         | "cors_credentialed"
         | "open_redirect"
         | "crlf_header_injection"
-        | "excessive_data_exposure" => Severity::High,
+        | "excessive_data_exposure"
+        // Blind XXE proven only by an out-of-band callback. The judge sees the inbound callback
+        // REQUEST (path + token) and can never see what the target read, so the evidence proves
+        // "the parser resolved an external entity", not "internal content reached the caller" —
+        // and the shared `oast_callback` Critical rests on the latter, which SSRF exfil can show
+        // and this cannot. Primary research agrees the ceiling here is High: in a 100-advisory
+        // GHSA sample of CWE-611, severity is high=38 / medium=31 / unknown=16 / low=6 /
+        // critical=9 (high is modal, critical is the outlier); nuclei's blind-XXE template ships
+        // `severity: high`; Burp grades out-of-band resource load High while noting it "does not
+        // constitute a vulnerability in its own right". Grading exfiltration-with-content at
+        // Critical would be right, but is not gradeable from this evidence class today; see
+        // `oast_xxe_exfiltration` (not implemented: no observable content marker).
+        | "oast_xxe_oob" => Severity::High,
         "server_error" => match tech {
             Technique::Injection | Technique::Authz => Severity::High,
             _ => Severity::Medium,
@@ -72,6 +84,7 @@ pub const FAILURE_CODES: &[&str] = &[
     "sensitive_exposure",
     "path_traversal",
     "oast_callback",
+    "oast_xxe_oob",
     "blind_boolean_injection",
     "blind_time_injection",
     "ssti",
@@ -197,6 +210,11 @@ cache cannot hold one user's body under another user's key.",
             "Out-of-band server-side callback (SSRF / blind RCE)",
             "OWASP A10:2021 Server-Side Request Forgery (SSRF) / API7:2023",
             "Validate user-supplied URLs/hosts against an explicit domain/IP allow-list, block loopback and link-local metadata ranges, and never invoke shell commands or external fetchers from untrusted input.",
+        ),
+        "oast_xxe_oob" => (
+            "Out-of-band XML external entity resolution",
+            "OWASP A03:2021 Injection / CWE-611 Improper Restriction of XML External Entity Reference",
+            "Disable external entity and DTD resolution in the XML parser (e.g. `XMLConstants.FEATURE_SECURE_PROCESSING` with `XMLConstants.FEATURE_LOAD_EXTERNAL_DTD` set to false, libxml2 `NoNetwork`/`Nonet`), and prefer a non-XML wire format for untrusted input.",
         ),
         "blind_boolean_injection" => (
             "Blind injection via boolean differential response",

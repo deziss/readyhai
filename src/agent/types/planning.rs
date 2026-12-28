@@ -41,6 +41,16 @@ pub enum ProbeOracle {
         placeholder: String,
         #[serde(default = "default_oast_wait_ms")]
         wait_ms: u64,
+        /// Which exploit skill built this probe, when a recipe did. The judge cannot tell an
+        /// "the target fetched my URL" callback from an "the target sent me its data" callback —
+        /// `OastHit` only carries the inbound request (path + token), never the response the
+        /// target read. So the only honest way to grade the two classes apart is the *producer* of
+        /// the probe: a callback provoked by the XXE recipe proves external-entity resolution
+        /// (High), a callback provoked by anything else stays the shared `oast_callback` Critical.
+        /// `None` for every non-recipe producer (SSRF/RCE injections, whitebox, ReAct), which is
+        /// therefore byte-identical to the old behaviour. Serde-default so old run.json files load.
+        #[serde(default)]
+        skill: Option<String>,
     },
     ExcessiveDataExposure,
     /// GraphQL introspection: does this endpoint hand the schema to a caller? Judged only on

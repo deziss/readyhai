@@ -1311,6 +1311,7 @@ fn oast_callback_flags_confirmed_hit_and_inconclusive_when_unavailable() {
     c.probe_oracle = Some(crate::agent::types::ProbeOracle::OastCallback {
         placeholder: "__OAST_URL__".into(),
         wait_ms: 200,
+        skill: None,
     });
     let hit_ev = ProbeEvidence {
         oast_hit: true,
@@ -1379,6 +1380,134 @@ fn oast_callback_flags_confirmed_hit_and_inconclusive_when_unavailable() {
         chk.detail.contains("cannot reach"),
         "the reason must say which address could not be dialled: {}",
         chk.detail
+    );
+}
+
+/// The grading split, pinned at the only place that can decide it: the judge. Identical evidence (a
+/// verified inbound callback) must grade differently because the *producers* prove different things,
+/// and the callback itself can never show whether content rode along.
+#[test]
+fn an_oob_hit_from_the_xxe_recipe_grades_high_while_every_other_producer_stays_critical() {
+    let hit_ev = ProbeEvidence {
+        oast_hit: true,
+        oast_detail: Some("GET /oast/abc from 127.0.0.1".into()),
+        ..ProbeEvidence::default()
+    };
+    let mut o = obs(200, "application/json", "{\"queued\":true}");
+    o.probe = Some(&hit_ev);
+
+    // 1. The XXE recipe's callback => the XXE-specific id, graded High, and the detail must say why.
+    let mut xxe = case("injection", "POST", "/api/feed/import");
+    xxe.probe_oracle = Some(crate::agent::types::ProbeOracle::OastCallback {
+        placeholder: "__OAST_URL__".into(),
+        wait_ms: 200,
+        skill: Some(XXE_SKILL_ID.into()),
+    });
+    let out = judge(&xxe, &o);
+    assert_eq!(out.verdict, Verdict::Fail);
+    let chk = out
+        .checks
+        .iter()
+        .find(|k| k.verdict == Verdict::Fail)
+        .expect("a verified callback must fail the case");
+    assert_eq!(
+        chk.code, "oast_xxe_oob",
+        "the XXE recipe's callback must report the class it can actually prove: {}",
+        chk.code
+    );
+    assert_eq!(
+        chk.severity,
+        Some(Severity::High),
+        "`oast_xxe_oob` is only High because the judge cannot see response content; a Critical here \
+         would repeat the inherited-severity bug this test exists to prevent"
+    );
+    assert!(
+        chk.detail.contains("response content not observable"),
+        "the finding must state the limit of its own evidence: {}",
+        chk.detail
+    );
+
+    // 2. Every non-XXE producer (carrier `None`: first-shot SSRF/RCE injections, whitebox, react)
+    //    is byte-identical to the old behaviour, Critical included.
+    let mut ssrf = case("injection", "POST", "/webhook");
+    ssrf.probe_oracle = Some(crate::agent::types::ProbeOracle::OastCallback {
+        placeholder: "__OAST_URL__".into(),
+        wait_ms: 200,
+        skill: None,
+    });
+    let out = judge(&ssrf, &o);
+    let chk = out
+        .checks
+        .iter()
+        .find(|k| k.verdict == Verdict::Fail)
+        .expect("a verified callback must fail the case");
+    assert_eq!(
+        chk.code, "oast_callback",
+        "an SSRF/RCE callback keeps the shared id; renaming it would silently change every \
+         consumer of `oast_callback`"
+    );
+    assert_eq!(chk.severity, Some(Severity::Critical));
+    assert_eq!(
+        chk.detail,
+        "out-of-band HTTP callback observed: GET /oast/abc from 127.0.0.1"
+    );
+
+    // 3. A *different* OOB recipe (deserialization) is not XXE either: the discriminator is the
+    //    skill, not the mere fact of an out-of-band oracle.
+    let mut deser = case("injection", "POST", "/api/feed/import");
+    deser.probe_oracle = Some(crate::agent::types::ProbeOracle::OastCallback {
+        placeholder: "__OAST_URL__".into(),
+        wait_ms: 200,
+        skill: Some("insecure-deserialization".into()),
+    });
+    let out = judge(&deser, &o);
+    assert!(
+        out.checks
+            .iter()
+            .any(|k| k.code == "oast_callback" && k.severity == Some(Severity::Critical)),
+        "only the XXE producer is regraded: {:?}",
+        out.checks
+    );
+
+    // 4. The four Inconclusive arms must not follow the XXE id, or `exploit::verify`'s
+    //    `oob_unavailable` (which looks for `oast_callback`) would stop seeing broken experiments.
+    let unavail = ProbeEvidence {
+        oast_unavailable: true,
+        ..ProbeEvidence::default()
+    };
+    o.probe = Some(&unavail);
+    let out = judge(&xxe, &o);
+    assert_eq!(out.verdict, Verdict::Inconclusive);
+    assert!(
+        out.checks
+            .iter()
+            .any(|k| k.code == "oast_callback" && k.verdict == Verdict::Inconclusive),
+        "an unavailable listener must still report under the shared id: {:?}",
+        out.checks
+    );
+}
+
+/// The carrier must be stamped by the code that builds the probe, not asserted by the judge. If
+/// `exploit/probe.rs` stops passing the skill id, the run silently regrades XXE back to Critical.
+#[test]
+fn the_xxe_recipe_stamps_its_skill_id_into_the_oob_oracle() {
+    let oracle = super::super::exploit::probe::OracleKind::Oob
+        .to_probe_oracle("payload", "http://127.0.0.1:9999/tok", XXE_SKILL_ID)
+        .expect("Oob has an oracle");
+    match oracle {
+        crate::agent::types::ProbeOracle::OastCallback { skill, .. } => {
+            assert_eq!(skill.as_deref(), Some(XXE_SKILL_ID));
+        }
+        other => panic!("expected an OAST oracle, got {other:?}"),
+    }
+    // And the recipe really is the one the judge special-cases; renaming the skill in the pack
+    // without touching the judge would silently undo the split.
+    let xxe_recipes = super::super::exploit::probe::recipes_for(XXE_SKILL_ID);
+    assert!(
+        xxe_recipes
+            .iter()
+            .any(|r| r.oracle == super::super::exploit::probe::OracleKind::Oob),
+        "`{XXE_SKILL_ID}` must still ship an OOB recipe for the `oast_xxe_oob` id to be reachable"
     );
 }
 

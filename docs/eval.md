@@ -72,7 +72,7 @@ silently and cannot turn the job red for something that is not a regression:
 | `whitebox-exploit` | `agent` | the agent (`profile = "standard"`, `max_steps = 40`) with `[target.repo]` (`diff_base = false`, `require_source_context = true`) against `tests/fixtures/whitebox-exploit` | discovers undocumented `/internal/debug-export` via Tree-sitter AST analysis, exploits its SQLi, and attaches `file:line` source linkage (`app.py:9 handler debug_export`); `min_recall = 1.0`, `max_false_positives = 0`, verdict `NO_GO` |
 | `qa-repo` | `repo` | static `engine::scan` (QA checks on) of `tests/fixtures/qa-repo`, findings with the `qa.` prefix | the suite/release defects in `tests/fixtures/qa-repo/EXPECTED.md` |
 
-Expected verdicts (`expect_verdict`, every run must end with it): `qa-api` `NoGo/Fail`, `qa-repo` none, `agent-api`, `agent-memory`, `agent-spa`, `security-deep` and `whitebox-exploit` `NO_GO`, `agent-diff`, `cache`, `graphql` and `race` `CONDITIONAL_GO`, `agent-spa-noauth` `NOT_EVALUATED`. `agent-spa-clean` and `race-clean` forbid `NO_GO` instead of naming one. `graphql`, `cache` and `race` ask for `CONDITIONAL_GO` rather than `NO_GO` on purpose, for two different reasons. For `graphql` and `cache`, every exposure those fixtures seed is a disclosure or a configuration defect graded Medium or Low. For `race`, the seeded defect is graded High, but `ledger/scoring.rs` reserves `NO_GO` for a *proven Critical* or a readiness score under 70, and the measured run scores 86 — so `NO_GO` is not what the gate computes, and asserting it would be an over-claim. In all three cases the assertion therefore doubles as a drift guard: inflating those severities (or a scoring change that pushed readiness down) would flip the gate and fail the suite.
+Expected verdicts (`expect_verdict`, every run must end with it): `qa-api` `NoGo/Fail`, `qa-repo` none, `agent-api`, `agent-memory`, `agent-spa`, `security-deep` and `whitebox-exploit` `NO_GO`, `agent-diff`, `cache`, `graphql`, `race` and `xxe` `CONDITIONAL_GO`, `agent-spa-noauth` `NOT_EVALUATED`. `agent-spa-clean` and `race-clean` forbid `NO_GO` instead of naming one. `graphql`, `cache`, `race` and `xxe` ask for `CONDITIONAL_GO` rather than `NO_GO` on purpose, for two different reasons. For `graphql` and `cache`, every exposure those fixtures seed is a disclosure or a configuration defect graded Medium or Low. For `race` the seeded defect is graded High, but `agent/ledger/scoring.rs` reserves `NO_GO` for a *proven Critical* or an overall readiness under 70 (lines 248, 270), and the measured run scores 86. For `xxe` the same rule applies with its own number: the release run of this tree records `composite_score` **74** with `gate_verdict CONDITIONAL_GO` (sub-scores value 100, authority 100, evidence 93, safety 0) -- above the 70 floor, so `NO_GO` is not what the gate computes and asserting it would be an over-claim. `xxe` used to publish `NO_GO`, and only because its callback inherited the Critical of `oast_callback`, a rule shared with blind SSRF and blind RCE; the out-of-band XXE callback is now its own rule, `oast_xxe_oob`, at High, because the judge sees the callback *request* and can never see content -- see the note in `tests/eval/xxe.toml`. In all four cases the assertion therefore doubles as a drift guard: inflating those severities (or a scoring change that pushed readiness down) would flip the gate and fail the suite.
 
 The three SPA suites exist because the first real run against a thin, login-walled SPA (NuHire) ended `NO_GO` at 55 with 15 of 18 cases INCONCLUSIVE, none of them a defect of the app: the agent's own blind spots (a 307 it did not follow, input tests aimed at an HTML shell, no route or API call found in the JS). They measure that directly: `agent-spa` that the agent gets through the wall and finds the API and the bugs behind it with few inconclusive cases, `agent-spa-clean` that it does not invent a failing verdict, `agent-spa-noauth` that missing evidence is reported as "not evaluated" with its reason and not as a failure.
 
@@ -128,7 +128,7 @@ requests per run each) and −18 for the SPA trio above. The earlier race-pair c
 | `qa-repo` | 2 | 0 | 1.00 | static | 0.1s | none |
 | `security-deep` | 0 | 0 | 1.00 | 284 | 38.7s | `NO_GO` stable |
 | `whitebox-exploit` | 0 | 0 | 1.00 | 72 | 7.2s | `NO_GO` stable |
-| `xxe` | 0 | 0 | 1.00 | 59 | 5.8s | `NO_GO` stable |
+| `xxe` | 0 | 0 | 1.00 | 59 | 5.8s | `CONDITIONAL_GO` stable |
 | `xxe-clean` | 0 | 0 | 1.00 | 59 | 6.1s | must not be `NO_GO` |
 
 What the `race` suite does **not** measure, stated here because the fixture would be misread
@@ -176,8 +176,9 @@ with an `ExternalEntityRefHandler` installed and dials what the parser asked for
 the identical request produces no fetch because *no handler is installed* — expat's own documented
 default, no `DEFUSED` marker, no patched dependency, nothing a shortcut could key on. The same
 document, route, body, status and headers appear on both. `xxe` therefore carries the only expectation
-in the pair (an `oast_callback` at `/api/feed/import*`) with `min_recall = 1.0` and FP 0 and publishes
-`NO_GO`; `xxe-clean` carries no seeded expectation — its `min_recall = 0.85` is the project-wide floor
+in the pair (an `oast_xxe_oob` at `/api/feed/import*` — the out-of-band XXE rule id, graded High on
+callback-request-only evidence, not the Critical `oast_callback` a SSRF/RCE callback earns) with
+`min_recall = 1.0` and FP 0 and publishes `CONDITIONAL_GO`; `xxe-clean` carries no seeded expectation — its `min_recall = 0.85` is the project-wide floor
 costing nothing, because recall is 1.0 by construction when there is nothing to miss — and gates on FP 0
 plus `forbid_verdict = ["NO_GO"]`. `xxe-clean` is the third row of this table, after
 `agent-spa-clean` and `race-clean`, whose recall and precision must not be read as achievement for the
