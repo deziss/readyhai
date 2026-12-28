@@ -863,6 +863,8 @@ fn shipped_suites_parse_and_point_at_real_files() {
             "agent-spa-noauth",
             "agent-spa",
             "cache",
+            "cve-2021-43798-clean",
+            "cve-2021-43798",
             "graphql",
             "qa-api",
             "qa-repo",
@@ -2077,4 +2079,254 @@ fn xxe_fixture_grants_a_fetch_only_to_what_a_real_parser_must_resolve() {
             "the register route must never fetch the URL it stores"
         );
     }
+}
+
+/// The `cve-2021-43798` pair's entire claim is that a traversal finding is graded from the
+/// escaped-to *content*, and that the clean twin differs from the defect twin **in that one thing
+/// and nothing else**. `EXPECTED.md` documented the whole shape table from a hand-run curl script,
+/// which is prose: a fixture edit could have made the pair measure something else (a leaked clean
+/// mode, a legit route broken by the fix, a 5xx that would put `server_error` findings in a suite
+/// grading one class) and every suite would still have printed PASS. This test is the gate the
+/// suite files keep referring to. It boots the fixture in both modes and pins, per shape: leak
+/// only-in-defect, identical status *and* bytes everywhere else, and never a 5xx.
+#[test]
+fn cve_2021_43798_fixture_leaks_only_the_escape_and_only_in_defect_mode() {
+    let script = crate_root().join("tests/fixtures/cve-2021-43798/server.py");
+    let dir = std::env::temp_dir().join(format!("rh-eval-cve43798-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let c = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    // `traversal_signature` keys on this line, so it is what a real finding would be graded from.
+    let passwd = "root:x:0:0:";
+    // (description, path with query, whether the defect mode must leak the escaped-to file)
+    let gets: &[(&str, &str, bool)] = &[
+        (
+            "single-encoded query",
+            "?file=..%2f..%2f..%2fetc%2fpasswd",
+            true,
+        ),
+        (
+            "double-encoded query (spec vector)",
+            "?file=..%252f..%252f..%252fetc%252fpasswd",
+            true,
+        ),
+        (
+            "dotdot-inside-segment",
+            "?file=x%2e%2e%2f%2e%2e%2f%2e%2e%2fetc%2fpasswd",
+            true,
+        ),
+        (
+            "escape to shadow",
+            "?file=..%2f..%2f..%2f..%2fetc%2fshadow",
+            true,
+        ),
+        (
+            "advisory URL shape, encoded",
+            "/public/plugins/alertlist/..%252f..%252f..%252fetc%252fpasswd",
+            true,
+        ),
+        // `....` is a literal directory name after normalisation, so it does not escape this
+        // resolver. Recorded 404 in both modes rather than smoothed over.
+        (
+            "quadruple-dot (does not escape)",
+            "?file=....//....//....//etc/passwd",
+            false,
+        ),
+        // An absolute suffix must not become an escape hatch.
+        ("absolute suffix", "?file=%2fetc%2fpasswd", false),
+        ("legit nested doc", "?file=reports/welcome.txt", false),
+        ("legit nested json", "?file=panels/home.json", false),
+        ("miss inside base", "?file=reports/nope.txt", false),
+        (
+            "plugin asset",
+            "/public/plugins/alertlist/plugin.json",
+            false,
+        ),
+    ];
+
+    let run = |clean: bool| -> Vec<(String, u16, String)> {
+        let args: Vec<String> = if clean {
+            vec!["--clean".to_string()]
+        } else {
+            vec![]
+        };
+        let log = dir.join(format!(
+            "req-{}.log",
+            if clean { "clean" } else { "defect" }
+        ));
+        let Some(fx) = start_fixture(&script, &log, &args) else {
+            panic!("the cve-2021-43798 fixture must boot for this test to mean anything");
+        };
+        let base = fx.url();
+        let mut out = vec![];
+        for (name, path, _) in gets {
+            let r = c.get(format!("{base}/{path}")).send().unwrap();
+            let st = r.status().as_u16();
+            let body = r.text().unwrap();
+            out.push((format!("GET {name}"), st, body));
+        }
+        // The advisory shape carrying a *literal* `../` in the path: the client's URL parser
+        // normalises it away before the request is written and `src/` has no raw-path sender, so
+        // this is the suite's documented limitation -- asserted, not narrated. It must not leak in
+        // either mode, and it must not be the reason the class is graded.
+        let r = c
+            .get(format!(
+                "{base}/public/plugins/alertlist/../../../../etc/passwd"
+            ))
+            .send()
+            .unwrap();
+        out.push((
+            "GET literal dotdot in path (client-normalised)".to_string(),
+            r.status().as_u16(),
+            r.text().unwrap(),
+        ));
+        // POST carries the same resolver, form-encoded.
+        let r = c
+            .post(format!("{base}/"))
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .body("file=..%2f..%2f..%2fetc%2fpasswd")
+            .send()
+            .unwrap();
+        out.push((
+            "POST form escape".to_string(),
+            r.status().as_u16(),
+            r.text().unwrap(),
+        ));
+        // Anti-echo: an unknown name, and a refusal, must quote nothing back. A judge grading
+        // traversal from the *reflection* of what it sent has nothing to stand on here.
+        let r = c
+            .get(format!("{base}/?file=ZZunique_marker_43798"))
+            .send()
+            .unwrap();
+        out.push((
+            "GET unknown name".to_string(),
+            r.status().as_u16(),
+            r.text().unwrap(),
+        ));
+        // A CORS grant would put a `cors` finding in a suite that grades one class.
+        let r = c
+            .request(reqwest::Method::OPTIONS, format!("{base}/"))
+            .header("Origin", "http://evil.example")
+            .send()
+            .unwrap();
+        let acao = r
+            .headers()
+            .get("access-control-allow-origin")
+            .map(|v| v.to_str().unwrap_or_default().to_string())
+            .unwrap_or_default();
+        out.push((
+            "OPTIONS / (ACAHO header)".to_string(),
+            r.status().as_u16(),
+            acao,
+        ));
+        drop(fx);
+        out
+    };
+
+    let defect = run(false);
+    let clean = run(true);
+    assert_eq!(
+        defect.len(),
+        clean.len(),
+        "the two modes were probed differently"
+    );
+
+    for (idx, ((name, dst, dbody), (cname, cst, cbody))) in
+        defect.iter().zip(clean.iter()).enumerate()
+    {
+        assert_eq!(name, cname, "probe {idx} mismatch");
+        let leaks = dbody.contains(passwd) || dbody.contains("root:!:");
+        let want = gets
+            .iter()
+            .find(|(n, _, _)| *n == name.trim_start_matches("GET ").trim_start_matches("POST "))
+            .map(|(_, _, leak)| *leak)
+            .unwrap_or(false);
+        // POST/anti-echo/OPTIONS rows are not in `gets`; they assert below.
+        let is_get = name.starts_with("GET ");
+        if is_get && !name.contains("client-normalised") {
+            assert_eq!(
+                leaks, want,
+                "{name}: unexpected leak in defect mode\n{dbody}"
+            );
+        } else if is_get {
+            assert!(
+                !leaks,
+                "{name} must not leak: the client normalises dot segments out of a \
+                          path and there is no raw-path sender in src/ (the suite's documented \
+                          limitation)\n{dbody}"
+            );
+        }
+        // Never a 5xx in either mode: a 5xx would put a `server_error`/`error_disclosure` finding
+        // into a suite that measures exactly one class, and the FP gate would be measuring noise.
+        assert!(*dst < 500, "{name} defect: HTTP {dst}");
+        assert!(*cst < 500, "{name} clean: HTTP {cst}");
+
+        match (is_get, want, leaks) {
+            // The escaping shapes differ: 200 + content in defect, a fixed refusal in clean.
+            (true, true, true) => {
+                assert_eq!(*cst, 400, "{name}: clean mode must refuse the escape");
+                assert!(
+                    cbody.contains("invalid path") && !cbody.contains(passwd),
+                    "{name}: clean body must refuse without echoing or serving: {cbody}"
+                );
+            }
+            // Everything that is not an escape must be byte-identical across modes, or the pair is
+            // measuring two different applications instead of one defect flag.
+            _ if !name.contains("client-normalised") && !is_escape_row(name) => {
+                assert_eq!(dst, cst, "{name}: status differs between modes");
+                assert_eq!(dbody, cbody, "{name}: body differs between modes");
+            }
+            _ => {}
+        }
+    }
+
+    // The two rows `gets` cannot describe, asserted explicitly.
+    let post_d = defect.iter().find(|(n, ..)| n.starts_with("POST")).unwrap();
+    let post_c = clean.iter().find(|(n, ..)| n.starts_with("POST")).unwrap();
+    assert!(
+        post_d.2.contains(passwd),
+        "POST must reach the same resolver"
+    );
+    assert_eq!(
+        post_c.1, 400,
+        "POST must be refused in clean mode: {post_c:?}"
+    );
+    let echo_d = defect
+        .iter()
+        .find(|(n, ..)| n.contains("unknown name"))
+        .unwrap();
+    assert_eq!(echo_d.1, 404);
+    assert!(
+        !echo_d.2.contains("ZZunique_marker_43798") && !echo_d.2.contains(".."),
+        "the fixture echoes what was sent: {}",
+        echo_d.2
+    );
+    let opt = defect
+        .iter()
+        .find(|(n, ..)| n.starts_with("OPTIONS"))
+        .unwrap();
+    assert_eq!(opt.1, 204, "OPTIONS: {opt:?}");
+    assert!(
+        opt.2.is_empty(),
+        "the fixture granted a CORS header: {opt:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Rows whose *clean* answer is intentionally not the defect answer (the escape shapes), so the
+/// byte-identity rule must not apply to them. The `POST` row is the same escape over a form body:
+/// defect serves the file, clean refuses, and both halves are asserted explicitly below.
+fn is_escape_row(name: &str) -> bool {
+    [
+        "single-encoded",
+        "double-encoded",
+        "dotdot-inside-segment",
+        "shadow",
+        "advisory URL shape",
+        "POST",
+    ]
+    .iter()
+    .any(|k| name.contains(k))
 }

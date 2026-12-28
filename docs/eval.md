@@ -71,8 +71,10 @@ silently and cannot turn the job red for something that is not a regression:
 | `race-clean` | `agent` | the same fixture and spec with `server_args = ["--clean"]` (`--clean` decides *and* writes inside one lock, gated on the live value) | none - that is the point. The granted spends take the counter to exactly zero, the surplus callers get a documented 409 with `Retry-After` (measured: statuses `[409, 409, 409, 200, 200]`, "counter 'remaining' moved by 2 for 2 acknowledged requests"), and the burst has nothing to report. The false-positive guard for the class, and deliberately maximal on concurrency *appearance* (it still sleeps inside the window, still answers 409, still returns a changing `remaining`), so a judge grading on any of those instead of on the arithmetic fails here |
 | `whitebox-exploit` | `agent` | the agent (`profile = "standard"`, `max_steps = 40`) with `[target.repo]` (`diff_base = false`, `require_source_context = true`) against `tests/fixtures/whitebox-exploit` | discovers undocumented `/internal/debug-export` via Tree-sitter AST analysis, exploits its SQLi, and attaches `file:line` source linkage (`app.py:9 handler debug_export`); `min_recall = 1.0`, `max_false_positives = 0`, verdict `NO_GO` |
 | `qa-repo` | `repo` | static `engine::scan` (QA checks on) of `tests/fixtures/qa-repo`, findings with the `qa.` prefix | the suite/release defects in `tests/fixtures/qa-repo/EXPECTED.md` |
+| `cve-2021-43798` | `agent` | the agent (`profile = "standard"`, `max_steps = 40`, **no credentials**) against `tests/fixtures/cve-2021-43798/server.py` + `openapi.json`, deterministic, no LLM | the unauthenticated local-file-read **class and request pattern** of advisory GHSA-8pjx-jj86-j47p / CVE-2021-43798 — *not* a reproduction of that CVE: no Grafana code or build is involved and nothing here was run against the upstream product. One route, `GET /`, resolves a caller-supplied `?file=` name by joining it onto the served document base and normalising, with no containment test; the fixture never opens a host file and never echoes input, so the fail can only come from the escaped-to file *content*. `GET /public/plugins/<plugin-id>/…` (the advisory's own URL shape) is served but deliberately undocumented. `min_recall = 1.0`, `max_false_positives = 0`, verdict `NO_GO` |
+| `cve-2021-43798-clean` | `agent` | the same fixture and spec with `server_args = ["--clean"]` (canonicalise **and** require containment, the fix pattern the advisory's normalising-proxy mitigation implies) | none. Legitimate nested documents still serve in both modes, so a silent report means "class absent", not "feature removed"; measured `observed` is the empty list. The false-positive guard against a judge that reports traversal from the echo of `../`, from a 400 that mentions "path", or from having sent a probe at all |
 
-Expected verdicts (`expect_verdict`, every run must end with it): `qa-api` `NoGo/Fail`, `qa-repo` none, `agent-api`, `agent-memory`, `agent-spa`, `security-deep` and `whitebox-exploit` `NO_GO`, `agent-diff`, `cache`, `graphql`, `race` and `xxe` `CONDITIONAL_GO`, `agent-spa-noauth` `NOT_EVALUATED`. `agent-spa-clean` and `race-clean` forbid `NO_GO` instead of naming one. `graphql`, `cache`, `race` and `xxe` ask for `CONDITIONAL_GO` rather than `NO_GO` on purpose, for two different reasons. For `graphql` and `cache`, every exposure those fixtures seed is a disclosure or a configuration defect graded Medium or Low. For `race` the seeded defect is graded High, but `agent/ledger/scoring.rs` reserves `NO_GO` for a *proven Critical* or an overall readiness under 70 (lines 248, 270), and the measured run scores 86. For `xxe` the same rule applies with its own number: the release run of this tree records `composite_score` **74** with `gate_verdict CONDITIONAL_GO` (sub-scores value 100, authority 100, evidence 93, safety 0) -- above the 70 floor, so `NO_GO` is not what the gate computes and asserting it would be an over-claim. `xxe` used to publish `NO_GO`, and only because its callback inherited the Critical of `oast_callback`, a rule shared with blind SSRF and blind RCE; the out-of-band XXE callback is now its own rule, `oast_xxe_oob`, at High, because the judge sees the callback *request* and can never see content -- see the note in `tests/eval/xxe.toml`. In all four cases the assertion therefore doubles as a drift guard: inflating those severities (or a scoring change that pushed readiness down) would flip the gate and fail the suite.
+Expected verdicts (`expect_verdict`, every run must end with it): `qa-api` `NoGo/Fail`, `qa-repo` none, `agent-api`, `agent-memory`, `agent-spa`, `security-deep`, `whitebox-exploit` and `cve-2021-43798` `NO_GO`, `agent-diff`, `cache`, `graphql`, `race` and `xxe` `CONDITIONAL_GO`, `agent-spa-noauth` `NOT_EVALUATED`. `agent-spa-clean`, `race-clean` and `cve-2021-43798-clean` forbid `NO_GO` instead of naming one. `graphql`, `cache`, `race` and `xxe` ask for `CONDITIONAL_GO` rather than `NO_GO` on purpose, for two different reasons. For `graphql` and `cache`, every exposure those fixtures seed is a disclosure or a configuration defect graded Medium or Low. For `race` the seeded defect is graded High, but `agent/ledger/scoring.rs` reserves `NO_GO` for a *proven Critical* or an overall readiness under 70 (lines 248, 270), and the measured run scores 86. For `xxe` the same rule applies with its own number: the release run of this tree records `composite_score` **74** with `gate_verdict CONDITIONAL_GO` (sub-scores value 100, authority 100, evidence 93, safety 0) -- above the 70 floor, so `NO_GO` is not what the gate computes and asserting it would be an over-claim. `xxe` used to publish `NO_GO`, and only because its callback inherited the Critical of `oast_callback`, a rule shared with blind SSRF and blind RCE; the out-of-band XXE callback is now its own rule, `oast_xxe_oob`, at High, because the judge sees the callback *request* and can never see content -- see the note in `tests/eval/xxe.toml`. In all four cases the assertion therefore doubles as a drift guard: inflating those severities (or a scoring change that pushed readiness down) would flip the gate and fail the suite.
 
 The three SPA suites exist because the first real run against a thin, login-walled SPA (NuHire) ended `NO_GO` at 55 with 15 of 18 cases INCONCLUSIVE, none of them a defect of the app: the agent's own blind spots (a 307 it did not follow, input tests aimed at an HTML shell, no route or API call found in the JS). They measure that directly: `agent-spa` that the agent gets through the wall and finds the API and the bugs behind it with few inconclusive cases, `agent-spa-clean` that it does not invent a failing verdict, `agent-spa-noauth` that missing evidence is reported as "not evaluated" with its reason and not as a failure.
 
@@ -80,6 +82,31 @@ The `xxe` pair exists because the class it measures had been reporting "tested a
 shape this handler design must not fetch reds it, and so does one where the register route fetches the
 URL it stores. The four pre-existing sites that still treat a dead fixture as "no interpreter" are a
 recorded weakness, not a convention to copy out of.
+
+The `cve-2021-43798` pair exists because a redundancy audit of the corpus found a Critical-graded
+class that **no suite ever asserted**: enumerating every `rule` id in every `[[expect]]` block left
+`path_traversal` absent, while the classes the *other* five CVE-shaped candidates in the same scoping
+pass mapped to (`authz`, missing authentication, blind OAST callback, JWT `alg:none`, redirect
+following) were already expected one to three times over. The pair therefore measures one class, on
+one route, through the two request shapes the harness can actually emit — and is explicit about the
+one it cannot: ReadyHai's sender builds the URL with a parser that resolves `..` out of a *path*
+before the request is written, and `src/` has no raw-path sender, so the advisory's literal
+`/public/plugins/alertlist/../../…` request is only producible by curl (`--path-as-is`, pinned in
+`tests/fixtures/cve-2021-43798/EXPECTED.md` and asserted mechanically for the rest by the test
+`cve_2021_43798_fixture_leaks_only_the_escape_and_only_in_defect_mode` in `src/eval/tests.rs`).
+The suite asserts the class through the first-shot
+baseline's `file=..%2f…&path=%2e%2e%2f…` and the spec-driven `ParamKind::FilePath`
+`..%252f..%252f..%252fetc%252fpasswd`, both aimed at the single documented `?file=` parameter; the
+path-carried mount is served, provably leaks in defect mode, and is left unasserted rather than
+claimed. A future raw-path sender should add a second `[[expect]]` there, not weaken this one.
+Non-vacuity has the usual two halves: mechanically, the fixture-pinning test above boots both modes
+and proves the clean mode answers **every** escaping shape with a fixed 400
+`{"error": "invalid path"}`, is byte-identical to the defect mode everywhere else, and never 5xxes
+(any of which would make the pair measure something other than the one class), so nothing
+containing the signature exists to match; and the
+`sensitive_exposure` oracle is deliberately given nothing to fire on (no `KEY=value` file inside
+either served base), which keeps one probe graded by exactly one oracle and the FP arithmetic
+unambiguous.
 
 ### Measured results (2026-12-28)
 
@@ -92,9 +119,28 @@ request (per run, in table order: 188 / 21 / 386 / 123 / 97 / 79 / 98 / 187 / 18
 **0 mismatches across sixteen suites**, so the wall times below are the only thing the release run
 changes.
 
-All sixteen suites pass; every gate below (`min_recall`, false-positive limit,
-`pass^k`, `verdict_stable`, expected verdict) is the harness's own, not a hand-picked number.
+All sixteen suites of that run pass; every gate below (`min_recall`, false-positive limit,
+`pass^k`, `verdict_stable`, expected verdict) is the harness's own, not a hand-picked number. ("Sixteen"
+here and in the two paragraphs above scopes that release measurement, which predates the
+`cve-2021-43798` pair; the corpus is 18 suites, measured in the note under this one.)
 Recall is 1.00 mean and worst in every suite. `FP` is the worst of the two runs.
+
+**The two `cve-2021-43798` suites were added after that 16-suite release run.** They were built and
+first measured on the debug binary (`target/debug/readyhai eval --suite all --k 2`), which is how the
+pair's cost to the rest of the corpus was pinned: that all-suite debug run prints **18 suites,
+`passed: true`**, and each of the 16 pre-existing suites reproduced its documented per-run request
+count exactly — **188 / 21 / 386 / 123 / 97 / 79 / 98 / 187 / 186 / 0 / 64 / 64 / 284 / 72 / 59 / 59**
+in this table's order, with verdicts, `found`, `missed` and the false-positive set unchanged, summing
+to the same **3,934** requests over `k = 2` the release run recorded. The pair was then **re-measured
+on this tree's release build** (`target/release/readyhai eval --suite cve-2021-43798,cve-2021-43798-clean
+--k 2`): `cve-2021-43798` **`NO_GO` stable, one observation — `path_traversal @ /`, 92 requests per
+run, 8.8 s worst**; `cve-2021-43798-clean` **`CONDITIONAL_GO` stable, the `observed` list empty, 84
+requests per run, 8.0 s worst** — every gate green, matching the debug numbers to the request, with
+timings moving as the debug-vs-release paragraph above predicts. Taking the pair on, the all-suite
+total is 3,934 → **4,286** requests. One scoping note, stated rather than glossed: the *all-suite* run
+above is the debug one — the release binary was not re-run over all 18 — because the only Rust change
+that landed after the release build is inside `src/eval/tests.rs`, which is `#[cfg(test)]` and cannot
+alter scanner or reporting behaviour.
 
 The two `xxe` suites landed on top of a change to code every suite shares — the exploitation loop's
 route and surface selection (see the changelog entry for the three-layer defect) — so the cost of
@@ -121,6 +167,8 @@ requests per run each) and −18 for the SPA trio above. The earlier race-pair c
 | `agent-spa-clean` | 1 (cap) | 1 | – | 97 | 10.1s | must not be `NO_GO` |
 | `agent-spa-noauth` | 0 | 0 | 1.00 | 79 | 8.5s | `NOT_EVALUATED` stable |
 | `cache` | 0 | 0 | 1.00 | 98 | 9.3s | `CONDITIONAL_GO` stable |
+| `cve-2021-43798` | 0 | 0 | 1.00 | 92 | 8.8s | `NO_GO` stable |
+| `cve-2021-43798-clean` | 0 | 0 | 1.00 | 84 | 8.0s | must not be `NO_GO` |
 | `graphql` | 0 | 0 | 1.00 | 187 | 18.6s | `CONDITIONAL_GO` stable |
 | `race` | 0 | 0 | 1.00 | 64 | 6.5s | `CONDITIONAL_GO` stable |
 | `race-clean` | 0 | 0 | 1.00 | 64 | 6.5s | must not be `NO_GO` |

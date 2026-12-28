@@ -27,26 +27,34 @@ Since 0.9.0 the trust story got its own spine: the LLM juror is advisory-only (d
 | Supply chain (`tool.osv_reachability`, scorecard, spectral, oasdiff, mutation) | Built | OSV Go call-graph + AST import enrichment (`enrich_osv_with_ast`), unit on recorded outputs; ReadyHai's *own* tree is gated by `cargo deny` (advisories/licenses/bans/sources) in CI, actions SHA-pinned — the first live run caught RUSTSEC-2026-0592 (`url` stack-overflow DoS) before release | not exercised live against external GitHub API in CI |
 | Offline bundle | Built | **live round trip: core bundle 3.63 GB, export -> import into a fresh data dir** | `full` set not exported end to end; manifest unsigned |
 | Reports: HTML, MD, Jira/GitLab/TestRail/Xray, SARIF, JUnit, dashboard | Built | unit (shape, escaping, no secrets) | tracker imports not tried in real tools |
-| **Agent** (`readyhai agent`) | **Strong on fixtures** | **eval-gated across 16 suites (`security-deep` 12 loopholes, `whitebox-exploit` AST linkage, `agent-api` 7/7, `agent-diff`, `agent-memory`, `agent-spa*`, `xxe`/`xxe-clean` blind out-of-band XML intake, `graphql` three-config endpoint trio, `cache` six-shape cache discipline, `race`/`race-clean` concurrency-burst pair)**; includes Playwright `BrowserSecurity`, in-process OAST collector, white-box AST bridge, and adaptive ReAct waves | opt-in `bench_owasp.{sh,ps1}` harness for live Juice Shop / VAmPI not run in CI |
+| **Agent** (`readyhai agent`) | **Strong on fixtures** | **eval-gated across 18 suites (`security-deep` 12 loopholes, `whitebox-exploit` AST linkage, `agent-api` 7/7, `agent-diff`, `agent-memory`, `agent-spa*`, `xxe`/`xxe-clean` blind out-of-band XML intake, `graphql` three-config endpoint trio, `cache` six-shape cache discipline, `race`/`race-clean` concurrency-burst pair, `cve-2021-43798`/`-clean` unauthenticated local-file-read class with its containment control)**; includes Playwright `BrowserSecurity`, in-process OAST collector, white-box AST bridge, and adaptive ReAct waves | opt-in `bench_owasp.{sh,ps1}` harness for live Juice Shop / VAmPI not run in CI |
 | Agent verifier and cleanup | Built | unit + eval (pass^k, verdict stability, timing/OAST/redirect replay); cleanup reads every 2xx DELETE back | write-method failures on real records stay `unverified` by design |
 | Agent lead, change-aware planning, memory | Built | unit + eval; white-box `--repo` works with or without diff | context retriever advisory only, unrun in CI |
 | MCP | Built | scripted-session tests, stdio isolation subprocess test; async swarm | no live Claude Code session |
-| **Eval harness and CI gates** | **Done** | the `eval` job, fmt, clippy `-D warnings`, tests, frontend, Python, PR image builds | 16 suites gated on every CI run (CI runs `eval --suite all`, so a new suite is gated the moment it lands) |
+| **Eval harness and CI gates** | **Done** | the `eval` job, fmt, clippy `-D warnings`, tests, frontend, Python, PR image builds | 18 suites gated on every CI run (CI runs `eval --suite all`, so a new suite is gated the moment it lands) |
 | Vulnerability record & exchange (vulndb, `vulns … vex`) | Built | cross-scan JSONL DB with triage statuses surviving re-scans; OpenVEX v0.2.0 export whose only `affected` claim is an exploit-template reproduction (`verified`), everything else `under_investigation` with notes, never `not_affected`/`fixed`; 9 honesty tests | no VEX *ingestion* yet; no CSAF |
 | Agent Studio | Built | vitest (**243 cases, 22 files**: run status, cancel, composer, ledger, verdict badge, network lab, stepper, API helpers, plus the dashboard derivation layer, the fleet-trends readers, the UI/UX rating tab, the localStorage cache contract and the prefs store); own design tokens, prefs (theme/density/accents/colour-blind palette), Dashboard that renders absent measurements as absent, Fleet trends tab, UI/UX tab with per-dimension score bars | no browser end-to-end test in CI |
 | Ops | One scan worker, file store, bearer token (+RBAC matrix), static dashboard; hardened image (non-root, read-only rootfs, 239 MB) | bounded 1-in-flight worker, bounded offload pool shedding `503`/`Retry-After` under pressure, mutate/fix API budgets — live-tested in the released container | no multi-user mode, no persisted queue |
 
 ### Measured detection (2026-12-28, v3.14.2, `eval --k 2`, deterministic, no LLM, release build)
 
-16/16 suites pass their gates. Recall is 1.00 (mean and worst run) in all sixteen; pass^k and verdict
-stability hold everywhere. False positives, worst run of two: **0 in fourteen suites**, including all
-ten gates that demand zero — `security-deep` (12 loopholes in 284 requests, 38.7s),
+**18/18 suites pass their gates.** Sixteen of those were measured in the release run this section
+documents; the seventeenth and eighteenth — the `cve-2021-43798` / `-clean` pair — landed afterwards.
+They were first measured on this tree's **debug** binary in an all-suite run (`eval --suite all --k 2`
+prints `passed: true` over 18 suites), where the 16 pre-existing suites reproduced every documented
+per-run request count exactly and contributed the same 3,934 requests — that all-suite run is still
+debug, so the 16-suite release table below is not yet restated over 18 — and the pair itself was then
+re-measured on this tree's **release** build at the request counts quoted further down. Recall is 1.00 (mean and worst run) in all eighteen; pass^k
+and verdict stability hold everywhere. False positives, worst run of two: **0 in sixteen suites**,
+including all twelve gates that demand zero — `security-deep` (12 loopholes in 284 requests, 38.7s),
 `whitebox-exploit` (recall 1.00 with `file:line` source linkage), `agent-diff` / `agent-spa-noauth`,
 the `graphql` suite (187 requests, `min_recall = 1.0`), the `cache` suite (98 requests,
-`min_recall = 1.0`), the new `race` / `race-clean` pair (64 requests each, `race` at
-`min_recall = 1.0` and `race-clean` graded on silence) and the new `xxe` / `xxe-clean` pair (59
+`min_recall = 1.0`), the `race` / `race-clean` pair (64 requests each, `race` at
+`min_recall = 1.0` and `race-clean` graded on silence), the `xxe` / `xxe-clean` pair (59
 requests each: blind out-of-band XXE found on a `expat`-parsed intake, and *not* found on the same
-routes with resolution disabled) — with the remaining two at their declared
+routes with resolution disabled) and the `cve-2021-43798` / `-clean` pair (92 / 84 requests:
+the unauthenticated local-file-read class found as `path_traversal @ /` on the joining reader, and not
+found at all on the contained one) — with the remaining two at their declared
 ceilings: 1 on the bug-free SPA (cap 1) and 2 on `qa-api` (cap 2). `agent-spa` measured 0
 here; the v3.9.0 run measured 1. Full table with per-suite numbers:
 [eval.md](eval.md#measured-results-2026-12-28).
