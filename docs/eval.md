@@ -111,36 +111,37 @@ unambiguous.
 ### Measured results (2026-12-28)
 
 v3.14.2, `--k 2`, deterministic, no LLM, measured on a **release** build
-(`cargo run --release -- eval --suite all --k 2`). The debug-vs-release equivalence stated here was
-re-measured for this table rather than inherited: the same tree was run with the debug binary and
-with the release binary, and all sixteen suites agreed on every graded field — request count to the
-request (per run, in table order: 188 / 21 / 386 / 123 / 97 / 79 / 98 / 187 / 186 / 0 / 64 / 64 /
-284 / 72 / 59 / 59, identical in both), verdicts, `found`, `missed` and the false-positive set.
-**0 mismatches across sixteen suites**, so the wall times below are the only thing the release run
-changes.
+(`cargo run --release -- eval --suite all --k 2`) over **all 18 suites in one run**: 18/18 pass,
+**4,286 requests** summed over every run of every suite. The debug-vs-release equivalence stated here
+was re-measured for this table rather than inherited: the same tree ran with the debug binary and with
+the release binary over the full corpus, and the two agreed on every graded field -- request count to
+the request (per run, in this table's order: 188 / 21 / 386 / 123 / 97 / 79 / 98 / 92 / 84 / 187 /
+64 / 64 / 186 / 0 (qa-repo is a static scan) / 284 / 72 / 59 / 59, identical in both), verdicts,
+`found`, `missed`, `optional_*`, `gap_*`,
+precision and the false-positive set. **0 mismatches across eighteen suites**, and the same 4,286
+requests either way. (The two runs are not simultaneous: the debug all-suite run predates the
+fixture-pinning test added to `src/eval/tests.rs`, which is `#[cfg(test)]` and therefore cannot alter
+scanner or reporting behaviour -- so this is an equivalence claim about the same *shipped* code, and
+it is stated rather than left implicit.)
 
-All sixteen suites of that run pass; every gate below (`min_recall`, false-positive limit,
-`pass^k`, `verdict_stable`, expected verdict) is the harness's own, not a hand-picked number. ("Sixteen"
-here and in the two paragraphs above scopes that release measurement, which predates the
-`cve-2021-43798` pair; the corpus is 18 suites, measured in the note under this one.)
-Recall is 1.00 mean and worst in every suite. `FP` is the worst of the two runs.
+All eighteen suites pass; every gate below (`min_recall`, false-positive limit, `pass^k`,
+`verdict_stable`, expected verdict) is the harness's own, not a hand-picked number. Recall is 1.00
+mean and worst in every suite. `FP` is the worst of the two runs.
 
-**The two `cve-2021-43798` suites were added after that 16-suite release run.** They were built and
-first measured on the debug binary (`target/debug/readyhai eval --suite all --k 2`), which is how the
-pair's cost to the rest of the corpus was pinned: that all-suite debug run prints **18 suites,
-`passed: true`**, and each of the 16 pre-existing suites reproduced its documented per-run request
-count exactly — **188 / 21 / 386 / 123 / 97 / 79 / 98 / 187 / 186 / 0 / 64 / 64 / 284 / 72 / 59 / 59**
-in this table's order, with verdicts, `found`, `missed` and the false-positive set unchanged, summing
-to the same **3,934** requests over `k = 2` the release run recorded. The pair was then **re-measured
-on this tree's release build** (`target/release/readyhai eval --suite cve-2021-43798,cve-2021-43798-clean
---k 2`): `cve-2021-43798` **`NO_GO` stable, one observation — `path_traversal @ /`, 92 requests per
-run, 8.8 s worst**; `cve-2021-43798-clean` **`CONDITIONAL_GO` stable, the `observed` list empty, 84
-requests per run, 8.0 s worst** — every gate green, matching the debug numbers to the request, with
-timings moving as the debug-vs-release paragraph above predicts. Taking the pair on, the all-suite
-total is 3,934 → **4,286** requests. One scoping note, stated rather than glossed: the *all-suite* run
-above is the debug one — the release binary was not re-run over all 18 — because the only Rust change
-that landed after the release build is inside `src/eval/tests.rs`, which is `#[cfg(test)]` and cannot
-alter scanner or reporting behaviour.
+**The pair was built on the debug binary, and the corpus was then re-measured whole on release**, so
+no number in this table is debug-derived: `cve-2021-43798` runs at 92 requests per run and
+`cve-2021-43798-clean` at 84 under `--suite all`, exactly as they had when measured alone
+(`target/release/readyhai eval --suite cve-2021-43798,cve-2021-43798-clean --k 2`) and exactly as the
+debug all-suite run had them. The pair costs the corpus **+352** requests (3,934 -> **4,286**) and
+nothing else. That "nothing else" is the load-bearing half, and it was diffed field by field against
+the previous 16-suite release baseline: every pre-existing suite reproduced its per-run request count,
+verdicts, `found`, `missed`, `optional_*`, `gap_*`, false-positive set and case tallies exactly --
+**16 of 16 identical on every graded field except one**: `xxe`'s verdict moved `NO_GO` ->
+`CONDITIONAL_GO`, which is precisely and only the `oast_xxe_oob` severity split its parent lane
+shipped (High: above the readiness floor of 70, below the `fail_severity = "critical"` gate),
+documented above with its own before/after. A new class therefore entered the corpus without moving
+any other suite's measurement; had the pair perturbed anything shared -- a crawl, a listener port, a
+budget -- it would show as a second difference, and there is none.
 
 The two `xxe` suites landed on top of a change to code every suite shares — the exploitation loop's
 route and surface selection (see the changelog entry for the three-layer defect) — so the cost of
@@ -163,16 +164,16 @@ requests per run each) and −18 for the SPA trio above. The earlier race-pair c
 | `agent-api` | 2 | 0 | 1.00 | 188 | 23.4s | `NO_GO` stable |
 | `agent-diff` | 0 | 0 | 1.00 | 21 | 2.1s | `CONDITIONAL_GO` stable |
 | `agent-memory` | 2 | 0 | 1.00 | 386 (2 runs) | 47.4s | `NO_GO` stable |
-| `agent-spa` | 2 | 0 | 1.00 | 123 | 12.7s | `NO_GO` stable |
-| `agent-spa-clean` | 1 (cap) | 1 | – | 97 | 10.1s | must not be `NO_GO` |
-| `agent-spa-noauth` | 0 | 0 | 1.00 | 79 | 8.5s | `NOT_EVALUATED` stable |
+| `agent-spa` | 2 | 0 | 1.00 | 123 | 12.4s | `NO_GO` stable |
+| `agent-spa-clean` | 1 (cap) | 1 | – | 97 | 10.3s | must not be `NO_GO` |
+| `agent-spa-noauth` | 0 | 0 | 1.00 | 79 | 8.4s | `NOT_EVALUATED` stable |
 | `cache` | 0 | 0 | 1.00 | 98 | 9.3s | `CONDITIONAL_GO` stable |
 | `cve-2021-43798` | 0 | 0 | 1.00 | 92 | 8.8s | `NO_GO` stable |
 | `cve-2021-43798-clean` | 0 | 0 | 1.00 | 84 | 8.0s | must not be `NO_GO` |
 | `graphql` | 0 | 0 | 1.00 | 187 | 18.6s | `CONDITIONAL_GO` stable |
 | `race` | 0 | 0 | 1.00 | 64 | 6.5s | `CONDITIONAL_GO` stable |
 | `race-clean` | 0 | 0 | 1.00 | 64 | 6.5s | must not be `NO_GO` |
-| `qa-api` | 2 | 2 | 0.78 | 186 | 48.4s | `NoGo/Fail` stable |
+| `qa-api` | 2 | 2 | 0.78 | 186 | 48.9s | `NoGo/Fail` stable |
 | `qa-repo` | 2 | 0 | 1.00 | static | 0.1s | none |
 | `security-deep` | 0 | 0 | 1.00 | 284 | 38.7s | `NO_GO` stable |
 | `whitebox-exploit` | 0 | 0 | 1.00 | 72 | 7.2s | `NO_GO` stable |
