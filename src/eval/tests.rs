@@ -812,6 +812,42 @@ fn crate_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
+/// Whether the interpreter the harness would use is genuinely absent.
+fn python_available() -> bool {
+    let interpreter = std::env::var("READYHAI_EVAL_PYTHON").unwrap_or_else(|_| "python3".into());
+    Command::new(&interpreter)
+        .args(["-c", ""])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok()
+}
+
+/// Start a fixture, or `None` when this machine has no Python at all.
+///
+/// The distinction is the whole point of this helper. Every fixture-backed test here used to
+/// translate *any* `Fixture::start` error into "skipping: no usable python3", which cannot tell an
+/// absent interpreter from a fixture that raised on its first line — so a broken fixture made the
+/// test built on top of it report `ok`. That is how `xxe_fixture_grants...` passed against a
+/// fixture it had just killed, and it is the silent green this file exists to prevent. An absent
+/// interpreter is a real environmental fact and may skip; a fixture that will not boot is a bug in
+/// the repo and must fail.
+fn start_fixture(script: &Path, log: &Path, args: &[String]) -> Option<Fixture> {
+    match Fixture::start(script, log, args) {
+        Ok(f) => Some(f),
+        Err(e) if !python_available() => {
+            eprintln!("skipping: no usable python3 ({e:#})");
+            None
+        }
+        Err(e) => panic!(
+            "fixture {} (log {}) would not start ({e:#}); a fixture that dies at start is a \
+             broken test, not a machine without Python -- only a missing interpreter may skip",
+            script.display(),
+            log.display()
+        ),
+    }
+}
+
 #[test]
 fn shipped_suites_parse_and_point_at_real_files() {
     let opts = EvalOpts::default();
@@ -936,13 +972,9 @@ fn fixture_starts_serves_and_counts_requests() {
     let script = crate_root().join("tests/fixtures/qa-api/server.py");
     let dir = std::env::temp_dir().join(format!("rh-eval-fixture-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let fx = match Fixture::start(&script, &dir.join("req.log"), &[]) {
-        Ok(f) => f,
-        Err(e) => {
-            eprintln!("skipping: no usable python3 ({e:#})");
-            let _ = std::fs::remove_dir_all(&dir);
-            return;
-        }
+    let Some(fx) = start_fixture(&script, &dir.join("req.log"), &[]) else {
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
     };
     assert_eq!(fx.requests(), 0, "the readiness probe is not counted");
     let c = reqwest::blocking::Client::new();
@@ -976,12 +1008,8 @@ fn the_spa_fixture_has_a_login_wall_a_catch_all_and_three_switchable_bugs() {
         .unwrap();
     for clean in [false, true] {
         let args: Vec<String> = clean.then(|| "--clean".to_string()).into_iter().collect();
-        let fx = match Fixture::start(&script, &dir.join(format!("req-{clean}.log")), &args) {
-            Ok(f) => f,
-            Err(e) => {
-                eprintln!("skipping: no usable python3 ({e:#})");
-                break;
-            }
+        let Some(fx) = start_fixture(&script, &dir.join(format!("req-{clean}.log")), &args) else {
+            break;
         };
         let u = |p: &str| format!("{}{p}", fx.url());
         let alice = |p: &str| c.get(u(p)).bearer_auth("alice-token");
@@ -1090,12 +1118,8 @@ fn the_cache_fixture_seeds_one_shared_cache_exposure_and_four_controls() {
     let c = Client::new();
     for clean in [false, true] {
         let args: Vec<String> = clean.then(|| "--clean".to_string()).into_iter().collect();
-        let fx = match Fixture::start(&script, &dir.join(format!("req-{clean}.log")), &args) {
-            Ok(f) => f,
-            Err(e) => {
-                eprintln!("skipping: no usable python3 ({e:#})");
-                break;
-            }
+        let Some(fx) = start_fixture(&script, &dir.join(format!("req-{clean}.log")), &args) else {
+            break;
         };
         let cc = |p: &str| -> String {
             c.get(format!("{}{p}", fx.url()))
@@ -1313,16 +1337,12 @@ fn the_race_fixture_underflows_only_under_concurrency() {
         for clean in [false, true] {
             for order in ["sequential", "concurrent"] {
                 let args: Vec<String> = clean.then(|| "--clean".to_string()).into_iter().collect();
-                let fx = match Fixture::start(
+                let Some(fx) = start_fixture(
                     &script,
                     &dir.join(format!("req-{clean}-{order}.log")),
                     &args,
-                ) {
-                    Ok(f) => f,
-                    Err(e) => {
-                        eprintln!("skipping: no usable python3 ({e:#})");
-                        break;
-                    }
+                ) else {
+                    break;
                 };
                 let url = format!("{}{route}", fx.url());
                 let spend = || -> u16 {
@@ -1965,17 +1985,9 @@ fn xxe_fixture_grants_a_fetch_only_to_what_a_real_parser_must_resolve() {
     let script = crate_root().join("tests/fixtures/xxe/server.py");
     let dir = std::env::temp_dir().join(format!("rh-eval-xxe-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    // Only an absent interpreter may skip this test. A fixture that *fails to start* is the
-    // failure this test exists to catch — the first version of it reported "ok" against a
-    // fixture that crashed on line one, which is exactly the silent-green the suite is meant
-    // to prevent. So: check for the interpreter, then require the fixture to come up.
-    let interpreter = std::env::var("READYHAI_EVAL_PYTHON").unwrap_or_else(|_| "python3".into());
-    let have_python = Command::new(&interpreter)
-        .args(["-c", ""])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok();
+    // Only an absent interpreter may skip this test: an earlier version of it reported "ok"
+    // against a fixture it had just crashed on line one, which is the silent-green this file
+    // exists to prevent. `start_fixture` is what enforces that now.
     let c = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(5))
         .build()
@@ -2011,17 +2023,8 @@ fn xxe_fixture_grants_a_fetch_only_to_what_a_real_parser_must_resolve() {
 
     for clean in [false, true] {
         let args: Vec<String> = clean.then(|| "--clean".to_string()).into_iter().collect();
-        let fx = match Fixture::start(&script, &dir.join(format!("req-{clean}.log")), &args) {
-            Ok(f) => f,
-            Err(e) if !have_python => {
-                eprintln!("skipping: no usable python3 ({e:#})");
-                return;
-            }
-            Err(e) => panic!(
-                "the {} XXE fixture would not start ({e:#}); a broken fixture must not read as \
-                 a passing guard",
-                if clean { "clean" } else { "defect" }
-            ),
+        let Some(fx) = start_fixture(&script, &dir.join(format!("req-{clean}.log")), &args) else {
+            return;
         };
         for (name, body, expect_fetch) in shapes {
             let body = body.replace("{CB}", &callback);
