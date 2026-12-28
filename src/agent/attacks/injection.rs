@@ -339,6 +339,121 @@ struct InjectionTarget {
     base_query: Vec<(String, String)>,
     base_json: Option<Map<String, Value>>,
     source: &'static str,
+    /// `Some` when the parameter this target names is a `{placeholder}` of the request path
+    /// (`in: path`) rather than something a query string or body carries. The value is the path
+    /// template as the spec declares it, prefixed with the spec's server base path; the class this
+    /// is used for (`ParamKind::FilePath`) writes its vector *into that slot* -- see
+    /// [`push_path_carried_cases`]. `None` for every query/body target, which is all this struct
+    /// ever held before path-carried traversal existed.
+    path_template: Option<String>,
+    /// Values for the *other* placeholders of [`Self::path_template`], in the spec's own parameter
+    /// order, so the request that carries the vector is a well-formed call to the operation instead
+    /// of a template with holes in it and the route answers for a reason other than the vector.
+    path_values: Vec<(String, String)>,
+}
+
+/// Substitute a request path template: `vector` into the slot called `target`, and the prepared
+/// values into every other slot.
+///
+/// Deliberately *not* [`synth::build_url`], which percent-encodes each substituted value (so `%`
+/// becomes `%25` and `..%2f` would arrive as `..%2552f`) and silently substitutes `"1"` for a
+/// placeholder it was given no value for. A path-carried traversal probe needs the encoding it
+/// chose to reach the server untouched, and it needs to be withheld rather than guessed at when a
+/// value is missing: `exec::builder::normalize_component` refuses braces, whitespace and control
+/// characters outright, so a half-filled template is a case that must not be sent at all.
+fn fill_path_template(
+    template: &str,
+    values: &[(String, String)],
+    target: &str,
+    vector: &str,
+) -> Option<String> {
+    let mut out = String::new();
+    let mut rest = template;
+    while let Some(i) = rest.find('{') {
+        out.push_str(&rest[..i]);
+        let j = rest[i..].find('}')? + i;
+        let name = &rest[i + 1..j];
+        let value = if name == target {
+            vector
+        } else {
+            values.iter().find(|(k, _)| k == name)?.1.as_str()
+        };
+        out.push_str(value);
+        rest = &rest[j + 1..];
+    }
+    out.push_str(rest);
+    if out.is_empty()
+        || out.contains(['{', '}'])
+        || out.contains(['?', '#'])
+        || out.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return None;
+    }
+    Some(out)
+}
+
+/// The traversal vectors carried *by the request target*, in send order, with the wording each one
+/// reports under. Fixed array, never a map, because the plan has to be reproducible: the same spec
+/// and depth must compose the same cases in the same order (the payload-pack loader and `plan_order`
+/// both rely on that).
+const PATH_TRAVERSAL_VECTORS: [(&str, &str); 2] = [
+    ("single", "..%2f..%2f..%2fetc%2fpasswd"),
+    ("double", "..%252f..%252f..%252fetc%252fpasswd"),
+];
+
+/// Emit the traversal probes whose `../` travels *in the request line*.
+///
+/// This is the shape advisory GHSA-8pjx-jj86-j47p describes -- `<host>/public/plugins/<plugin-id>/..`
+/// -- and every other traversal vector this class composes goes through `make_payload`, i.e. it
+/// becomes a `?k=value` pair or a JSON member, so a service that reads a *path* segment never sees
+/// those. Without this function the class is tested only through query/body shapes, which is a
+/// limitation of the planner, not of the sender: the
+/// shared URL parser preserves an encoded escape byte-for-byte in the request target (pinned by
+/// `the_url_parser_resolves_literal_dotdot_but_preserves_encoded_dotdot` in `src/eval/tests.rs`,
+/// which also pins that a *literal* `../` or `%2e%2e` is resolved away and so stays curl `--path-as-is`
+/// territory), and `attacks/crlf.rs` has always written its own request line verbatim.
+///
+/// Two encodings because they test different decisions: `..%2f` probes a route that url-decodes the
+/// path and then honours the dots, `..%252f` additionally probes the route that decodes *twice*.
+/// Both are refused-or-leak questions, so both carry the same `expected_behavior` as the
+/// parameter-carried vector, which is what makes the negative case provable rather than silent: the
+/// judge passes it only on a real 4xx rejection (`oracle::expectations::is_rejection`) and calls an
+/// accepted escape "invalid input was accepted".
+fn push_path_carried_cases(t: &InjectionTarget, out: &mut Vec<PlannedCase>) {
+    let Some(template) = t.path_template.as_deref() else {
+        return;
+    };
+    for (shape, vector) in PATH_TRAVERSAL_VECTORS {
+        let Some(component) = fill_path_template(template, &t.path_values, &t.param_name, vector)
+        else {
+            // A template this build cannot fill completely is a route the run does not test.
+            // Guessing a value would send a request whose answer means nothing.
+            continue;
+        };
+        let mut c = mk(
+            "injection",
+            format!(
+                "Path traversal {}-encoded probe in the request path on {}",
+                shape, t.label
+            ),
+            &t.method,
+            component,
+            &format!(
+                "Send the traversal sequence as the `{}` path parameter itself, in the request target",
+                t.param_name
+            ),
+            // No payload: for GET the builder puts a payload in the *query string*, which is
+            // exactly the channel this probe exists to avoid.
+            None,
+            "Path traversal must be blocked without leaking filesystem contents",
+            None,
+            "critical",
+            &t.role,
+            NEW_CLASS_CASE_SOURCE,
+        );
+        c.secured = Some(t.secured);
+        out.push(c);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -349,6 +464,17 @@ fn emit_probes_for_target(
     out: &mut Vec<PlannedCase>,
 ) {
     let kind = classify_param(&t.param_name);
+    // A file-shaped parameter that is a path segment carries its vector in the request target, and
+    // *only* there: `make_payload` -- and therefore every pack row below -- renders into a query
+    // string or a body, and `?file=..%2f..` against `/public/plugins/alertlist/{file}` is a query
+    // parameter the contract never declares, an invented input surface whose answer says nothing
+    // about the parameter under test. Returning here keeps such a target at two cases (the two
+    // encodings, see [`push_path_carried_cases`]) instead of spending the per-run probe budget on a
+    // channel the specification does not have.
+    if kind == ParamKind::FilePath && t.path_template.is_some() {
+        push_path_carried_cases(t, out);
+        return;
+    }
     let make_payload = |val: &str| -> String {
         match &t.base_json {
             Some(m) => build_json_payload(m, &t.param_name, val),
@@ -438,6 +564,9 @@ fn emit_probes_for_target(
                 );
             }
         }
+        // (A FilePath parameter that is a *path segment* never reaches this match: it returns early
+        // above with the request-target form of the class, so every shape here still renders through
+        // `make_payload` -- query or body -- exactly as it did before path-carried traversal existed.)
         ParamKind::FilePath => {
             push_case(
                 out,
@@ -738,6 +867,7 @@ fn spec_targets(
 
         let mut added_for_op = false;
         if matches!(api.method.as_str(), "GET" | "HEAD") {
+            // 1. inputs the caller passes in a query string.
             for p in api.params.iter().filter(|p| p.loc == "query") {
                 if classify_param(&p.name) != ParamKind::Generic {
                     let sample = base_query
@@ -756,9 +886,52 @@ fn spec_targets(
                         base_query: base_query.clone(),
                         base_json: None,
                         source: "openapi",
+                        path_template: None,
+                        path_values: Vec::new(),
                     });
                     added_for_op = true;
                 }
+            }
+
+            // 2. inputs the caller passes as a *path segment*. A file-shaped parameter declared
+            // `in: path` gets the request-target form of the class. Only a FilePath name qualifies,
+            // so every other path parameter of every other spec keeps exactly the targets it had
+            // before (an `{id}` stays a BOLA/object-reference target and is not sprayed with
+            // traversal vectors in the place a record id belongs).
+            for p in api.params.iter().filter(|p| p.loc == "path") {
+                if classify_param(&p.name) != ParamKind::FilePath {
+                    continue;
+                }
+                if !api.path.contains(&format!("{{{}}}", p.name)) {
+                    // Declared as a path parameter but absent from the template: the contract is
+                    // self-contradictory and there is no slot to write into.
+                    continue;
+                }
+                let s = synth::flatten(&p.schema);
+                let path_values: Vec<(String, String)> = api
+                    .params
+                    .iter()
+                    .filter(|o| o.loc == "path" && o.name != p.name)
+                    .map(|o| {
+                        let os = synth::flatten(&o.schema);
+                        (o.name.clone(), synth::pct(&sample_for_param(&os)))
+                    })
+                    .collect();
+                out.push(InjectionTarget {
+                    method: api.method.clone(),
+                    component: component.clone(),
+                    label: label.clone(),
+                    role: role.clone(),
+                    secured: api.secured,
+                    param_name: p.name.clone(),
+                    sample: sample_for_param(&s),
+                    base_query: Vec::new(),
+                    base_json: None,
+                    source: "openapi",
+                    path_template: Some(format!("{}{}", spec.base_path, api.path)),
+                    path_values,
+                });
+                added_for_op = true;
             }
         }
 
@@ -783,6 +956,8 @@ fn spec_targets(
                             base_query: Vec::new(),
                             base_json: Some(base_map.clone()),
                             source: "openapi",
+                            path_template: None,
+                            path_values: Vec::new(),
                         });
                         added_for_op = true;
                     }
@@ -853,6 +1028,10 @@ fn crawl_targets(d: &Discovery, creds: &Credentials, max_routes: usize) -> Vec<I
                         base_query: pairs.clone(),
                         base_json: None,
                         source: "deterministic",
+                        // A crawled URL has no path template: nothing was declared, so there is no
+                        // `{slot}` to write an encoded escape into.
+                        path_template: None,
+                        path_values: Vec::new(),
                     });
                 }
             }
@@ -869,6 +1048,8 @@ fn crawl_targets(d: &Discovery, creds: &Credentials, max_routes: usize) -> Vec<I
                 base_query: vec![],
                 base_json: None,
                 source: "deterministic",
+                path_template: None,
+                path_values: Vec::new(),
             });
         }
     }
@@ -894,6 +1075,8 @@ fn crawl_targets(d: &Discovery, creds: &Credentials, max_routes: usize) -> Vec<I
                 base_query: vec![("q".into(), "readyhai".into())],
                 base_json: None,
                 source: "attacks",
+                path_template: None,
+                path_values: Vec::new(),
             });
         }
     }
@@ -1281,6 +1464,192 @@ mod tests {
             unparseable.is_empty(),
             "{} JSON-typed body/bodies could not be parsed ({document_bodies} of {bodies} arrived as              documents): {unparseable:?}",
             unparseable.len()
+        );
+    }
+
+    /// One GET operation with the given path parameters, parsed the way a real run parses a
+    /// fetched document, so the plan under test goes through the same spec model.
+    fn path_param_spec(path: &str, params: serde_json::Value) -> SpecDoc {
+        let doc = json!({
+            "openapi": "3.0.3",
+            "info": {"title": "t", "version": "1"},
+            "paths": {
+                path: {
+                    "get": {
+                        "parameters": params,
+                        "responses": {"200": {"description": "ok"}}
+                    }
+                }
+            }
+        });
+        crate::agent::discover::spec_from_text(
+            &doc.to_string(),
+            "openapi.json".into(),
+            "127.0.0.1:9411",
+            &mut Vec::new(),
+            true,
+        )
+        .expect("spec parses")
+    }
+
+    #[test]
+    fn a_file_path_parameter_declared_in_path_is_probed_in_the_request_target() {
+        let spec = path_param_spec(
+            "/public/plugins/{pluginId}/{file}",
+            json!([
+                {"name": "pluginId", "in": "path", "required": true,
+                 "schema": {"type": "string", "enum": ["alertlist", "text"]}},
+                {"name": "file", "in": "path", "required": true,
+                 "schema": {"type": "string", "example": "plugin.json"}}
+            ]),
+        );
+        let targets = spec_targets(&spec, &Default::default(), &Credentials::none(), 4);
+        let t = targets
+            .iter()
+            .find(|t| t.param_name == "file")
+            .expect("the file-shaped path parameter becomes a target");
+        assert_eq!(
+            t.path_template.as_deref(),
+            Some("/public/plugins/{pluginId}/{file}")
+        );
+        // The other slot is filled from ITS declared schema, not guessed.
+        assert_eq!(
+            t.path_values,
+            vec![("pluginId".to_string(), "alertlist".to_string())]
+        );
+
+        let cases = plan_injection_attacks_noting(
+            &Discovery {
+                spec: Some(spec),
+                ..Default::default()
+            },
+            &Credentials::none(),
+            Depth::Standard,
+            &packs::load(),
+            &mut vec![],
+        );
+        let path_cases: Vec<&PlannedCase> = cases
+            .iter()
+            .filter(|c| c.component.contains("etc%2fpasswd") || c.component.contains("etc%252f"))
+            .collect();
+        assert_eq!(
+            path_cases
+                .iter()
+                .map(|c| c.component.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                // the advisory's own encoding, in the request target, with the plugin slot resolved
+                "/public/plugins/alertlist/..%2f..%2f..%2fetc%2fpasswd",
+                "/public/plugins/alertlist/..%252f..%252f..%252fetc%252fpasswd",
+            ],
+            "{:?}",
+            cases.iter().map(|c| &c.component).collect::<Vec<_>>()
+        );
+        for c in &path_cases {
+            // Nothing rides the query string or a body here: those are the channels this probe
+            // exists to avoid.
+            assert_eq!(c.payload, None, "{}", c.title);
+            assert!(!c.component.contains('?'), "{}", c.component);
+            assert_eq!(c.source.as_deref(), Some(NEW_CLASS_CASE_SOURCE));
+        }
+    }
+
+    /// "Additive", pinned. The reason this class was only ever graded through query shapes is that
+    /// the planner had one channel; adding the second must not take the first away, or the pair of
+    /// eval expectations for `cve-2021-43798` would trade one finding for the other instead of
+    /// doubling the surfaces tested.
+    #[test]
+    fn the_query_shaped_traversal_probe_survives_the_new_path_channel() {
+        let spec = path_param_spec(
+            "/public/plugins/{pluginId}/{file}",
+            json!([
+                {"name": "pluginId", "in": "path", "required": true,
+                 "schema": {"type": "string", "enum": ["alertlist"]}},
+                {"name": "file", "in": "path", "required": true,
+                 "schema": {"type": "string", "example": "plugin.json"}}
+            ]),
+        );
+        // Same file name twice: once as a path segment, once as a query pair.
+        let mut v = spec.doc.clone();
+        v["paths"]["/"] = json!({
+            "get": {"parameters": [{"name": "file", "in": "query",
+                                    "schema": {"type": "string"}}],
+                    "responses": {"200": {"description": "ok"}}}
+        });
+        let doc = crate::agent::discover::spec_from_text(
+            &v.to_string(),
+            "openapi.json".into(),
+            "127.0.0.1:9411",
+            &mut Vec::new(),
+            true,
+        )
+        .expect("spec parses");
+        let cases = plan_injection_attacks_noting(
+            &Discovery {
+                spec: Some(doc),
+                ..Default::default()
+            },
+            &Credentials::none(),
+            Depth::Standard,
+            &packs::load(),
+            &mut Vec::new(),
+        );
+        let query_shaped = cases.iter().any(|c| {
+            c.component == "/" && c.payload.as_deref().is_some_and(|p| p.contains("..%252f"))
+        });
+        let path_shaped = cases
+            .iter()
+            .any(|c| c.payload.is_none() && c.component.starts_with("/public/plugins/"));
+        assert!(
+            query_shaped && path_shaped,
+            "query={query_shaped} path={path_shaped}: {:?}",
+            cases
+                .iter()
+                .map(|c| (c.method.clone(), c.component.clone(), c.payload.clone()))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn a_path_parameter_that_is_not_file_shaped_gets_no_traversal_target() {
+        // `{id}` is an object reference, tested by the authz/BOLA classes. Spraying it with
+        // traversal would spend probe budget spraying a record id.
+        let spec = path_param_spec(
+            "/orders/{id}",
+            json!([{"name": "id", "in": "path", "required": true,
+                    "schema": {"type": "integer", "minimum": 1}}]),
+        );
+        let targets = spec_targets(&spec, &Default::default(), &Credentials::none(), 4);
+        assert!(
+            targets.iter().all(|t| t.path_template.is_none()),
+            "{:?}",
+            targets.iter().map(|t| &t.param_name).collect::<Vec<_>>()
+        );
+    }
+
+    /// The guard's other side: a template this build cannot fill completely is a route it does not
+    /// test, rather than a half-filled URL sent as evidence.
+    #[test]
+    fn an_unfillable_path_template_yields_no_case_rather_than_a_broken_request() {
+        let v = &[("pluginId".to_string(), "a".to_string())];
+        assert_eq!(
+            fill_path_template("/x/{other}/{file}", v, "file", "..%2f").as_deref(),
+            None,
+            "no value for {{other}}"
+        );
+        assert_eq!(
+            fill_path_template("/x/{file}", &[], "file", "a b").as_deref(),
+            None,
+            "a whitespace-bearing target would be refused by `normalize_component` anyway"
+        );
+        assert_eq!(
+            fill_path_template("/x/{file}", &[], "file", "a{b").as_deref(),
+            None
+        );
+        assert_eq!(
+            fill_path_template("/x/{file}", &[], "file", "..%2f").as_deref(),
+            Some("/x/..%2f"),
+            "the vector reaches the path with its encoding untouched"
         );
     }
 

@@ -39,10 +39,11 @@ Since 0.9.0 the trust story got its own spine: the LLM juror is advisory-only (d
 ### Measured detection (2026-12-28, v3.14.2, `eval --k 2`, deterministic, no LLM, release build)
 
 **18/18 suites pass their gates**, in one release `eval --suite all --k 2` run over the whole corpus
-(4,286 requests summed over every run of every suite; debug and release agree field by field on all
-18 suites, and the `cve-2021-43798` / `-clean` pair enters at exactly the cost it measured when run
-alone, +352 requests, perturbing nothing else graded except `xxe`'s verdict — which is the
-`oast_xxe_oob` severity split, documented in [eval.md](eval.md#measured-results-2026-12-28)).
+(4,318 requests summed over every run of every suite; debug and release agree field by field on all
+18 suites, and the `cve-2021-43798` / `-clean` pair enters at exactly the cost it measures when run
+alone (104 / 88 per run), perturbing nothing else graded; the earlier corpus-wide diff that admitted
+the pair saw one other move — `xxe`'s verdict `NO_GO` → `CONDITIONAL_GO`, the `oast_xxe_oob` severity
+split, documented in [eval.md](eval.md#measured-results-2026-12-28)).
 Recall is 1.00 (mean and worst run) in all eighteen; pass^k and verdict stability hold everywhere. False positives, worst run of two: **0 in sixteen suites**,
 including all twelve gates that demand zero — `security-deep` (12 loopholes in 284 requests, 38.7s),
 `whitebox-exploit` (recall 1.00 with `file:line` source linkage), `agent-diff` / `agent-spa-noauth`,
@@ -50,9 +51,10 @@ the `graphql` suite (187 requests, `min_recall = 1.0`), the `cache` suite (98 re
 `min_recall = 1.0`), the `race` / `race-clean` pair (64 requests each, `race` at
 `min_recall = 1.0` and `race-clean` graded on silence), the `xxe` / `xxe-clean` pair (59
 requests each: blind out-of-band XXE found on a `expat`-parsed intake, and *not* found on the same
-routes with resolution disabled) and the `cve-2021-43798` / `-clean` pair (92 / 84 requests:
-the unauthenticated local-file-read class found as `path_traversal @ /` on the joining reader, and not
-found at all on the contained one) — with the remaining two at their declared
+routes with resolution disabled) and the `cve-2021-43798` / `-clean` pair (104 / 88 requests:
+the unauthenticated local-file-read class found on both file surfaces of the joining reader —
+`path_traversal @ /` (query-carried) and the escaped plugin paths (path-carried) — and not found at
+all on the contained one, where those same request targets are answered with the fixed 400) — with the remaining two at their declared
 ceilings: 1 on the bug-free SPA (cap 1) and 2 on `qa-api` (cap 2). `agent-spa` measured 0
 here; the v3.9.0 run measured 1. Full table with per-suite numbers:
 [eval.md](eval.md#measured-results-2026-12-28).

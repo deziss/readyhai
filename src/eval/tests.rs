@@ -2169,10 +2169,11 @@ fn cve_2021_43798_fixture_leaks_only_the_escape_and_only_in_defect_mode() {
         }
         // The advisory shape carrying a *literal* `../` in the path: the client's URL parser
         // resolves it away before the request is written (pinned by
-        // `the_url_parser_resolves_literal_dotdot_but_preserves_encoded_dotdot` below), so this is
-        // the suite's documented limitation -- asserted, not narrated. It must not leak in either
-        // mode, and it must not be the reason the class is graded. The *encoded* variant of this
-        // same route does arrive intact and does leak; no planner builds that URL. See eval.md.
+        // `the_url_parser_resolves_literal_dotdot_but_preserves_encoded_dotdot` below), so this
+        // exact request stays curl `--path-as-is` territory -- asserted, not narrated. It must not
+        // leak in either mode, and it must not be the reason the class is graded. The *encoded*
+        // variant of this same route does arrive intact and does leak, and
+        // `attacks/injection.rs::push_path_carried_cases` now sends it. See eval.md.
         let r = c
             .get(format!(
                 "{base}/public/plugins/alertlist/../../../../etc/passwd"
@@ -2346,9 +2347,11 @@ fn is_escape_row(name: &str) -> bool {
 /// * `..%2f` and `..%252f` **are not** -- they survive parsing byte-for-byte, so an encoded
 ///   traversal in the path would reach the target intact.
 ///
-/// i.e. the gap is in what the planner *constructs*, not in what the sender can write. A reqwest
-/// upgrade that changed either half of this would leave the documented limitation describing a
-/// product that no longer exists; that is what fails here.
+/// i.e. the difference was, and remains, in what the planner *constructs*, not in what the sender
+/// can write -- the planner has since caught up on the second half (`push_path_carried_cases`), which
+/// is why these two halves, and not a limitation, are what this pins. A reqwest upgrade that changed
+/// either one would leave the docs describing a product that no longer exists; that is what fails
+/// here.
 #[test]
 fn the_url_parser_resolves_literal_dotdot_but_preserves_encoded_dotdot() {
     let path_of = |s: &str| {
@@ -2359,8 +2362,8 @@ fn the_url_parser_resolves_literal_dotdot_but_preserves_encoded_dotdot() {
     };
     let base = "http://127.0.0.1:1/public/plugins/alertlist/";
 
-    // Resolved away: the advisory's literal shape never reaches the wire, so the path-carried route
-    // cannot be graded through an agent run.
+    // Resolved away: the advisory's literal shape never reaches the wire, so that verbatim request
+    // stays curl-only even though the route itself is now probed in its encoded form.
     assert_eq!(
         path_of(&format!("{base}../../../../../../etc/passwd")),
         "/etc/passwd",
