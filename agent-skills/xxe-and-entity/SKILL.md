@@ -10,7 +10,7 @@ state_change: false
 max_probes: 6
 allowed_envs: nonprod, staging, test, qa, dev
 cleanup_required: false
-requires_oob: false
+requires_oob: true
 ---
 
 ## What this proves

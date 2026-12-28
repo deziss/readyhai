@@ -141,7 +141,7 @@ teach, never arm.
 | `injection-parameter` | safe | probe | 14 | no | `inject.`, `injection.`, `iinjection`, `sqli`, `command-injection`, `http.reflected_xss`, `blind-boolean-injection`, `ssti`, `injection-parameter` |
 | `information-disclosure` | safe | prove | 10 | no | `http.disclosure`, `http.secret`, `info.`, `disclosure.`, `secrets-`, `sensitive-exposure`, `sensitive-exposure.`, `info.exposure` |
 | `ssrf-oob-callback` | safe | probe | 10 | yes | `http.ssrf`, `ssrf`, `url.`, `webhook.`, `oast-callback`, `oob`, `ssrf.` |
-| `xxe-and-entity` | safe | probe | 6 | no | `xxe`, `xml.`, `http.xxe` |
+| `xxe-and-entity` | safe | probe | 6 | yes | `xxe`, `xml.`, `http.xxe` |
 | `insecure-deserialization` | safe | probe | 6 | yes | `deserial.`, `deserialize.`, `pickles`, `gadget`, `http.deserial` |
 | `file-upload-handling` | mutating | probe | 8 | no | `upload`, `file.upload`, `http.upload`, `file-` |
 | `broken-flow-authorization` | mutating | probe | 10 | no | `flow.`, `business.`, `broken-flow`, `workflow.`, `business-logic` |
