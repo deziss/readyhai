@@ -1,6 +1,6 @@
 # Check catalog
 
-List the live registry with `readyhai checks` (columns: id, kinds, min profile, tool or `native`, title, `[intrusive]`). 47 built-in checks (2 `[intrusive]`: `tool.zap_active` and `qa.resilience`); plugins add more. Columns below: **Tool** is the container image key in `tools.lock.toml`, or `native`.
+List the live registry with `readyhai checks` (columns: id, kinds, min profile, tool or `native`, title, `[intrusive]`). 71 built-in checks (3 `[intrusive]`: `tool.zap_active`, `qa.resilience` and `qa.pentest.jwt_tamper`); plugins add more. Both numbers are pinned to the registry by `the_check_catalog_doc_matches_the_registry`, so this line cannot go stale again. Columns below: **Tool** is the container image key in `tools.lock.toml`, or `native`.
 
 ## Check index
 

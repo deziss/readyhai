@@ -70,3 +70,69 @@ pub fn all(plugin_dir: Option<&std::path::Path>) -> Vec<Check> {
     }
     v
 }
+
+#[cfg(test)]
+mod doc_parity_tests {
+    use super::*;
+
+    /// The registry is the only source of truth for "how many checks ship", and three docs
+    /// quoted a hand-copied number. Those numbers had drifted (they said 47 / 46 built-ins and
+    /// two intrusive checks; the registry prints 71 and three, `qa.pentest.jwt_tamper` having
+    /// joined since they were written), which is exactly the class of claim a reader cannot
+    /// check. So the counts and the intrusive list in the prose are pinned here against
+    /// `all()`: change a check, and the doc line has to be updated in the same commit.
+    #[test]
+    fn the_check_catalog_doc_matches_the_registry() {
+        let all = all(None);
+        let ids: Vec<&str> = all.iter().map(|c| c.id.as_str()).collect();
+        let mut sorted = ids.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(
+            sorted.len(),
+            ids.len(),
+            "two checks share an id, so `readyhai checks` cannot be counted"
+        );
+        let intrusive: Vec<&str> = all
+            .iter()
+            .filter(|c| c.intrusive)
+            .map(|c| c.id.as_str())
+            .collect();
+
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let md = std::fs::read_to_string(root.join("docs/checks.md"))
+            .expect("docs/checks.md must exist");
+        let want = format!(
+            "{} built-in checks ({} `[intrusive]`",
+            ids.len(),
+            intrusive.len()
+        );
+        assert!(
+            md.contains(&want),
+            "docs/checks.md does not state the registry's own numbers; it must contain              {want:?} (registry: {} checks, intrusive = {:?})",
+            ids.len(),
+            intrusive
+        );
+        for id in &intrusive {
+            assert!(
+                md.contains(id),
+                "intrusive check `{id}` must be named in docs/checks.md — an operator                  choosing `--profile deep` has to be able to see what will be sent"
+            );
+        }
+
+        // Every id the CLI prints must be written down somewhere. The QA families
+        // (`qa.pentest.*`, `qa.data.*`, `qa.design.*`) are catalogued in docs/qa.md rather
+        // than the scan index, so either file satisfies this; what it forbids is a shipped
+        // check that appears in no documentation at all.
+        let qa = std::fs::read_to_string(root.join("docs/qa.md")).expect("docs/qa.md must exist");
+        let undocumented: Vec<&str> = ids
+            .iter()
+            .copied()
+            .filter(|id| !md.contains(id) && !qa.contains(id))
+            .collect();
+        assert!(
+            undocumented.is_empty(),
+            "checks with no documentation anywhere: {undocumented:?}"
+        );
+    }
+}
