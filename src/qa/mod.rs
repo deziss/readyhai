@@ -235,10 +235,6 @@ mod tests {
     }
 }
 
-/// Test-only helper: wall-clock bounds that widen when the machine is contended.
-#[cfg(test)]
-mod timebound;
-
 #[cfg(test)]
 mod pacing_tests {
     use super::{Duration, QaCtx, roles::Roles};

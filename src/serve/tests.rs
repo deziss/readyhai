@@ -230,7 +230,10 @@ fn test_server() -> (tokio::runtime::Runtime, String) {
 fn client() -> reqwest::blocking::Client {
     reqwest::blocking::Client::builder()
         .no_proxy()
-        .timeout(Duration::from_secs(10))
+        // Widened with machine contention (see `crate::timebound`); 10s idle. `fix_route_...`
+        // was measured failing with `source: TimedOut` on a contended box, where the local
+        // 2-worker runtime needs longer to answer, not less correctness.
+        .timeout(crate::timebound::bound(Duration::from_secs(10)))
         .build()
         .unwrap()
 }

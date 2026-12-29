@@ -7,7 +7,8 @@
 //!
 //! So the bound is widened by how contended the machine is right now, which keeps the assertion's
 //! real meaning (is this work super-linear?) while refusing to grade a test on a scheduler it does
-//! not control. Declared `#[cfg(test)]` in `qa/mod.rs`, so nothing here reaches the shipped binary.
+//! not control. Declared `#[cfg(test)]` in `main.rs` (used from `qa` and `serve`), so nothing here
+//! reaches the shipped binary -- checked by grepping the release build for `procs_running`.
 use std::num::NonZeroUsize;
 use std::time::Duration;
 

@@ -12,6 +12,7 @@
 // Declared first so the `regex_cached!` macro it exports is in scope for every module below.
 #[macro_use]
 mod regex_cache;
+
 mod agent;
 mod android;
 mod attack;
@@ -37,6 +38,9 @@ mod mutate;
 pub mod network;
 mod policy;
 mod qa;
+/// Test-only: wall-clock bounds that widen when the machine is contended.
+#[cfg(test)]
+mod timebound;
 
 mod report;
 mod rules;
