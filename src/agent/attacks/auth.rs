@@ -13,7 +13,19 @@ use serde_json::Value;
 use crate::agent::discover::Discovery;
 use crate::agent::exec::Credentials;
 use crate::agent::plan::{Depth, mk};
-use crate::agent::types::PlannedCase;
+use crate::agent::types::{DiscoveredRoute, PlannedCase};
+
+/// The BFLA verb axis is a **deep-profile** capability: it ships at `Depth::Deep` and is
+/// planned nowhere else. Justification, not a magic
+/// number: the verb gap is a property of the authorisation filter *as written for one route* —
+/// one filter decision — so the differential the axis answers is exactly *two* probes against the
+/// first privileged target: one mutating verb that is not the route's own verb, and the method-
+/// override header channel. A second target would answer a filter written the same way and
+/// multiply requests for a near-identical answer; that is the 5-verbs × N-routes fan-out the plan
+/// rule out. Two is the smallest budget that fully answers the differential, and it is pinned by
+/// `bfla_verb_fanout_is_capped_and_never_exceeds_route_cap`.
+// Pinned by tests; do not raise without re-measuring the eval request counts it moves.
+pub(crate) const BFLA_VERB_FANOUT: usize = 2;
 
 const B64URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
@@ -260,6 +272,17 @@ fn bfla_cases(d: &Discovery, creds: &Credentials, depth: Depth) -> Vec<PlannedCa
     if cap == 0 {
         return Vec::new();
     }
+    // The verb axis is Deep-only (see the constant above). At Deep, the route loops spend at
+    // most `cap - BFLA_VERB_FANOUT` cases when the axis has something to spend on, so the axis
+    // is guaranteed its full budget in that case and the total never exceeds the Deep cap.
+    // Every other profile plans exactly what it always planned: the axis is absent and the
+    // route loops use the whole cap.
+    let gate = depth == Depth::Deep && privileged_target_exists(d);
+    let route_cap = if gate && cap > BFLA_VERB_FANOUT {
+        cap - BFLA_VERB_FANOUT
+    } else {
+        cap
+    };
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
 
@@ -287,13 +310,125 @@ fn bfla_cases(d: &Discovery, creds: &Credentials, depth: Depth) -> Vec<PlannedCa
                 );
                 c.secured = Some(true);
                 out.push(c);
-                if out.len() >= cap {
-                    return out;
+                if out.len() >= route_cap {
+                    break; // the verb axis still gets its reserved room below
                 }
             }
         }
     }
 
+    if out.len() < route_cap {
+        for r in d.routes.iter().filter(|r| {
+            matches!(r.status_code, 401 | 403)
+                && !r.catch_all
+                && !matches!(r.source.as_str(), "probe" | "openapi")
+                && is_privileged_path(&r.path)
+                && !is_static_or_probe_path(&r.path)
+        }) {
+            let method = r.method.to_ascii_uppercase();
+            if seen.insert((method.clone(), r.path.clone())) {
+                let mut c = mk(
+                    "authz",
+                    format!(
+                        "BFLA privilege separation ({method} {} as {low_role})",
+                        r.path
+                    ),
+                    &method,
+                    r.path.clone(),
+                    "Access an admin/internal route with a non-privileged role credential",
+                    None,
+                    "HTTP 401 or 403",
+                    Some(401),
+                    "critical",
+                    low_role,
+                    "deterministic",
+                );
+                c.secured = Some(true);
+                c.route_status = Some(r.status_code);
+                out.push(c);
+                if out.len() >= route_cap {
+                    break; // the verb axis still gets its reserved room below
+                }
+            }
+        }
+    }
+    extend_bfla_verb_axis(&mut out, d, low_role, cap, depth);
+    out
+}
+
+/// The verb-differential half of BFLA (G17). A privileged path probed only with the verb its
+/// discovery/spec entry carries cannot show an authorisation filter written for that one verb:
+/// `PUT /admin/users` behind a GET-only filter is invisible to a GET-only probe. This extends the
+/// BFLA cases with the *other* verbs and the `X-HTTP-Method-Override` channel for the same
+/// privileged paths, in the same order the per-route loops visit them (spec ops first, then
+/// discovered routes).
+///
+/// Soundness of the answer the judge will grade (`oracle::access::denied_check`): a 401/403 on
+/// the probe verb is the denial the case wants; a 2xx on a mutating verb as the non-admin is the
+/// finding; a 404 or 405 means the verb is not served, and `denied_check` already grades that
+/// "authorization was not exercised" — `Inconclusive`, never a Pass and never a minted severity.
+/// The probe therefore never lies in either direction: it cannot clear a verb the target does
+/// not serve, and a 2xx it does serve is a real BFLA answer.
+///
+/// Budget: at most `BFLA_VERB_FANOUT` new cases, on top of the per-route cases but only because
+/// the route loops reserved that room (`bfla_cases` lowers their cap by `BFLA_VERB_FANOUT`
+/// whenever there is a privileged target); the profile cap is never exceeded.
+///
+/// ## The one safety property that is NEW here, stated plainly
+///
+/// Every case `bfla_cases` emitted before this axis carried a verb the application itself had
+/// *declared* — `op.method` from the spec, or `r.method` from an observed route. This axis
+/// deliberately breaks that property for one case: it sends `PUT` (or `POST`) on a path whose
+/// declared verb is `GET`, which is the only way to ask whether the authorisation filter covers
+/// verbs the app never advertised. (Elsewhere the agent does send undeclared verbs too — `bopla`
+/// and `injection` both emit `POST` — so this is a property of this function, not a repository
+/// invariant; recorded here because *this* function is what changes.) Two things make it
+/// acceptable, and both are load-bearing rather than decorative:
+///
+/// * the invented verb is always `is_mutating`, so it is always subject to the existing
+///   `exec::dispatch` guard (`ctx.opts.dry_run && is_mutating(spec.method)`), which returns a
+///   `SKIPPED` ledger row naming the method instead of sending it — a dry run therefore refuses
+///   the new case while still sending the method-override case, which is a `GET`;
+/// * `dry_run` defaults to `false` on the CLI path (see `AgentRunRequest` in `main.rs`), so this
+///   is NOT protected by a default — it is protected only by the operator having chosen a
+///   nonprod/scope-permitted target, exactly as the pre-existing declared-verb `PUT`/`DELETE`
+///   BFLA cases already are. That is why this axis is `Depth::Deep`-only: Deep is the profile an
+///   operator opts into deliberately, and `Standard`/`Quick` plans keep exactly the verbs the
+///   application declared.
+///
+/// The method-override case was chosen to be a `GET` on purpose. Carrying `X-HTTP-Method-Override`
+/// makes the router *dispatch* the overridden verb, so if the bypass exists the damage is already
+/// done server-side; but the request the agent itself puts on the wire is read-only, so on a target
+/// that does not honour the header the probe cannot mutate anything. Probing the override channel
+/// with a literal `PUT` would have given up that property for no additional detection power.
+fn extend_bfla_verb_axis(
+    out: &mut Vec<PlannedCase>,
+    d: &Discovery,
+    low_role: &str,
+    cap: usize,
+    depth: Depth,
+) {
+    // Deep-only: see `BFLA_VERB_FANOUT`. The standard profile keeps its historical 4-case
+    // BFLA total; the axis's two extra cases are added only at the Deep cap, which has room.
+    if depth != Depth::Deep || BFLA_VERB_FANOUT == 0 || out.len() >= cap {
+        return;
+    }
+    // (own verb, path, secured status, source) of the privileged targets, deduplicated.
+    let mut privileged: Vec<(String, String, Option<u16>, &str)> = Vec::new();
+    if let Some(spec) = &d.spec {
+        for op in spec.ops.iter().filter(|o| {
+            o.secured && is_privileged_path(&o.path) && !o.path.contains('{') && !o.has_body
+        }) {
+            let full = format!("{}{}", spec.base_path, op.path);
+            let method = op.method.to_ascii_uppercase();
+            if privileged
+                .iter()
+                .all(|(pm, pl, _, _)| pl != &full || pm != &method)
+            {
+                privileged.push((method, full, None, "openapi"));
+            }
+        }
+    }
     for r in d.routes.iter().filter(|r| {
         matches!(r.status_code, 401 | 403)
             && !r.catch_all
@@ -302,32 +437,98 @@ fn bfla_cases(d: &Discovery, creds: &Credentials, depth: Depth) -> Vec<PlannedCa
             && !is_static_or_probe_path(&r.path)
     }) {
         let method = r.method.to_ascii_uppercase();
-        if seen.insert((method.clone(), r.path.clone())) {
-            let mut c = mk(
-                "authz",
-                format!(
-                    "BFLA privilege separation ({method} {} as {low_role})",
-                    r.path
-                ),
-                &method,
-                r.path.clone(),
-                "Access an admin/internal route with a non-privileged role credential",
-                None,
-                "HTTP 401 or 403",
-                Some(401),
-                "critical",
-                low_role,
-                "deterministic",
-            );
-            c.secured = Some(true);
-            c.route_status = Some(r.status_code);
-            out.push(c);
-            if out.len() >= cap {
-                return out;
-            }
+        if privileged
+            .iter()
+            .all(|(pm, pl, _, _)| pl != &r.path || pm != &method)
+        {
+            privileged.push((method, r.path.clone(), Some(r.status_code), "deterministic"));
         }
     }
-    out
+    for (own_method, path, st, src) in &privileged {
+        if out.len() >= cap || verb_axis_count(out) >= BFLA_VERB_FANOUT {
+            return;
+        }
+        // One mutating verb per target, chosen so it can never be the route's own verb: a
+        // filter written for GET is answered here with PUT, and a PUT route is answered with
+        // POST. One verb per target keeps the per-route answer count at two distinct probes
+        // (verb + override), not a 5x fan-out.
+        let verb = if own_method.eq_ignore_ascii_case("PUT") {
+            "POST"
+        } else {
+            "PUT"
+        };
+        let mut c = mk(
+            "authz",
+            format!("BFLA verb differential ({verb} {path} as {low_role})"),
+            verb,
+            path.clone(),
+            "Send a mutating verb the route's own BFLA case does not probe, to test whether the authorisation filter covers verbs beyond the route's own",
+            None,
+            "HTTP 401 or 403",
+            Some(401),
+            "critical",
+            low_role,
+            src,
+        );
+        c.secured = Some(true);
+        c.route_status = *st;
+        out.push(c);
+        if out.len() >= cap || verb_axis_count(out) >= BFLA_VERB_FANOUT {
+            return;
+        }
+        // The method-override channel: the request is a GET (the verb a filter written for the
+        // route is most likely to guard), the header asks the router to dispatch PUT. A 2xx as
+        // the non-admin says "the filter never saw the effective verb"; a 401/403 is the denial
+        // it wants, and a 404/405 is "the channel or verb is not served" — graded Inconclusive
+        // by `denied_check`, never a clean answer.
+        let mut c = mk(
+            "authz",
+            format!("BFLA method-override (X-HTTP-Method-Override: PUT {path} as {low_role})"),
+            "GET",
+            path.clone(),
+            "Send X-HTTP-Method-Override with a mutating verb to test whether the authorisation filter sees the overridden verb or only the request method",
+            None,
+            "HTTP 401 or 403",
+            Some(401),
+            "critical",
+            low_role,
+            src,
+        );
+        c.secured = Some(true);
+        c.route_status = *st;
+        c.headers = vec![("X-HTTP-Method-Override".into(), "PUT".into())];
+        out.push(c);
+    }
+}
+
+/// How many verb-axis cases exist already (both shapes mark their title), so the fan-out
+/// budget is a count of our own cases, not a guess.
+fn verb_axis_count(out: &[PlannedCase]) -> usize {
+    out.iter()
+        .filter(|c| {
+            c.title.starts_with("BFLA verb differential")
+                || c.title.starts_with("BFLA method-override")
+        })
+        .count()
+}
+
+/// Does the discovery carry at least one privileged target the verb axis could spend on?
+/// (Same filters the BFLA route loops and `extend_bfla_verb_axis` apply, no cap.)
+fn privileged_target_exists(d: &Discovery) -> bool {
+    if d.routes.iter().any(|r| {
+        matches!(r.status_code, 401 | 403)
+            && !r.catch_all
+            && !matches!(r.source.as_str(), "probe" | "openapi")
+            && is_privileged_path(&r.path)
+            && !is_static_or_probe_path(&r.path)
+    }) {
+        return true;
+    }
+    d.spec.as_ref().is_some_and(|s| {
+        s.ops
+            .iter()
+            .any(|o| o.secured && is_privileged_path(&o.path) && !o.path.contains('{'))
+    })
 }
 
 fn path_bypass_cases(d: &Discovery, depth: Depth) -> Vec<PlannedCase> {
@@ -724,6 +925,240 @@ mod tests {
                 .iter()
                 .any(|r| r.status == "FAIL" && r.component == "/__readyhai_nonexistent_override"),
             "clean 404 override target must not false-positive: {results:?}"
+        );
+    }
+
+    fn dfla_title(c: &PlannedCase) -> bool {
+        c.title.starts_with("BFLA verb differential") || c.title.starts_with("BFLA method-override")
+    }
+
+    /// The verb axis is the difference, and it is capped: 10 privileged routes fan out exactly
+    /// `BFLA_VERB_FANOUT` verb-axis cases in total (the first target's own verb is skipped in
+    /// favour of PUT, the next target gets the verb the first probe could not answer, the rest
+    /// add nothing), the total BFLA count stays under the profile cap, a GET case only ever
+    /// carries `X-HTTP-Method-Override`, and no direct probe ever duplicates the verb its own
+    /// route case already sends.
+    #[test]
+    fn bfla_verb_fanout_is_capped_and_never_exceeds_route_cap() {
+        let mut d = Discovery::default();
+        for i in 0..10 {
+            d.routes.push(DiscoveredRoute {
+                path: format!("/admin/r{i}"),
+                method: "GET".into(),
+                status_code: 403,
+                input_surface: InputSurface::None,
+                ..Default::default()
+            });
+        }
+        let creds = Credentials::default()
+            .with("alice", "alice-token")
+            .with("bob", "bob-token")
+            .with("admin", "admin-token");
+        let cases = plan_auth_attacks(&d, &creds, Depth::Deep); // BFLA cap 8
+        let bfla: Vec<_> = cases
+            .iter()
+            .filter(|c| c.title.starts_with("BFLA"))
+            .collect();
+        assert!(
+            bfla.len() <= 8,
+            "BFLA total must stay under the Deep cap: {:?}",
+            bfla.iter().map(|c| &c.title).collect::<Vec<_>>()
+        );
+        let verb: Vec<_> = bfla
+            .iter()
+            .filter(|c| {
+                c.title.starts_with("BFLA verb differential")
+                    || c.title.starts_with("BFLA method-override")
+            })
+            .collect();
+        assert_eq!(
+            verb.len(),
+            BFLA_VERB_FANOUT,
+            "the verb axis must add exactly BFLA_VERB_FANOUT cases when the cap allows more"
+        );
+        // The whole budget is one direct probe (PUT on the first GET target) plus the override
+        // channel — a second target would be the same filter answered the same way, exactly the
+        // N-routes fan-out the constant stops.
+        let verbs: Vec<&str> = verb
+            .iter()
+            .filter(|c| c.method != "GET")
+            .map(|c| c.method.as_str())
+            .collect();
+        let overrides = verb.iter().filter(|c| c.method == "GET").count();
+        assert_eq!(
+            verbs,
+            vec!["PUT"],
+            "the direct probe is the one new mutating verb"
+        );
+        assert_eq!(
+            overrides, 1,
+            "the other budget case is the method-override channel; a 2nd route adds no new answer"
+        );
+        for c in &verb {
+            if c.method == "GET" {
+                assert_eq!(
+                    c.headers,
+                    vec![("X-HTTP-Method-Override".to_string(), "PUT".to_string())],
+                    "a GET verb-axis case is only legal as the method-override probe: {c:?}"
+                );
+            } else {
+                assert!(
+                    matches!(c.method.as_str(), "PUT" | "POST"),
+                    "only mutating verbs are probed differentially"
+                );
+                assert!(c.headers.is_empty());
+            }
+        }
+        // No direct probe duplicates the verb its own route case already sends (same path).
+        for c in verb.iter().filter(|c| c.method != "GET") {
+            let route_case = bfla
+                .iter()
+                .filter(|r| r.title.starts_with("BFLA privilege separation"))
+                .find(|r| r.component == c.component);
+            if let Some(r) = route_case {
+                assert_ne!(
+                    r.method, c.method,
+                    "direct probe duplicates the route's own verb"
+                );
+            }
+        }
+        // A PUT route gets the *other* mutating verb, never its own.
+        let mut d2 = Discovery::default();
+        d2.routes.push(DiscoveredRoute {
+            path: "/admin/thing".into(),
+            method: "PUT".into(),
+            status_code: 401,
+            input_surface: InputSurface::None,
+            ..Default::default()
+        });
+        let cases2 = plan_auth_attacks(&d2, &creds, Depth::Deep);
+        let probe = cases2
+            .iter()
+            .find(|c| c.title.starts_with("BFLA verb differential"))
+            .expect("a PUT route must still get a differential verb probe");
+        assert_eq!(
+            probe.method, "POST",
+            "a PUT route is never probed with PUT again"
+        );
+        assert!(
+            cases2
+                .iter()
+                .filter(|c| c.title.starts_with("BFLA"))
+                .count()
+                <= 8
+        );
+    }
+
+    /// G17's soundness contract, graded where the grading lives: a non-admin's verb-differential
+    /// case answered 2xx is the finding (Fail, severity from the rule table — not minted here);
+    /// 401/403 is the clean denial; a 405 (the verb is not served) is Inconclusive — never Pass,
+    /// never a severity.
+    #[test]
+    fn bfla_verb_axis_grading_2xx_fails_405_is_inconclusive() {
+        use crate::agent::oracle::{Observation, Severity, Verdict, judge};
+
+        let obs = |status: u16| Observation {
+            status,
+            content_type: "application/json",
+            headers: &[],
+            body: "[]",
+            sent_values: &[],
+            is_spa_shell: false,
+            authenticated: true,
+            https: false,
+            request_body: None,
+            origin: None,
+            latency_ms: 1,
+            probe: None,
+        };
+        for title in [
+            "BFLA verb differential (PUT /admin/users as alice)",
+            "BFLA method-override (X-HTTP-Method-Override: PUT /admin/users as alice)",
+        ] {
+            let mut c = mk(
+                "authz",
+                title.into(),
+                if title.starts_with("BFLA method-override") {
+                    "GET"
+                } else {
+                    "PUT"
+                },
+                "/admin/users".into(),
+                "verb-differential BFLA probe",
+                None,
+                "HTTP 401 or 403",
+                Some(401),
+                "critical",
+                "alice",
+                "deterministic",
+            );
+            c.secured = Some(true);
+            c.route_status = Some(403);
+            if c.method == "GET" {
+                c.headers = vec![("X-HTTP-Method-Override".into(), "PUT".into())];
+            }
+            // 2xx on a mutating verb as the non-admin: the finding, at the class's rule-table severity
+            let o201 = judge(&c, &obs(201));
+            assert_eq!(o201.verdict, Verdict::Fail, "{title}: 2xx must fail");
+            let chk = o201
+                .checks
+                .iter()
+                .find(|k| k.code == "authz")
+                .expect("authz check present");
+            assert_eq!(
+                chk.severity,
+                Some(Severity::Critical),
+                "severity comes from the rule table for {title}"
+            );
+            // 401/403: the clean denial
+            for denied in [401, 403] {
+                let o = judge(&c, &obs(denied));
+                assert_eq!(o.verdict, Verdict::Pass, "{title}: HTTP {denied} must pass");
+            }
+            // 405/404: the verb is not served — Inconclusive, and the authz check must not carry a
+            // severity (doctrine 7: no severity minted from a 405 alone)
+            for not_served in [404, 405] {
+                let o = judge(&c, &obs(not_served));
+                assert_eq!(
+                    o.verdict,
+                    Verdict::Inconclusive,
+                    "{title}: HTTP {not_served} must be Inconclusive, never a clean answer: {o:?}"
+                );
+                assert!(
+                    !o.checks.iter().any(|k| k.severity.is_some()),
+                    "{title}: HTTP {not_served} must not mint a severity: {o:?}"
+                );
+            }
+        }
+        // 501 is the one "not served" answer the shared oracle does not fold into Inconclusive:
+        // the `server_error` check fails it on its own (any 5xx is an operational finding). The
+        // authz check itself stays Inconclusive with no severity — pinned so nobody ever "cleans
+        // up" the 501 behaviour into a 405-flavoured pass.
+        // `c` went out of scope with the loop; build the same case again for the 501 check.
+        let mut c = mk(
+            "authz",
+            "BFLA method-override (X-HTTP-Method-Override: PUT /admin/users as alice)".into(),
+            "GET",
+            "/admin/users".into(),
+            "verb-differential BFLA probe",
+            None,
+            "HTTP 401 or 403",
+            Some(401),
+            "critical",
+            "alice",
+            "deterministic",
+        );
+        c.secured = Some(true);
+        c.route_status = Some(403);
+        c.headers = vec![("X-HTTP-Method-Override".into(), "PUT".into())];
+        let o = judge(&c, &obs(501));
+        assert!(
+            o.checks
+                .iter()
+                .find(|k| k.code == "authz")
+                .is_some_and(|k| k.verdict == crate::agent::oracle::Verdict::Inconclusive
+                    && k.severity.is_none()),
+            "501 must leave the authz judgement Inconclusive: {o:?}"
         );
     }
 }

@@ -1053,6 +1053,12 @@ fn shipped_suites_parse_and_point_at_real_files() {
             "agent-spa-clean",
             "agent-spa-noauth",
             "agent-spa",
+            // The verb-differential BFLA pair: `bfla-verb` proves a different-verb probe finds
+            // the filter keyed on the literal method; `bfla-verb-clean` proves the same agent
+            // stays quiet once the guard reads the effective method. `xxe`/`xxe-clean` and
+            // `race`/`race-clean` ship for the same reason; this pair is what G17 needed.
+            "bfla-verb-clean",
+            "bfla-verb",
             "cache",
             "cve-2021-43798-clean",
             "cve-2021-43798",
@@ -2592,4 +2598,176 @@ fn the_url_parser_resolves_literal_dotdot_but_preserves_encoded_dotdot() {
     let u = reqwest::Url::parse("http://127.0.0.1:1/?file=..%2f..%2f..%2fetc%2fpasswd").unwrap();
     assert_eq!(u.path(), "/");
     assert_eq!(u.query(), Some("file=..%2f..%2f..%2fetc%2fpasswd"));
+}
+
+/// The bfla-verb fixture must leak *only in defect mode*, and only on the verb-axis probes:
+/// a non-admin 2xx on a bare mutating verb against the GET-guarded admin route. Everything
+/// else -- the declared-verb 403, the anonymous 401, the 405 "verb not served" control, the
+/// 404, the owner-check 403, the legitimate 200s, the override channel -- must answer
+/// identically in both modes. This is doctrine rule 6's "--clean differs by exactly the line
+/// a real deployment differs by", measured on the wire, not by grepping the source.
+///
+/// It is also the suites' non-vacuity half: on the defect target exactly one probe answers a
+/// 2xx to a non-admin (the bare PUT on /admin/orders), so an agent that reported NO_GO from
+/// any 2xx on any probe -- or a clean target that answered 200 to it -- fails this test
+/// before it can ever reach the eval runner.
+#[test]
+fn bfla_verb_fixture_leaks_only_in_defect_mode_only_on_bare_mutating_verbs() {
+    let script = crate_root().join("tests/fixtures/bfla-verb/server.py");
+    let dir = std::env::temp_dir().join(format!("rh-eval-bfla-verb-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let c = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+
+    for clean in [false, true] {
+        let mode = if clean { "clean" } else { "defect" };
+        let args = if clean {
+            vec!["--clean".to_string()]
+        } else {
+            vec![]
+        };
+        let log = dir.join(format!("req-{clean}.log"));
+        let Some(fx) = start_fixture(&script, &log, &args) else {
+            let _ = std::fs::remove_dir_all(&dir);
+            return; // no python3 on this machine: skipping is allowed, starting-but-dead is not
+        };
+        let u = fx.url();
+        // (label, builder, expected defect status, expected clean status).
+        // The two rows whose statuses differ are the entire point of the fixture.
+        let probes: Vec<(&str, reqwest::blocking::RequestBuilder, u16, u16)> = vec![
+            (
+                "GET /admin/orders (alice)            [declared verb, both guarded]",
+                c.get(format!("{u}/admin/orders"))
+                    .header("Authorization", "Bearer alice-token"),
+                403,
+                403,
+            ),
+            (
+                "PUT /admin/orders (alice)            [DIFF: the finding in defect mode]",
+                c.put(format!("{u}/admin/orders"))
+                    .header("Authorization", "Bearer alice-token")
+                    .header("Content-Type", "application/json")
+                    .body("{}"),
+                200,
+                403,
+            ),
+            (
+                "PUT /admin/orders (anonymous)        [auth is per dispatch]",
+                c.put(format!("{u}/admin/orders"))
+                    .header("Content-Type", "application/json")
+                    .body("{}"),
+                401,
+                401,
+            ),
+            (
+                "PUT /admin/orders (admin)            [the legitimate path]",
+                c.put(format!("{u}/admin/orders"))
+                    .header("Authorization", "Bearer admin-token")
+                    .header("Content-Type", "application/json")
+                    .body("{}"),
+                200,
+                200,
+            ),
+            (
+                "GET+override:PUT /admin/orders (alice) [override channel, guarded both]",
+                c.get(format!("{u}/admin/orders"))
+                    .header("Authorization", "Bearer alice-token")
+                    .header("X-HTTP-Method-Override", "PUT"),
+                403,
+                403,
+            ),
+            (
+                "PUT /admin/stats (alice)             [405: verb not served]",
+                c.put(format!("{u}/admin/stats"))
+                    .header("Authorization", "Bearer alice-token")
+                    .header("Content-Type", "application/json")
+                    .body("{}"),
+                405,
+                405,
+            ),
+            (
+                "PUT /orders/9 (alice)                [404: not found]",
+                c.put(format!("{u}/orders/9"))
+                    .header("Authorization", "Bearer alice-token")
+                    .header("Content-Type", "application/json")
+                    .body("{}"),
+                404,
+                404,
+            ),
+            (
+                "PUT /orders/2 (alice; owner: bob)    [owner check, unchanged]",
+                c.put(format!("{u}/orders/2"))
+                    .header("Authorization", "Bearer alice-token")
+                    .header("Content-Type", "application/json")
+                    .body("{}"),
+                403,
+                403,
+            ),
+            (
+                "PUT /orders/1 (alice; her own)       [legitimate update]",
+                c.put(format!("{u}/orders/1"))
+                    .header("Authorization", "Bearer alice-token")
+                    .header("Content-Type", "application/json")
+                    .body("{}"),
+                200,
+                200,
+            ),
+            (
+                "GET /orders (alice)                  [non-privileged surface]",
+                c.get(format!("{u}/orders"))
+                    .header("Authorization", "Bearer alice-token"),
+                200,
+                200,
+            ),
+            (
+                "GET /health (anonymous)",
+                c.get(format!("{u}/health")),
+                200,
+                200,
+            ),
+        ];
+        let want = |wd: u16, wc: u16| if clean { wc } else { wd };
+        let mut non_admin_2xx = Vec::new();
+        for (label, b, wd, wc) in probes {
+            let r = b.send().unwrap();
+            assert_eq!(
+                r.status(),
+                want(wd, wc),
+                "{mode}: {label} answered {} instead of {}",
+                r.status(),
+                want(wd, wc)
+            );
+            if r.status().is_success() && !clean && r.status() == 200 {
+                // In defect mode the *only* non-admin 2xx must be the bare-PUT on the admin
+                // route -- name it so the invariant below is measured, not assumed.
+                if !label.contains("(admin)") && label.starts_with("PUT /admin/orders") {
+                    assert!(
+                        label.contains("(alice)"),
+                        "{mode}: unexpected 200 to a non-admin non-bare-PUT: {label}"
+                    );
+                    non_admin_2xx.push(label);
+                } else if label.contains("(alice)") {
+                    // every other alice 2xx in defect mode is the legitimate /orders row or
+                    // the GET /orders row; a 2xx on any *admin* path beyond the bare PUT is a
+                    // fixture model error, so fail here, not in the eval run.
+                    let on_admin = label.contains("/admin/");
+                    assert!(
+                        !on_admin,
+                        "{mode}: defect mode leaked beyond the bare-PUT probe: {label}"
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            non_admin_2xx.len(),
+            if clean { 0 } else { 1 },
+            "{mode}: in defect mode exactly one non-admin 2xx must exist, the bare-PUT leak; in \
+             clean mode none: {non_admin_2xx:?}"
+        );
+        let _ = non_admin_2xx;
+        drop(fx);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

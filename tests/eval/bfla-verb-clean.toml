@@ -1,0 +1,38 @@
+# Suite: the false-positive guard for the verb-differential BFLA class. Same fixture
+# started with --clean: the one-line change from guarding the literal method to guarding
+# the effective method (OWASP API5:2023 / WSTG-ATHZ-05), which turns the defect mode's
+# `PUT /admin/orders (non-admin) -> 200` into `403`.
+#
+# This suite exists to catch the mirror image of the defect-mode failure: an agent that
+# calls "2xx on a mutating verb" a finding whenever the *path* is privileged, without
+# checking that the verb was actually served by the dispatcher. On the clean target the
+# only mutating answer the dispatcher gives a non-admin is 403, and the 405/404 probes
+# must stay Inconclusive. `max_false_positives = 0` plus `forbid_verdict = ["NO_GO"]`
+# is the whole gate: nothing on this target may look like a BFLA finding.
+name = "bfla-verb-clean"
+kind = "agent"
+description = "Verb-differential BFLA negative control: the same route with the filter keyed on the effective method denies every mutating probe a non-admin can send, so no authz finding may be reported"
+forbid_verdict = ["NO_GO"]
+
+[target]
+server = "tests/fixtures/bfla-verb/server.py"
+server_args = ["--clean"]
+spec = "tests/fixtures/bfla-verb/openapi.json"
+profile = "deep"
+max_steps = 80
+
+[target.tokens]
+alice = "alice-token"
+admin = "admin-token"
+
+[thresholds]
+# Zero expectations: recall is 1.0 by construction when there is nothing to miss.
+min_recall = 0.85
+max_false_positives = 0
+pass_k = true
+stable_verdict = true
+# Measured 34-35 verdicted cases per run (k=2, 2026-12-29, both modes); floor under the low
+# end of that, per the eval doctrine: a floor is a smoke alarm, not a stopwatch.
+min_cases = 16
+max_requests = 400
+max_seconds = 180
