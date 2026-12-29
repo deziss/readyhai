@@ -2,13 +2,14 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use super::alloc::{Available, allocate};
+use super::alloc::{Available, allocate, is_write};
 use super::area::{Area, AreaNeed, MAX_WORKERS, case_weight, request_demand};
 use super::followup::base_id;
 use super::schedule::{LeadConfig, Task, bump};
 use crate::agent::budget::BudgetUsage;
 use crate::agent::types::{
     AgentsReport, AreaReport, CaseExecutionResult, PlannedCase, Quota, TriagedDefect,
+    any_prioritised, plan_order,
 };
 
 pub(super) fn quota_of(u: &BudgetUsage) -> Quota {
@@ -84,10 +85,71 @@ pub(super) fn tasks_for(
     .into_iter()
     .map(|g| Task {
         area: g.area,
-        cases: by_area[&g.area].clone(),
+        cases: prioritize_reads(by_area[&g.area].clone()),
         grant: g,
     })
     .collect()
+}
+
+/// Order the reads of one area by the plan's own priority key, leaving the writes exactly where
+/// they were.
+///
+/// Why: an area only receives a slice of the budget, and `run_task` walks `task.cases` until the
+/// slice runs out -- so the order it walks in decides which cases are the ones cut. `order_and_trim`
+/// applies the same key to the whole plan, but only when the plan is longer than
+/// `hard_limit`/`exec_cap`; a plan that needed no trimming can still be cut *inside* an area, and
+/// then the trim's rule was not the rule that decided what ran. This makes the two one rule: when
+/// an area's slice runs out, the cases lost are the ones the cut would have dropped -- never simply
+/// the ones the emitter happened to emit last.
+///
+/// The key is the canonical [`plan_order`], not a risk estimate of my own: the tier ladder
+/// (reproduced finding > remembered regression > open finding > changed/failed/authz/injection >
+/// the rest) encodes measurements this repo already paid for. Most important here, it demotes
+/// unvalidated breadth (`attack-data` pack rows, `new-class` probes) to the bottom, because
+/// floating un-benchmarked probes previously evicted proven coverage and measured recall dropped.
+/// A risk-only sort would undo that: the path-carried traversal probes *are* `risk_level =
+/// "critical"`, so sorting on risk lets new-class breadth buy its slot with shipped coverage.
+/// Measured note, kept because it is the honest shape of this change: on the fixture target it
+/// changes nothing observable (identical statuses and defects at `--max-steps` 3/8/34/36/38/40,
+/// fresh-memory and memory-seeded -- emission order there was already canonical or the slice never
+/// bound). Even the *observed request sequence* is unchanged: target-side request logs for
+/// `--max-steps 40`, same plan and memory state, give an identical multiset of 105 requests (only
+/// the random canary ids differ), and of the 946 pairs of distinct requests, 2 change relative
+/// order -- the same-binary control runs give 0--2 too, so that residual is the parallel-area
+/// interleave, not this sort. And it does *not* fix the real-product starvation recorded in
+/// `tests/fixtures/cve-2021-43798/EXPECTED.md`: that run's areas were granted 0 and 2 steps, i.e.
+/// a share problem in [`super::alloc::share_capped`], not an order one. It ships as the invariant
+/// that area-level cuts follow the plan's priority key -- which is what makes a future share fix
+/// testable instead of accidental -- and the tests in `tests.rs` pin that.
+///
+/// Writes are pinned to their original indices, which keeps [`super::schedule::Turns`] identical:
+/// `run_wave` builds the write order from `task.cases.iter().filter(is_write)` and `run_task`
+/// marks each write done in that same order, so as long as writes keep both their relative order
+/// and their absolute positions, the observed request sequence is unchanged whatever the reads do.
+/// Reading is what may move: no read depends on another read's result (baselines, controls and
+/// multi-step chains live *inside* one case -- see `exec::probe` and `stateful_steps`), so only
+/// writes needed pinning.
+pub(super) fn prioritize_reads(cases: Vec<PlannedCase>) -> Vec<PlannedCase> {
+    let is_write_slot: Vec<bool> = cases.iter().map(is_write).collect();
+    let any_priority = any_prioritised(&cases);
+    let key = plan_order(any_priority);
+    // Original indices of the reads, ascending. A stable sort keeps the planner's order for cases
+    // with equal keys, so this vector is the read sequence and nothing else moves.
+    let mut read_order: Vec<usize> = (0..cases.len()).filter(|i| !is_write_slot[*i]).collect();
+    read_order.sort_by_key(|i| key(&cases[*i]));
+
+    let mut reads = read_order.into_iter();
+    let mut out = Vec::with_capacity(cases.len());
+    for (slot, &is_write) in is_write_slot.iter().enumerate() {
+        // A write is copied from its own slot, a read from wherever the key put it.
+        let i = if is_write {
+            slot
+        } else {
+            reads.next().expect("one read index per read slot")
+        };
+        out.push(cases[i].clone());
+    }
+    out
 }
 
 pub(super) fn sum_quota(it: impl Iterator<Item = Quota>) -> Quota {

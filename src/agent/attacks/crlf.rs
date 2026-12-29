@@ -1338,13 +1338,17 @@ mod tests {
                         }
                     }
                     let text = String::from_utf8_lossy(&buf).to_string();
+                    // Record before answering: `fetch` returns the moment the response bytes
+                    // arrive, so a push after the flush could lose the request to a deschedule
+                    // between `write_all` and `push` (observed 1-in-6 full-suite runs of this
+                    // session; `seen == [baseline]` with the probe already answered).
+                    if let Ok(mut g) = sink.lock() {
+                        g.push(text.clone());
+                    }
                     let reply = handler(&text);
                     let _ = stream.write_all(&reply);
                     let _ = stream.flush();
                     let _ = stream.shutdown(std::net::Shutdown::Write);
-                    if let Ok(mut g) = sink.lock() {
-                        g.push(text);
-                    }
                 }
             });
             Fix {
@@ -1734,8 +1738,13 @@ mod tests {
         };
         let (baseline, probe) = probe_urls(&fix.target(), &slot, Encoding::Pct, marker);
         let client = RawClient::default();
-        let _ = client.fetch(&baseline, "GET");
-        let _ = client.fetch(&probe, "GET");
+        // Both premises asserted, not swallowed: if a fetch ever fails here the old `let _ =` made
+        // the only symptom a confusing `seen.len() == 1`, which cannot tell "the listener lost the
+        // record" from "the request was never sent".
+        let b = client.fetch(&baseline, "GET");
+        assert!(b.is_ok(), "baseline fetch to {baseline}: {:?}", b.err());
+        let p = client.fetch(&probe, "GET");
+        assert!(p.is_ok(), "probe fetch to {probe}: {:?}", p.err());
         let seen = fix.seen();
         assert_eq!(seen.len(), 2, "{seen:?}");
         assert!(!seen[1].contains("Authorization"), "{}", seen[1]);

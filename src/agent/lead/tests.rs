@@ -1263,3 +1263,205 @@ fn the_reports_show_an_agents_section_per_area_with_budgets_and_wave_two_escaped
     assert!(old.agents.is_none());
     assert!(!crate::agent::generate_agent_markdown_report(&old).contains("## Agents"));
 }
+
+// ------------------------------------------------- read ordering under an area budget (prioritize_reads)
+
+/// The area worker only receives a slice of the budget and walks its cases until the slice is gone,
+/// so the order it walks in decides which cases run. These tests pin that order to the plan's own
+/// priority key, not to wherever the case emitter happened to finish.
+fn prioritize(cases: Vec<PlannedCase>) -> Vec<String> {
+    super::report::prioritize_reads(cases)
+        .into_iter()
+        .map(|c| c.id)
+        .collect()
+}
+
+#[test]
+fn a_starved_area_runs_the_priority_cases_not_those_the_planner_emitted_first() {
+    // One area, five reads and one pinned write, and a step allowance for four reads. `V` re-tests
+    // a defect this agent remembered; `N` is a critical new-class probe. The planner emitted `N`
+    // first and `V` last, so before this fix the budget was spent on the un-benchmarked probe and
+    // the remembered regression check was the one left `SKIPPED`.
+    let mut regression = case("V", "contract", "GET", "/search", "low");
+    regression.regression_of = vec!["D-1".into()];
+    let mut new_class = case("N", "contract", "GET", "/../etc/passwd", "critical");
+    new_class.source = Some(crate::agent::attacks::injection::NEW_CLASS_CASE_SOURCE.into());
+    let cases = vec![
+        new_class,
+        case("A", "contract", "GET", "/a", "low"),
+        case("W", "contract", "POST", "/w", "critical"),
+        case("C", "contract", "GET", "/c", "low"),
+        case("D", "contract", "GET", "/d", "low"),
+        regression,
+    ];
+    assert_eq!(
+        prioritize(cases.clone()),
+        ["V", "A", "W", "C", "D", "N"],
+        "the write keeps its original slot 2, the remembered regression check leads, the \
+         un-benchmarked probe is pushed past everything else"
+    );
+    // Sorting by risk alone (with the same write pinning) would have floated the critical
+    // new-class probe to the front, which is the mistake `plan_order` was measured to forbid:
+    // breadth this build has never benchmarked must not buy its slot with coverage that already
+    // works. The two orders really differ, so the assertion above cannot be met by risk alone.
+    let risk = |c: &PlannedCase| match c.risk_level.as_str() {
+        "critical" => 0,
+        "high" => 1,
+        "medium" => 2,
+        _ => 3,
+    };
+    let mut by_risk: Vec<usize> = (0..cases.len()).filter(|i| !is_write(&cases[*i])).collect();
+    by_risk.sort_by_key(|i| risk(&cases[*i]));
+    let mut risk_order: Vec<&str> = Vec::new();
+    let mut next = 0usize;
+    for i in 0..cases.len() {
+        if is_write(&cases[i]) {
+            risk_order.push(cases[i].id.as_str());
+        } else {
+            risk_order.push(cases[by_risk[next]].id.as_str());
+            next += 1;
+        }
+    }
+    assert_eq!(
+        risk_order,
+        ["N", "A", "W", "C", "D", "V"],
+        "risk-only, writes pinned: the critical un-benchmarked probe leads and the remembered \
+         regression check is the one the budget drops, which is what `plan_order` forbids"
+    );
+
+    // The same plan through the real lead with budget for four reads.
+    let s = stub(|_, _| 0);
+    let mut budget = RunBudget::new(5, 40, Duration::from_secs(60), 0.0);
+    let out = lead(
+        &s.base,
+        &opts(0),
+        1,
+        &CreatedLedger::new(),
+        &cases,
+        &mut budget,
+    );
+    let status = |id: &str| {
+        out.results
+            .iter()
+            .find(|r| r.case_id == id)
+            .unwrap_or_else(|| panic!("no result for {id}"))
+            .status
+            .clone()
+    };
+    let sent = s.paths();
+    assert_eq!(
+        status("V"),
+        "PASS",
+        "the regression probe runs first now (it was the case the budget used to drop)"
+    );
+    assert_eq!(status("N"), "SKIPPED", "the budget still binds");
+    assert_eq!(
+        out.results.iter().filter(|r| r.status == "SKIPPED").count(),
+        1
+    );
+    assert!(
+        sent.iter()
+            .position(|p| p == "GET /search")
+            .expect("the regression read was sent")
+            < sent
+                .iter()
+                .position(|p| p == "GET /a")
+                .expect("the plain contract read was sent"),
+        "sent in the new order, not the planner's: {sent:?}"
+    );
+}
+
+#[test]
+fn writes_keep_their_indices_so_the_turn_order_is_unchanged() {
+    // Every write stays at exactly the index it had. `run_wave` builds the write-turn order from
+    // the task's cases and `run_task` releases them in that order, so this is what keeps the
+    // observed request sequence the same whatever the reads do.
+    let cases = vec![
+        case("R1", "contract", "GET", "/1", "critical"),
+        case("W1", "contract", "POST", "/1", "low"),
+        case("R2", "contract", "GET", "/2", "low"),
+        case("R3", "contract", "GET", "/3", "high"),
+        case("W2", "contract", "PUT", "/2", "low"),
+        case("R4", "contract", "GET", "/4", "medium"),
+        case("W3", "state", "DELETE", "/5", "low"),
+    ];
+    let before: Vec<bool> = cases.iter().map(is_write).collect();
+    let after = super::report::prioritize_reads(cases.clone());
+    let now: Vec<bool> = after.iter().map(is_write).collect();
+    assert_eq!(before, now, "the write slots did not move");
+    assert_eq!(
+        after
+            .iter()
+            .filter(|c| is_write(c))
+            .map(|c| c.id.as_str())
+            .collect::<Vec<_>>(),
+        ["W1", "W2", "W3"],
+        "writes keep their relative order too"
+    );
+    // The reads that are left are in priority-key order, and every case survives: only order moves,
+    // nothing is added, dropped or edited.
+    assert_eq!(
+        after.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
+        ["R1", "W1", "R3", "R4", "W2", "R2", "W3"],
+        "critical read first, then high, medium, low; the low read falls behind the write"
+    );
+    let mut ids: Vec<&str> = after.iter().map(|c| c.id.as_str()).collect();
+    ids.sort_unstable();
+    assert_eq!(ids.len(), cases.len());
+}
+
+#[test]
+fn the_leads_read_order_is_exactly_the_plan_priority_key() {
+    // Same predicate as the cut in `order_and_trim`: the order an area walks in and the order a
+    // trimmed plan keeps are one rule, so the two cannot drift apart.
+    use crate::agent::types::{any_prioritised, plan_order};
+    let mut regression = case("A", "contract", "GET", "/r", "low");
+    regression.regression_of = vec!["D-1".into()];
+    let mut changed = case("B", "contract", "GET", "/ch", "low");
+    changed.changed_ops = vec!["GET /ch".into()];
+    let mut pack = case("C", "contract", "GET", "/p", "critical");
+    pack.source = Some(crate::agent::attacks::injection::PACK_CASE_SOURCE.into());
+    let mut new_class = case("D", "contract", "GET", "/n", "critical");
+    new_class.source = Some(crate::agent::attacks::injection::NEW_CLASS_CASE_SOURCE.into());
+    let plain = case("E", "contract", "GET", "/p2", "low");
+    let cases = vec![pack, new_class, plain.clone(), changed, regression];
+    let key = plan_order(any_prioritised(&cases));
+    let mut want: Vec<&PlannedCase> = cases.iter().collect();
+    want.sort_by_key(|c| key(c));
+    let want: Vec<String> = want.into_iter().map(|c| c.id.clone()).collect();
+    assert_eq!(
+        want,
+        ["A", "B", "E", "C", "D"],
+        "reproduced/regression first, the changed op next, then ordinary coverage, then the two \
+         kinds of un-benchmarked breadth regardless of their critical risk"
+    );
+    assert_eq!(prioritize(cases.clone()), want, "no read may change that");
+    // With a write in front, only the non-write slots follow the key.
+    let w = case("W", "contract", "POST", "/w", "medium");
+    let mut mixed = vec![w];
+    mixed.extend(cases);
+    let got = prioritize(mixed);
+    assert_eq!(got[0], "W", "the write holds slot 0");
+    assert_eq!(got[1..], want[..], "the reads fill the rest in key order");
+}
+
+#[test]
+fn a_plan_that_is_all_reads_or_all_writes_is_left_alone() {
+    let reads = vec![
+        case("A", "contract", "GET", "/a", "low"),
+        case("B", "contract", "GET", "/b", "critical"),
+    ];
+    let mut want: Vec<String> = reads.iter().map(|c| c.id.clone()).collect();
+    want.sort_by_key(|id| if id == "B" { 0 } else { 1 });
+    assert_eq!(prioritize(reads), want, "reads are still ordered");
+    let writes = vec![
+        case("W1", "contract", "POST", "/a", "low"),
+        case("W2", "contract", "DELETE", "/b", "critical"),
+    ];
+    assert_eq!(
+        prioritize(writes.clone()),
+        ["W1", "W2"],
+        "nothing can move when every case is a write, so the write order is untouched"
+    );
+    assert!(prioritize(vec![]).is_empty());
+}
