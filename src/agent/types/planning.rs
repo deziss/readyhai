@@ -90,6 +90,19 @@ pub enum ProbeOracle {
         position: String,
         encoding: String,
     },
+    /// Vendor-default shared-secret header bypass (see `attacks::defaultsecret`). The primary
+    /// request carries `header_name: default_value` — a credential **the vendor published**, not
+    /// one observed on this target. `wrong_value` is a deterministic mutation of the same literal
+    /// and rides the control request; the unauthenticated baseline carries no candidate header at
+    /// all. A finding requires all three observations (baseline refuses, default answers with
+    /// protected content, wrong value refuses); anything less is inconclusive. `source` names the
+    /// vendor documentation line the pair was copied from, so every claim is checkable.
+    DefaultSecretDifferential {
+        header_name: String,
+        default_value: String,
+        wrong_value: String,
+        source: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

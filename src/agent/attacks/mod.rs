@@ -8,6 +8,7 @@
 pub mod auth;
 pub mod bopla;
 pub mod crlf;
+pub mod defaultsecret;
 pub mod injection;
 pub mod logic;
 pub mod packs;

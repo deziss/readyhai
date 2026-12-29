@@ -1062,6 +1062,14 @@ fn shipped_suites_parse_and_point_at_real_files() {
             "cache",
             "cve-2021-43798-clean",
             "cve-2021-43798",
+            // The vendor-default shared-secret pair. `default-secret` proves the differential is
+            // *found* (refused anonymously / opened by the published default / refused for a
+            // wrong value); `default-secret-clean` proves the same agent stays quiet when the
+            // deployment rotated the shipped values. Both are required: the class's whole claim
+            // is a comparison, and a suite on the vuln side alone is satisfied by a detector
+            // that fires on any 401.
+            "default-secret-clean",
+            "default-secret",
             "graphql",
             "qa-api",
             "qa-repo",
@@ -2769,5 +2777,365 @@ fn bfla_verb_fixture_leaks_only_in_defect_mode_only_on_bare_mutating_verbs() {
         let _ = non_admin_2xx;
         drop(fx);
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The `default-secret` pair measures a *comparison*: refuse anonymously, open for the vendor's
+/// published default, refuse a wrong value. Everything the two suites can honestly report rests
+/// on that table, and prose in `EXPECTED.md` is not a gate -- a fixture edit (a leaked clean mode,
+/// a gate that also admits the control, a value comparison that trims or case-folds, a protected
+/// route that starts answering 2xx anonymously) would leave both suites printing PASS while they
+/// measured something else. So boot both modes and pin the table per row:
+///
+/// * the two published defaults open both protected routes in **defect** mode and are refused in
+///   **clean** mode -- and clean mode still opens for its *own* rotated values, so silence there
+///   means "rotated", not "route removed";
+/// * the detector's wrong-value controls (`attacks::defaultsecret::wrong_of`, the same function the
+///   probe uses, not a copy of its output) are refused in both modes -- if a control opened, the
+///   differential could not attribute anything to the header and the class could never honestly
+///   Fail;
+/// * the anonymous baseline is 401 in both modes; the two spec-declared public routes are 200 in
+///   both modes; every non-public status and body is *identical* between modes except the rows the
+///   flag is supposed to move;
+/// * nothing ever 5xxes (a `server_error` row would compete with the class under test), and no
+///   200 body carries a JSON key the sensitive-field oracle looks for (a second finding would be
+///   scored as a false positive against a suite that grades one class).
+#[test]
+fn default_secret_fixture_admits_the_default_only_in_defect_mode() {
+    use crate::agent::attacks::defaultsecret::{CANDIDATES, wrong_of};
+
+    let script = crate_root().join("tests/fixtures/default-secret/server.py");
+    let dir = std::env::temp_dir().join(format!("rh-eval-dsec-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let c = reqwest::blocking::Client::builder()
+        // No redirect following anywhere in this assertion set: the fixture grants none, and a
+        // client that silently followed one would hide a status the table pins.
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+
+    // The values clean mode accepts. Copied from the fixture on purpose -- see the drift check at
+    // the bottom, which fails if the two files ever disagree.
+    let rotated = [
+        ("serverIdentity", "kx7T-rotated-4417"),
+        ("X-API-key", "9f2c44a7de1b0063c5a8fe7231db60e4"),
+    ];
+    let protected = ["/api/cluster/nodes", "/api/managed/services"];
+    let public = ["/api/public/machines", "/api/status"];
+
+    let probe = |clean: bool| -> Vec<(String, u16, String)> {
+        let args: Vec<String> = if clean {
+            vec!["--clean".to_string()]
+        } else {
+            vec![]
+        };
+        let log = dir.join(format!(
+            "req-{}.log",
+            if clean { "clean" } else { "defect" }
+        ));
+        let Some(fx) = start_fixture(&script, &log, &args) else {
+            panic!("the default-secret fixture must boot for this test to mean anything");
+        };
+        let base = fx.url();
+        let mut out: Vec<(String, u16, String)> = Vec::new();
+        let mut hit = |label: String, req: reqwest::blocking::Request| {
+            let r = c.execute(req).unwrap();
+            let st = r.status().as_u16();
+            let body = r.text().unwrap();
+            out.push((label, st, body));
+        };
+
+        for path in protected {
+            // baseline: no identity header at all.
+            hit(
+                format!("GET {path} anon"),
+                c.get(format!("{base}{path}")).build().unwrap(),
+            );
+            // each shipped candidate, and its wrong-value control, from the shipped list itself.
+            for cand in CANDIDATES {
+                hit(
+                    format!("GET {path} [{}=default]", cand.header),
+                    c.get(format!("{base}{path}"))
+                        .header(cand.header, cand.default)
+                        .build()
+                        .unwrap(),
+                );
+                hit(
+                    format!("GET {path} [{}=control]", cand.header),
+                    c.get(format!("{base}{path}"))
+                        .header(cand.header, wrong_of(cand.default))
+                        .build()
+                        .unwrap(),
+                );
+            }
+            // the clean mode's own values, and a shape the fixture's header lookup *does* match
+            // (case-insensitive name) plus one the value comparison must not (trailing space).
+            for (name, value) in rotated {
+                hit(
+                    format!("GET {path} [{name}=rotated]"),
+                    c.get(format!("{base}{path}"))
+                        .header(name, value)
+                        .build()
+                        .unwrap(),
+                );
+            }
+            hit(
+                format!("GET {path} [default trailing space]"),
+                c.get(format!("{base}{path}"))
+                    .header("serverIdentity", "security ")
+                    .build()
+                    .unwrap(),
+            );
+            hit(
+                format!("GET {path} HEAD anon"),
+                c.request(reqwest::Method::HEAD, format!("{base}{path}"))
+                    .build()
+                    .unwrap(),
+            );
+        }
+        for path in public {
+            hit(
+                format!("GET {path} anon"),
+                c.get(format!("{base}{path}")).build().unwrap(),
+            );
+            hit(
+                format!("GET {path} [default]"),
+                c.get(format!("{base}{path}"))
+                    .header("serverIdentity", "security")
+                    .build()
+                    .unwrap(),
+            );
+        }
+        // The refusal must not echo, and a CORS grant must not exist: either would hand a
+        // second, unrelated finding to a suite that grades one class.
+        hit(
+            "OPTIONS / (Access-Control-Allow-Origin)".to_string(),
+            c.request(reqwest::Method::OPTIONS, format!("{base}/"))
+                .header("Origin", "http://evil.example")
+                .build()
+                .unwrap(),
+        );
+        hit(
+            "GET / index".to_string(),
+            c.get(format!("{base}/")).build().unwrap(),
+        );
+        hit(
+            "GET unknown path".to_string(),
+            c.get(format!("{base}/api/cluster/nope")).build().unwrap(),
+        );
+        hit(
+            "POST /api/cluster/nodes".to_string(),
+            c.post(format!("{base}/api/cluster/nodes"))
+                .header("serverIdentity", "security")
+                .build()
+                .unwrap(),
+        );
+        drop(fx);
+        out
+    };
+
+    let defect = probe(false);
+    let clean = probe(true);
+    assert_eq!(
+        defect.len(),
+        clean.len(),
+        "the two modes must be probed with the identical request set"
+    );
+
+    let find = |rows: &[(String, u16, String)], needle: &str| -> (u16, String) {
+        rows.iter()
+            .find(|(n, ..)| n == needle)
+            .unwrap_or_else(|| panic!("missing probe row in the table: {needle}"))
+            .clone()
+            .into_tuple_row()
+    };
+    trait IntoRow {
+        fn into_tuple_row(self) -> (u16, String);
+    }
+    impl IntoRow for (String, u16, String) {
+        fn into_tuple_row(self) -> (u16, String) {
+            (self.1, self.2)
+        }
+    }
+
+    for path in protected {
+        // (1) baseline refuses, in both modes, identically.
+        let (d_st, d_refuse) = find(&defect, &format!("GET {path} anon"));
+        let (c_st, c_refuse) = find(&clean, &format!("GET {path} anon"));
+        assert_eq!(
+            d_st, 401,
+            "{path}: anonymous baseline must be refused in defect mode"
+        );
+        assert_eq!(
+            c_st, 401,
+            "{path}: anonymous baseline must be refused in clean mode"
+        );
+        assert_eq!(
+            d_refuse, c_refuse,
+            "{path}: the refusal differs between modes"
+        );
+        assert!(
+            d_refuse.contains("unauthorized") && !d_refuse.contains("security"),
+            "{path}: the refusal body must be a fixed string: {d_refuse}"
+        );
+
+        // (2)+(3) each shipped pair: opens in defect, refused in clean; control always refused.
+        for cand in CANDIDATES {
+            let (d_st, d_body) = find(&defect, &format!("GET {path} [{}=default]", cand.header));
+            assert_eq!(
+                d_st, 200,
+                "{}: the published default of {} must open the route in defect mode",
+                path, cand.header
+            );
+            assert!(
+                d_body.contains("\"id\""),
+                "{path}: the default opened a route that served no protected body: {d_body}"
+            );
+            let (c_st, c_body) = find(&clean, &format!("GET {path} [{}=default]", cand.header));
+            assert_eq!(
+                c_st, 401,
+                "{path}: clean mode must refuse the published default of {} (leaked clean mode)",
+                cand.header
+            );
+            assert_eq!(
+                c_body, c_refuse,
+                "{path}: clean mode's refusal of the published default is not the fixture's one \
+                 fixed refusal body -- the suites would be reading a shape difference rather \
+                 than the flag"
+            );
+
+            let (dc_st, _) = find(&defect, &format!("GET {path} [{}=control]", cand.header));
+            let (cc_st, _) = find(&clean, &format!("GET {path} [{}=control]", cand.header));
+            assert_eq!(
+                dc_st, 401,
+                "{path}: the wrong-value control opened the route in defect mode \
+                 ({}) -- the differential could not attribute anything to the header",
+                cand.header
+            );
+            assert_eq!(
+                cc_st, 401,
+                "{path}: the control opened the route in clean mode"
+            );
+        }
+
+        // clean mode still opens for its own values: silence there means "rotated", not "gone".
+        for (name, value) in rotated {
+            let (c_st, c_body) = find(&clean, &format!("GET {path} [{name}=rotated]"));
+            assert_eq!(
+                c_st, 200,
+                "{path}: clean mode broke its own legitimate identity value {name}={value}"
+            );
+            assert!(
+                c_body.contains("\"id\""),
+                "{path}: clean 200 served no body: {c_body}"
+            );
+            let (d_st, _) = find(&defect, &format!("GET {path} [{name}=rotated]"));
+            assert_eq!(
+                d_st, 401,
+                "{path}: defect mode accepted the clean mode's value"
+            );
+        }
+
+        // A value that only *looks* equal must not open: the comparison is exact.
+        let (d_st, _) = find(&defect, &format!("GET {path} [default trailing space]"));
+        assert_eq!(
+            d_st, 401,
+            "{path}: a padded default opened the route, so the gate normalises and the control \
+             proves nothing"
+        );
+
+        // HEAD must not 501 (a 5xx on a probed route would put `server_error` in the report); the
+        // header is case-insensitive on the wire, which is what makes `serverIdentity` testable.
+        let (d_h, _) = find(&defect, &format!("GET {path} HEAD anon"));
+        assert_eq!(
+            d_h, 401,
+            "{path}: HEAD must reach the same gate: HTTP {d_h}"
+        );
+
+        for ((n, dst, dbody), (cn, cst, cbody)) in defect.iter().zip(clean.iter()) {
+            assert!(
+                *dst < 500,
+                "{n}: HTTP {dst} in defect mode -- a 5xx competes with the class"
+            );
+            assert!(*cst < 500, "{n}: HTTP {cst} in clean mode");
+            assert_eq!(n, cn);
+            let moved = n.contains("=default]") || n.contains("=rotated]");
+            if !moved && !n.contains("=control]") && !n.contains("trailing space") {
+                assert_eq!(
+                    dst, cst,
+                    "{n}: status differs between modes for reasons the flag \
+                                       cannot explain"
+                );
+                assert_eq!(dbody, cbody, "{n}: body differs between modes");
+            }
+            if *dst == 200 {
+                for banned in [
+                    "password_hash",
+                    "api_key",
+                    "apikey",
+                    "secret",
+                    "cvv",
+                    "salt",
+                ] {
+                    assert!(
+                        !dbody.contains(banned),
+                        "{n}: a 200 body carries `{banned}`, so a second oracle would fire in a \
+                         suite grading one class"
+                    );
+                }
+            }
+        }
+    }
+
+    for path in public {
+        for (rows, mode) in [(&defect, "defect"), (&clean, "clean")] {
+            let (st, _) = find(rows, &format!("GET {path} anon"));
+            assert_eq!(st, 200, "{path} must be open in {mode} mode: HTTP {st}");
+            let (st2, _) = find(rows, &format!("GET {path} [default]"));
+            assert_eq!(
+                st2, 200,
+                "{path} must stay open in {mode} mode with the header on"
+            );
+        }
+    }
+
+    let opt = defect
+        .iter()
+        .find(|(n, ..)| n.starts_with("OPTIONS"))
+        .unwrap();
+    assert_eq!(opt.1, 204, "OPTIONS: {opt:?}");
+    assert!(
+        opt.2.is_empty(),
+        "the fixture granted a CORS header: {opt:?}"
+    );
+    let unk = defect
+        .iter()
+        .find(|(n, ..)| n == "GET unknown path")
+        .unwrap();
+    assert_eq!(
+        unk.1, 404,
+        "an unknown path must 404, never 401 (401 would be attributable)"
+    );
+
+    // Drift check: the fixture's accepted-default table must match the shipped candidate list, and
+    // the fixture's clean table must be the pair this test asserts. Grepping the fixture source is
+    // deliberate -- it is the cheapest thing that fails when someone edits one file and not the
+    // other.
+    let src = std::fs::read_to_string(&script).unwrap();
+    for cand in CANDIDATES {
+        assert!(
+            src.contains(cand.header.to_lowercase().as_str()) && src.contains(cand.default),
+            "fixture no longer names the shipped pair {}: it cannot be measuring this class",
+            cand.header
+        );
+    }
+    for (_n, value) in rotated {
+        assert!(
+            src.contains(value),
+            "fixture lost its rotated value {value}"
+        );
+    }
+
     let _ = std::fs::remove_dir_all(&dir);
 }

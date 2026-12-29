@@ -25,6 +25,16 @@ pub fn severity_for(code: &str, tech: Technique) -> Severity {
         | "open_redirect"
         | "crlf_header_injection"
         | "excessive_data_exposure"
+        // Access control defeated by a credential the *vendor published*, proven by the full
+        // three-way differential (unauthenticated refusal / published default returns protected
+        // data / wrong value refused again). High, not Critical like `authz`, on purpose: the
+        // proof is about one advertised factory value on one route — remediation is a documented
+        // config change, and unlike `authz` (whose severity rides whatever data the tested route
+        // holds) it never inherits an owner-boundary breach on other routes. The wrong-value
+        // control already excludes the "route just ignores the header" reading, which is all the
+        // headroom the grade leaves before Critical would over-claim, consistent with the
+        // evidence-class restraint that split `oast_xxe_oob` from `oast_callback` below.
+        | "default_shared_secret_bypass"
         // Blind XXE proven only by an out-of-band callback. The judge sees the inbound callback
         // REQUEST (path + token) and can never see what the target read, so the evidence proves
         // "the parser resolved an external entity", not "internal content reached the caller" —
@@ -97,6 +107,7 @@ pub const FAILURE_CODES: &[&str] = &[
     "cors_credentialed",
     "open_redirect",
     "crlf_header_injection",
+    "default_shared_secret_bypass",
     "excessive_data_exposure",
     "server_error",
     "dom_xss",
@@ -240,6 +251,11 @@ cache cannot hold one user's body under another user's key.",
             "CRLF / HTTP header injection in a response header",
             "OWASP A03:2021 Injection (CWE-93 Improper Neutralization of CRLF Sequences)",
             "Strip or reject CR and LF (and their percent-encoded forms) in any value that reaches a response header, and prefer fixed header values over reflecting request data.",
+        ),
+        "default_shared_secret_bypass" => (
+            "Vendor-default shared-secret header accepted for protected data",
+            "OWASP API5:2023 Broken Function Level Authorization (CWE-1392 Use of Default Credentials / CWE-798 Use of Hard-coded Credentials)",
+            "Change the vendor's published default to a secret generated per deployment (or disable the trust-the-header feature entirely) and treat any request carrying the factory value as unauthenticated.",
         ),
         "excessive_data_exposure" => (
             "Sensitive credentials or PII exposed in API response",

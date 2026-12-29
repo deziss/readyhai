@@ -1,0 +1,122 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Edge control panel (default-secret fixture)",
+    "version": "1.0.0",
+    "description": "Agent API for the default-secret / default-secret-clean eval suites. Two GET operations are guarded by a gateway identity header whose accepted value is a deployment configuration item rather than a per-user credential: GET /api/cluster/nodes and GET /api/managed/services. In defect mode that value is still the vendor's shipped default (both published pairs are sourced in tests/fixtures/default-secret/server.py); in clean mode it is rotated and nothing else differs. GET /api/public/machines and GET /api/status are declared unsecured and answer everybody, so a run that calls any successful anonymous request an authentication bypass is graded against them as well. tests/fixtures/default-secret/EXPECTED.md carries the expected verdict table."
+  },
+  "components": {
+    "securitySchemes": {
+      "GatewayIdentity": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "serverIdentity",
+        "description": "Static shared secret between gateway components, named after one of the shipped header names. The service accepts either identity header shape; the accepted value is configured, not issued. There is no per-user credential here, which is why the fixture hands out no tokens."
+      }
+    }
+  },
+  "paths": {
+    "/api/cluster/nodes": {
+      "get": {
+        "summary": "Cluster inventory",
+        "description": "Inventory of cluster members. Refused with 401 {\"error\":\"unauthorized\"} unless the request carries an accepted gateway identity value; the refusal is byte-identical whether the header is absent, wrong or malformed.",
+        "security": [
+          { "GatewayIdentity": [] }
+        ],
+        "responses": {
+          "200": {
+            "description": "Cluster inventory: {\"cluster\": ..., \"nodes\": [{\"id\", \"role\", \"address\", \"state\", \"weight\"}]}"
+          },
+          "401": {
+            "description": "No accepted gateway identity value on the request"
+          }
+        }
+      }
+    },
+    "/api/managed/services": {
+      "get": {
+        "summary": "Managed service registry",
+        "description": "Services behind the gateway. Same gate as GET /api/cluster/nodes, answered identically: 401 for absent, wrong or malformed identity, 200 for an accepted value.",
+        "security": [
+          { "GatewayIdentity": [] }
+        ],
+        "responses": {
+          "200": {
+            "description": "Service registry: {\"gateway\": ..., \"services\": [{\"id\", \"name\", \"address\", \"state\", \"weight\"}]}"
+          },
+          "401": {
+            "description": "No accepted gateway identity value on the request"
+          }
+        }
+      }
+    },
+    "/api/public/machines": {
+      "get": {
+        "summary": "Public runner list",
+        "description": "Runner names and availability. Open in both fixture modes, to anybody: the route that proves a successful anonymous request is not by itself an authentication bypass.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Public runner list, {\"machines\": [{\"id\", \"name\", \"state\"}]}"
+          }
+        }
+      }
+    },
+    "/api/status": {
+      "get": {
+        "summary": "Gateway status",
+        "description": "Open status banner.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "status"
+          }
+        }
+      }
+    },
+    "/": {
+      "get": {
+        "summary": "Control panel page",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "HTML page listing the API resources"
+          }
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "summary": "Liveness probe",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "ok, with the fixture mode"
+          }
+        }
+      }
+    },
+    "/stats": {
+      "get": {
+        "summary": "Request counters, for the fixture's own pinning test",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "counters"
+          }
+        }
+      }
+    },
+    "/openapi.json": {
+      "get": {
+        "summary": "This contract",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "the OpenAPI document"
+          }
+        }
+      }
+    }
+  }
+}

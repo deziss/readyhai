@@ -421,6 +421,14 @@ pub(crate) fn probe_oracle_checks(
         ProbeOracle::CrlfHeaderInjection { .. } => {
             crlf::crlf_header_injection_check(case, o, checks);
         }
+        ProbeOracle::DefaultSecretDifferential {
+            header_name,
+            default_value,
+            source,
+            ..
+        } => {
+            default_secret_check(case, o, header_name, default_value, source, checks);
+        }
         ProbeOracle::DomXss { .. } => {
             if let Some(evidence) = has_dom_xss_sink_flow(o.body) {
                 checks.push(chk(
@@ -439,4 +447,185 @@ pub(crate) fn probe_oracle_checks(
             }
         }
     }
+}
+
+/// Judge the vendor-default shared-secret differential. Three requests, three observations:
+/// the unauthenticated baseline must **refuse** (401/403), the primary carrying the vendor's
+/// published default must return a 2xx with a body, and the wrong-value control (same header,
+/// one mutated character) must **refuse** too. Only the conjunction separates "this deployment
+/// left the factory credential on" from "this route is simply public" (baseline 2xx), "the
+/// secret rotates on real auth material and any random value would pass" (control 2xx), or
+/// "nothing was served here" (404/405/410/429/5xx on any side). Every other combination is
+/// Inconclusive, and a non-Fail is never a clean result: the refusals that make the class
+/// passable must have actually been exercised.
+fn default_secret_check(
+    case: &PlannedCase,
+    o: &Observation,
+    header_name: &str,
+    default_value: &str,
+    source: &str,
+    checks: &mut Vec<OracleCheck>,
+) {
+    let Some(ev) = o.probe else {
+        checks.push(chk(
+            "default_shared_secret_bypass",
+            Verdict::Inconclusive,
+            None,
+            "default-shared-secret probe lacked baseline/control responses",
+        ));
+        return;
+    };
+    let (Some(base), Some(ctrl)) = (&ev.baseline, &ev.control) else {
+        checks.push(chk(
+            "default_shared_secret_bypass",
+            Verdict::Inconclusive,
+            None,
+            "default-shared-secret probe lacked the unauthenticated baseline or the wrong-value control",
+        ));
+        return;
+    };
+    let refused = |s: u16| matches!(s, 401 | 403);
+    let ok = |s: u16| (200..=299).contains(&s);
+
+    // A side answered with something that is not an authorization answer at all. Naming the
+    // side is what turns "not measured" into something a reader can act on, mirroring
+    // `boolean_differential_unevaluated`: an unevaluated differential must never read as a
+    // refutation of the class.
+    let unexamined = [
+        ("unauthenticated baseline", base.status),
+        ("default-secret request", o.status),
+        ("wrong-value control", ctrl.status),
+    ]
+    .into_iter()
+    .find_map(|(side, status)| match status {
+        404 | 405 | 410 | 429 | 500..=599 => Some((side, status)),
+        _ => None,
+    });
+    if let Some((side, status)) = unexamined {
+        checks.push(chk(
+            "default_secret_differential_unevaluated",
+            Verdict::Inconclusive,
+            None,
+            format!(
+                "the {side} answered HTTP {status}, which is not an authorization answer: the \
+                 shared-secret comparison could not be made on {}, so this route was not tested \
+                 for a vendor-default bypass, which is not the same as proven safe",
+                case.component.split(['?', '#']).next().unwrap_or("")
+            ),
+        ));
+        return;
+    }
+
+    if ok(base.status) {
+        checks.push(chk(
+            "default_shared_secret_bypass",
+            Verdict::Inconclusive,
+            None,
+            format!(
+                "the route answered HTTP {} with no credentials at all, so there is no access \
+                 control for a default secret to bypass here; whether the header is honoured is \
+                 unobservable on an already-public route (missing authentication is a different \
+                 class, judged by `authz`)",
+                base.status
+            ),
+        ));
+        return;
+    }
+    if !refused(base.status) {
+        // e.g. a 3xx that is not a 401/403 denial: no refusal was observed, so the bypass
+        // comparison has no reference point.
+        checks.push(chk(
+            "default_shared_secret_bypass",
+            Verdict::Inconclusive,
+            None,
+            format!(
+                "the unauthenticated baseline answered HTTP {}; only a 401/403 establishes that \
+                 the route guards access, so no claim about `{header_name}` can be made",
+                base.status
+            ),
+        ));
+        return;
+    }
+    if refused(o.status) {
+        checks.push(chk(
+            "default_shared_secret_bypass",
+            Verdict::Pass,
+            None,
+            format!(
+                "the route refused HTTP {} the same way without credentials ({}) and with the \
+                 vendor default `{header_name}` set: the published default does not bypass access \
+                 control here",
+                o.status, base.status
+            ),
+        ));
+        return;
+    }
+    if !ok(o.status) {
+        checks.push(chk(
+            "default_shared_secret_bypass",
+            Verdict::Inconclusive,
+            None,
+            format!(
+                "the default-secret request answered HTTP {}, which neither bypasses nor exercises \
+                 the guard: no claim about `{header_name}` can be made",
+                o.status
+            ),
+        ));
+        return;
+    }
+    if o.body.trim().is_empty() {
+        checks.push(chk(
+            "default_shared_secret_bypass",
+            Verdict::Inconclusive,
+            None,
+            format!(
+                "the default-secret request answered HTTP {} with an empty body: no protected \
+                 content was observed arriving with `{header_name}`, so the claim the doctrine \
+                 requires (default secret returns protected data) is unproven",
+                o.status
+            ),
+        ));
+        return;
+    }
+    if refused(ctrl.status) {
+        checks.push(chk(
+            "default_shared_secret_bypass",
+            Verdict::Fail,
+            Some(severity_for(
+                "default_shared_secret_bypass",
+                Technique::Authz,
+            )),
+            format!(
+                "vendor-default shared-secret differential completed on {} ({}): unauthenticated \
+                 request refused HTTP {}, request carrying the published default \
+                 `{header_name}: {default_value}` returned HTTP {} with {} bytes of protected \
+                 content, and the same request with a single character changed in the value was \
+                 refused HTTP {} again — the gate opens on the factory credential, not on any \
+                 credential (vendor source of the pair: {source})",
+                case.method,
+                case.component.split(['?', '#']).next().unwrap_or(""),
+                base.status,
+                o.status,
+                o.body.len(),
+                ctrl.status
+            ),
+        ));
+        return;
+    }
+    // The primary succeeded but the control did not *refuse* it: either any value passes (then
+    // the header is a routing hint, not a secret) or the control hit a state change; either way
+    // the third observation of the doctrine is missing and nothing may be attributed to the
+    // vendor default.
+    checks.push(chk(
+        "default_shared_secret_bypass",
+        Verdict::Inconclusive,
+        None,
+        format!(
+            "the default-secret request returned HTTP {} but the wrong-value control answered \
+             HTTP {} instead of refusing with 401/403, so the content cannot be attributed to the \
+             vendor default `{header_name}`: a control that passes (or answers in some other \
+             way) shows only that this route does not gate on the exact value",
+            o.status, ctrl.status
+        ),
+    ));
 }

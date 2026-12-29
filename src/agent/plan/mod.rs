@@ -245,6 +245,11 @@ pub fn plan_cases_remembered_with_whitebox(
         // going silent about it (a silent absence of coverage is the defect this disclosure exists
         // to prevent). See `attacks::crlf`.
         notes.push(super::attacks::crlf::plan_note());
+        // The opposite case: a class that fits the ordinary transport exactly, so its probes are
+        // synthesized at execution time (they need three coordinated requests, which a planned
+        // case's companions provide) rather than as pre-planned rows. Disclosed here so the plan
+        // accounts for every class it will run. See `attacks::defaultsecret`.
+        notes.push(super::attacks::defaultsecret::plan_note());
         if let Some(wb) = whitebox {
             cases.extend(super::whitebox::plan_whitebox_cases_noting(
                 wb, creds, depth, &mut notes,

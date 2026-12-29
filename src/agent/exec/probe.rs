@@ -40,6 +40,39 @@ fn send_companion(
     })
 }
 
+/// Send a companion request whose **request headers** differ from the primary case's, everything
+/// else identical.
+///
+/// [`send_companion`] varies the payload only, which is the right shape for every payload-driven
+/// oracle and the wrong one for a header-driven class: the thing under test *is* a header, so the
+/// baseline (header absent) and the wrong-value control must differ in their header block and not
+/// in their body. Nothing else is re-derived — same component, same method, same transport, same
+/// budget accounting — so the three requests are comparable in the only way the judgement needs.
+/// The clone never carries the oracle: companions are evidence, never candidates for a verdict.
+fn send_companion_headers(
+    clients: &Clients,
+    target: &str,
+    host: &str,
+    budget: &mut RunBudget,
+    template: &PlannedCase,
+    headers: Vec<(String, String)>,
+    auth: &ResolvedAuth,
+) -> Result<oracle::ProbeSnapshot, String> {
+    budget.take_request(host)?;
+    let mut comp = template.clone();
+    comp.headers = headers;
+    comp.probe_oracle = None;
+    let spec = build_request(&comp, target)?;
+    let req = out_req(&spec, auth.bearer.as_ref());
+    let seen = clients.send_resolved(&req, auth)?;
+    note_creation(&template.id, &spec, &seen);
+    Ok(oracle::ProbeSnapshot {
+        status: seen.status,
+        body: seen.body,
+        latency_ms: seen.latency_ms,
+    })
+}
+
 /// Replace every callback placeholder in `spec` with a live OAST token URL.
 ///
 /// The same placeholder legitimately appears in two different encodings: raw in a body or
@@ -134,6 +167,35 @@ pub fn send_with_probe_oracle(
                 r#"{"query":"{__typename}"}"#,
                 auth,
             ) {
+                evidence.control = Some(snap);
+            }
+        }
+        Some(ProbeOracle::DefaultSecretDifferential {
+            header_name,
+            wrong_value,
+            ..
+        }) => {
+            // The three observations, in the order that cannot be influenced by the credential:
+            // first the unauthenticated baseline (case headers minus the candidate header), then
+            // the wrong-value control (same header, mutated literal). Both go through the normal
+            // transport, so k-replay can repeat the exact pair byte-for-byte. The primary request
+            // — sent by the shared path below — is the one carrying the vendor's published default.
+            let others: Vec<(String, String)> = case
+                .headers
+                .iter()
+                .filter(|(k, _)| !k.eq_ignore_ascii_case(header_name))
+                .cloned()
+                .collect();
+            if let Ok(snap) =
+                send_companion_headers(clients, target, host, budget, case, others.clone(), auth)
+            {
+                evidence.baseline = Some(snap);
+            }
+            let mut control_headers = others;
+            control_headers.push((header_name.clone(), wrong_value.clone()));
+            if let Ok(snap) =
+                send_companion_headers(clients, target, host, budget, case, control_headers, auth)
+            {
                 evidence.control = Some(snap);
             }
         }

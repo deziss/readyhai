@@ -1050,6 +1050,64 @@ pub(crate) fn agent_stages(
         );
         rep.notes.push(cout.note);
     }
+    // Vendor-default shared-secret headers: unlike CRLF this class rides the ordinary transport
+    // (the credential fits in `PlannedCase::headers`, which the request builder sanitizes and the
+    // replay rebuilds byte-identically). Its probe needs three coordinated requests, which the
+    // probe-oracle companions provide, so — like the CRLF stage — it synthesizes cases and
+    // results here, after the main execution. Pairing and TC renumbering follow the CRLF block
+    // exactly; a batch the scope or budget refused produces no rows at all (CRLF's rule: rows only
+    // for probes actually attempted) and is disclosed NOT EVALUATED in the note instead.
+    if !req.dry_run && depth != Depth::Quick && !budget.is_cancelled() && !all_non_probe_walled {
+        let mut dout = super::super::attacks::defaultsecret::run_default_secret_probes(
+            &req.target,
+            &disc,
+            depth,
+            run_scope.as_ref(),
+            &exec_opts,
+            &mut budget,
+        );
+        let carried = dout.carried;
+        let planned = dout.planned;
+        if !dout.results.is_empty() {
+            // Same three promises as the CRLF and browser_security blocks: plan/result
+            // isomorphism, case-id order, per-budget accounting of refused rows. Positional
+            // pairing: `cases[i]` produced `results[i]`.
+            let first_new_id = plan
+                .cases
+                .len()
+                .max(rep.planned_cases.len() - dropped.len())
+                + 1;
+            let cases = dout.cases;
+            for (i, mut case) in cases.into_iter().enumerate() {
+                let id = format!("TC-{:03}", first_new_id + i);
+                // `evidence_file` keeps pointing at the file the transport wrote under the
+                // case's pre-renumbering id — exactly what the CRLF block does for the ids its
+                // raw sender wrote; rewriting the path here would break the pointer.
+                case.id.clone_from(&id);
+                dout.results[i].case_id.clone_from(&id);
+                plan.cases.push(case.clone());
+                rep.planned_cases.push(case);
+            }
+            executed.extend(dout.results);
+            if let Some(a) = rep.agents.as_mut() {
+                super::super::lead::recount(a, &executed, &[]);
+            }
+        }
+        rep.stage_sources
+            .insert("default_secret".into(), "deterministic".into());
+        log(
+            &mut rep.steps,
+            "DefaultSecret",
+            "Vendor-default shared-secret headers",
+            &format!(
+                "{carried} of {planned} candidate probe(s) ran the three-request \
+                 differential"
+            ),
+            "completed",
+            Some("deterministic"),
+        );
+        rep.notes.push(dout.note);
+    }
     let drop_reason = format!(
         "dropped: the plan was truncated to {} case(s) by {limit_why}; not sent",
         limit.unwrap_or(0)
