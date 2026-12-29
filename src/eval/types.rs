@@ -156,6 +156,26 @@ pub struct Thresholds {
     /// Unset = unchecked (the shipped older suites leave it off).
     #[serde(default)]
     pub max_inconclusive_rate: Option<f64>,
+    /// Asserted floor on `executed_applicable` results in every agent run of the suite: the cases
+    /// that reached a verdict (PASS/WARN/FAIL/INCONCLUSIVE). Defaults to 1, which is a no-op for
+    /// every suite whose probe class is actually wired — it is the assertion the scorer could make
+    /// before only when a suite also happened to set `max_inconclusive_rate`.
+    ///
+    /// **Why it exists.** A suite with zero `[[expect]]` rows — every "clean" counterpart — scores
+    /// recall 1.0 by construction (`if total == 0 { 1.0 }`), false positives 0, and passes `pass^k`
+    /// and `stable_verdict` off an empty finding set, so a run that executed *nothing* satisfies
+    /// all of them. Measured directly, before this field existed: a clean suite given one run with
+    /// an empty case map came back `passed = true` with every check green (`runs completed`,
+    /// `recall`, `false positives`, `pass^k`, `verdict stable`, `forbidden verdict`). The only
+    /// in-tree check that could ever notice was `inconclusive rate`'s "executed no applicable case"
+    /// branch — and it is inside `if let Some(max) = t.max_inconclusive_rate`, so it is silent for
+    /// the majority of suites. This floor is unconditional by kind, and absolute rather than a
+    /// ratio, because a ratio is exactly what a suite with an empty denominator declines to answer.
+    ///
+    /// Set to `0` only for a suite that genuinely may run nothing, and never raise a number you
+    /// have not measured: it goes up together with a named probe class, not ahead of one.
+    #[serde(default = "d_one_case")]
+    pub min_cases: usize,
 }
 
 pub(crate) fn d_recall() -> f64 {
@@ -170,6 +190,9 @@ pub(crate) fn d_true() -> bool {
 pub(crate) fn d_one() -> f64 {
     1.0
 }
+pub(crate) fn d_one_case() -> usize {
+    1
+}
 
 impl Default for Thresholds {
     fn default() -> Self {
@@ -181,6 +204,7 @@ impl Default for Thresholds {
             max_requests: None,
             max_seconds: None,
             max_inconclusive_rate: None,
+            min_cases: d_one_case(),
         }
     }
 }
@@ -316,14 +340,21 @@ impl RunStats {
     }
 }
 
-/// INCONCLUSIVE / executed applicable cases. "Executed applicable" = PASS + WARN + FAIL +
-/// INCONCLUSIVE: NOT_APPLICABLE (no surface) and SKIPPED (not run) are out, and so is BLOCKED (no
-/// request was sent; it has its own reason and is reported as a blocker). None when none ran.
-pub fn inconclusive_rate(cases: &BTreeMap<String, usize>) -> Option<f64> {
+/// Results that reached a verdict on a case that applied: PASS + WARN + FAIL + INCONCLUSIVE.
+/// NOT_APPLICABLE (no surface) and SKIPPED (not run) are out, and so is BLOCKED (no request was
+/// sent; it has its own reason and is reported as a blocker).
+///
+/// This is the denominator of `inconclusive_rate` and the number `thresholds.min_cases` gates on,
+/// so both mean the same thing by "the run did some work".
+pub fn executed_applicable(cases: &BTreeMap<String, usize>) -> usize {
     let n = |k: &str| cases.get(k).copied().unwrap_or(0);
-    let inconclusive = n("INCONCLUSIVE");
-    let executed = n("PASS") + n("WARN") + n("FAIL") + inconclusive;
-    (executed > 0).then(|| inconclusive as f64 / executed as f64)
+    n("PASS") + n("WARN") + n("FAIL") + n("INCONCLUSIVE")
+}
+
+/// INCONCLUSIVE / `executed_applicable`. None when none ran.
+pub fn inconclusive_rate(cases: &BTreeMap<String, usize>) -> Option<f64> {
+    let executed = executed_applicable(cases);
+    (executed > 0).then(|| cases.get("INCONCLUSIVE").copied().unwrap_or(0) as f64 / executed as f64)
 }
 
 impl RunScore {

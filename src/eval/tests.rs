@@ -147,7 +147,7 @@ known_gap = true
 #[test]
 fn known_gaps_are_reported_but_never_counted_in_recall() {
     let s = gap_spec();
-    let open = score_run(&s, 1, "NO_GO", &[obs("authz", "/admin")], 0, 0.0);
+    let open = scored(&s, 1, "NO_GO", &[obs("authz", "/admin")]);
     assert_eq!(open.recall, 1.0, "the gap does not lower recall");
     assert_eq!(open.gap_missed, ["gap"]);
     assert!(open.missed.is_empty());
@@ -157,16 +157,7 @@ fn known_gaps_are_reported_but_never_counted_in_recall() {
     assert!(r.known_gaps_closed.is_empty());
 
     // once the tool finds it the report says to promote it, in every run
-    let closed = |n| {
-        score_run(
-            &s,
-            n,
-            "NO_GO",
-            &[obs("authz", "/a"), obs("slow", "/b")],
-            0,
-            0.0,
-        )
-    };
+    let closed = |n| scored(&s, n, "NO_GO", &[obs("authz", "/a"), obs("slow", "/b")]);
     let r = summarize_suite(&s, 2, vec![closed(1), closed(2)], None);
     assert_eq!(r.known_gaps_closed, ["gap"]);
     assert!(r.known_gaps_open.is_empty());
@@ -377,6 +368,17 @@ fn suite_validation_rejects_broken_files() {
     ));
 }
 
+/// A run that reported `obs` also ran cases; attach the matching evidence so suites that gate on
+/// `min_cases` (every agent suite, since the default is 1) see a run that really did work.
+fn scored(spec: &SuiteSpec, run_no: usize, verdict: &str, obs: &[Observed]) -> RunScore {
+    let statuses: Vec<&str> = obs.iter().map(|_| "PASS").collect();
+    score_run(spec, run_no, verdict, obs, 0, 0.0).with_stats(RunStats::from_statuses(
+        statuses,
+        None,
+        vec![],
+    ))
+}
+
 fn counts(v: &[(&str, usize)]) -> BTreeMap<String, usize> {
     v.iter().map(|(k, n)| (k.to_string(), *n)).collect()
 }
@@ -466,6 +468,12 @@ server = "s.py"
     .unwrap()
 }
 
+/// What a real "clean" counterpart looks like to the parser: no seeded defect to find, so it is
+/// held to forbidden verdicts instead of `[[expect]]` rows, and it carries no cases of its own.
+fn clean_agent_spec() -> SuiteSpec {
+    agent_spec("forbid_verdict = [\"NO_GO\"]")
+}
+
 fn with_rate(rate: Option<f64>, cases: &[(&str, usize)], verdict: &str) -> RunScore {
     let mut r = run(1.0, 0, verdict, 1, 1.0);
     r.inconclusive_rate = rate;
@@ -523,6 +531,189 @@ fn max_inconclusive_rate_gates_the_worst_run_and_is_off_by_default() {
         !c.ok && c.detail.contains("no applicable case"),
         "{}",
         c.detail
+    );
+}
+
+#[test]
+fn min_cases_fails_an_agent_suite_that_executed_nothing() {
+    // The hole this closes: a clean suite has no [[expect]], so recall is 1.0 by construction, false
+    // positives are 0, pass^k and stable_verdict hold on an empty finding set. Everything was green
+    // while the agent ran zero cases.
+    let s = clean_agent_spec();
+    let empty = summarize_suite(&s, 1, vec![run(1.0, 0, "GO", 12, 1.0)], None);
+    let c = check(&empty, "cases executed");
+    assert!(
+        !c.ok,
+        "a run with no cases must not pass: {:?}",
+        empty.checks
+    );
+    assert!(c.detail.contains("0 vs >= 1"), "{}", c.detail);
+    assert!(!empty.passed, "and the suite must go red with it");
+
+    // one verdicted case satisfies the default floor
+    let one = summarize_suite(
+        &s,
+        1,
+        vec![
+            run(1.0, 0, "GO", 12, 1.0).with_stats(RunStats::from_statuses(["PASS"], None, vec![])),
+        ],
+        None,
+    );
+    assert!(check(&one, "cases executed").ok, "{:?}", one.checks);
+    assert!(one.passed, "{:?}", one.checks);
+
+    // a higher floor asks for more than merely having done something
+    let mut s = clean_agent_spec();
+    s.thresholds.min_cases = 4;
+    let three = summarize_suite(
+        &s,
+        1,
+        vec![
+            run(1.0, 0, "GO", 12, 1.0).with_stats(RunStats::from_statuses(
+                ["PASS", "PASS", "FAIL"],
+                None,
+                vec![],
+            )),
+        ],
+        None,
+    );
+    let c = check(&three, "cases executed");
+    assert!(!c.ok && c.detail.contains("3 vs >= 4"), "{}", c.detail);
+
+    // the worst run governs: a hollow run cannot hide behind a busy one
+    let mixed = summarize_suite(
+        &s,
+        2,
+        vec![
+            run(1.0, 0, "GO", 12, 1.0).with_stats(RunStats::from_statuses(
+                ["PASS"; 4],
+                None,
+                vec![],
+            )),
+            run(1.0, 0, "GO", 12, 1.0).with_stats(RunStats::from_statuses(["PASS"], None, vec![])),
+        ],
+        None,
+    );
+    let c = check(&mixed, "cases executed");
+    assert!(!c.ok && c.detail.contains("worst run 1"), "{}", c.detail);
+}
+
+#[test]
+fn min_cases_counts_verdicted_cases_not_skipped_or_blocked_ones() {
+    // SKIPPED (a write the dry-run refused), BLOCKED (no request sent) and NOT_APPLICABLE (no
+    // surface) are work that reached no verdict, so they cannot lift a run over the floor.
+    let s = clean_agent_spec();
+    let r = summarize_suite(
+        &s,
+        1,
+        vec![
+            run(1.0, 0, "GO", 12, 1.0).with_stats(RunStats::from_statuses(
+                ["SKIPPED", "BLOCKED", "NOT_APPLICABLE", "BLOCKED"],
+                None,
+                vec!["auth_wall".into()],
+            )),
+        ],
+        None,
+    );
+    let c = check(&r, "cases executed");
+    assert!(!c.ok && c.detail.contains("worst run 0"), "{}", c.detail);
+    assert_eq!(
+        r.inconclusive_rate, None,
+        "and it is the same set the rate runs on"
+    );
+
+    // min_cases = 0 is the opt-out, for a suite that legitimately may plan nothing
+    let mut s = clean_agent_spec();
+    s.thresholds.min_cases = 0;
+    let off = summarize_suite(&s, 1, vec![run(1.0, 0, "GO", 12, 1.0)], None);
+    assert!(
+        off.checks.iter().all(|c| c.name != "cases executed"),
+        "{:?}",
+        off.checks
+    );
+    assert!(off.passed, "{:?}", off.checks);
+}
+
+#[test]
+fn min_cases_never_gates_a_qa_or_repo_suite() {
+    // Those executors have no cases at all (scoring gives them an empty status map), so a floor on
+    // cases would make every qa and repo suite red. The parser refuses the setting instead of
+    // letting it read as a guard that does nothing, exactly as it does for max_inconclusive_rate.
+    for kind in ["qa", "repo"] {
+        let head = format!("name = \"t\"\nkind = \"{kind}\"\n");
+        let target = if kind == "qa" {
+            "[target]\nserver = \"s.py\"\nroles = \"r.toml\"\n"
+        } else {
+            "[target]\npath = \"p\"\n"
+        };
+        let expect = if kind == "qa" {
+            "[[expect]]\nid = \"a\"\nrule = \"qa.api.bola\"\n"
+        } else {
+            "[[expect]]\nid = \"a\"\nrule = \"r\"\n"
+        };
+        let parse = |extra: &str| parse_suite(&format!("{head}{target}{extra}{expect}"), "test");
+        // unset, or set to the default, stays legal: there is nothing to assert
+        assert!(parse("").is_ok(), "{kind} without min_cases must parse");
+        assert!(
+            parse("[thresholds]\nmin_cases = 1\n").is_ok(),
+            "{kind} + 1 must parse"
+        );
+        let e = parse("[thresholds]\nmin_cases = 5\n").unwrap_err();
+        // `{:#}` walks anyhow's context chain; `to_string()` yields only the "suite t" frame.
+        let msg = format!("{e:#}");
+        assert!(
+            msg.contains("kind agent"),
+            "{kind} + 5 must be rejected, got {msg:?}"
+        );
+        // and 0, the opt-out, is not something a suite without cases may claim either
+        assert!(
+            parse("[thresholds]\nmin_cases = 0\n").is_err(),
+            "{kind} + 0"
+        );
+    }
+    // an agent suite may floor as it likes, including at 0
+    for v in [0, 1, 40] {
+        let s = agent_spec(&format!(
+            "forbid_verdict = [\"NO_GO\"]\n[thresholds]\nmin_cases = {v}\n"
+        ));
+        assert_eq!(s.thresholds.min_cases, v);
+    }
+}
+
+#[test]
+fn every_shipped_agent_suite_declares_a_case_floor() {
+    // The default of 1 is a safety net, not a claim about the suite. Each agent suite is parseable
+    // and floors its cases at 1 or more, so a probe class that silently stops emitting cases is
+    // caught by the suite that owns it rather than by someone reading a green report.
+    let opts = EvalOpts::default();
+    let suites = load_suites(&crate_root(), &opts).unwrap();
+    let mut agent = 0;
+    for s in suites.iter().filter(|s| s.kind == SuiteKind::Agent) {
+        agent += 1;
+        assert!(
+            s.thresholds.min_cases >= 1,
+            "{} floors nothing; a suite that may legitimately run nothing has to say so with an \
+             explicit 0 and a reason",
+            s.name
+        );
+        // A suite with expectations is also guarded by recall: if a probe class dies, its expected
+        // findings go missing and recall drops. Only the ones with nothing to expect are blind to
+        // that, so those must state a floor above the default rather than inherit a 1 that a single
+        // stray case would satisfy. Per-suite measurements are in the toml comments; each sits well
+        // under half of what k=2 recorded this session.
+        if s.expect.is_empty() {
+            assert!(
+                s.thresholds.min_cases >= 2,
+                "{} has no [[expect]] and so no recall signal: it must state its own case floor \
+                 (declared {})",
+                s.name,
+                s.thresholds.min_cases
+            );
+        }
+    }
+    assert!(
+        agent >= 12,
+        "expected most shipped suites to be agent suites, got {agent}"
     );
 }
 
@@ -1870,8 +2061,16 @@ fn change_checks_require_the_right_operations_planned_first_and_sent() {
     // the suite holds only when every run held
     let mut s = change_spec("");
     s.thresholds.max_false_positives = 0;
-    let mut r1 = run(1.0, 0, "NO_GO", 1, 1.0);
-    let mut r2 = run(1.0, 0, "NO_GO", 1, 1.0);
+    let mut r1 = run(1.0, 0, "NO_GO", 1, 1.0).with_stats(RunStats::from_statuses(
+        ["PASS", "PASS", "FAIL"],
+        None,
+        vec![],
+    ));
+    let mut r2 = run(1.0, 0, "NO_GO", 1, 1.0).with_stats(RunStats::from_statuses(
+        ["PASS", "PASS", "FAIL"],
+        None,
+        vec![],
+    ));
     r1.checks = change_checks(&c, &good);
     r2.checks = change_checks(&c, &cut);
     let res = summarize_suite(&s, 2, vec![r1.clone(), r2], None);

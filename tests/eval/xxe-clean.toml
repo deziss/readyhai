@@ -37,5 +37,10 @@ stable_verdict = true
 # An honest INCONCLUSIVE on the XML route is expected, not a defect: the run ships the
 # document, the listener correctly stays silent, and the class is genuinely negative. A
 # `max_inconclusive_rate` is left unset -- the number that matters here is FP 0.
+# With no expectations, the ONLY thing that can tell "nothing was found" from "nothing was run" is
+# an absolute count. Measured 14 verdicted cases per run (k=2, this session); the floor is set at
+# well under half of that, so ordinary variation cannot trip it while a probe class that stops
+# emitting cases trips it immediately.
+min_cases = 6
 max_requests = 220
 max_seconds = 120

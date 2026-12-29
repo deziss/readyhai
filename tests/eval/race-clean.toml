@@ -47,5 +47,8 @@ stable_verdict = true
 # inconclusive in thirteen cases is the measured floor - pushing it to zero would
 # require a verdict from an undecidable case, i.e. it would reward over-claiming.
 max_inconclusive_rate = 0.25
+# Measured 13 verdicted cases per run (k=2, this session); the rate above is satisfied by a run
+# that ran three cases, so the absolute count is what keeps the suite honest.
+min_cases = 6
 max_requests = 220
 max_seconds = 120

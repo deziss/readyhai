@@ -33,6 +33,7 @@ Per suite, over `k` independent runs:
 | **precision** | reported defects that were expected / (expected + false positives), per run. A defect that matches an `[[allow]]` is in neither count; a run that reported nothing scores 1.0. Reported as the mean over runs plus the worst run | reported, no gate (the false-positive limit gates) |
 | **false positives** | defects the run reported that match no `[[expect]]` and no `[[allow]]`. Reported for the worst run | <= 2 |
 | **inconclusive rate** | agent only. INCONCLUSIVE cases / executed applicable cases (PASS + WARN + FAIL + INCONCLUSIVE; NOT_APPLICABLE, SKIPPED and BLOCKED are not in it, so a run that never got past a login wall has no rate). Worst run. A run that executed nothing cannot pass this gate | `max_inconclusive_rate`, unset = unchecked (the new SPA suites set 0.25) |
+| **cases executed** | agent only. How many cases in the run reached a verdict (PASS + WARN + FAIL + INCONCLUSIVE - the same set the rate is computed over, so a run whose cases were all SKIPPED, BLOCKED or NOT_APPLICABLE scores 0). Worst run. **Always checked**: with no `[[expect]]`, recall is 1.0 by construction and FP is 0, so this is the only number that distinguishes "found nothing" from "ran nothing" | `min_cases`, default 1; `0` opts out |
 | **confidence** | agent only. The ledger's `confidence`: conclusive cases / applicable cases, in percent. Worst run. Reported, not gated | reported |
 | **pass^k** | every one of the `k` runs reached the recall threshold. One lucky run does not count | true |
 | **verdict stability** | all `k` runs ended with the same verdict (a deterministic engine must not flip) | stable |
@@ -285,9 +286,18 @@ FP-guard suites is the whole point — five of `cache`'s six routes exist only t
 and `race-clean` exists so that a single reported race would fail the build. `agent-spa-clean` and
 `race-clean` are the two rows whose recall and precision must not be read as achievement: neither has
 seeded defects, so recall 1.00 is vacuous by construction (`recall` is defined as 1.0 when there is
-nothing required to miss) — what those suites actually gate is the FP ceiling plus
-`max_inconclusive_rate`. The two SPA suites and `race-clean` also carry an inconclusive ceiling
-(<= 25%), which this table omits: measured 0%, 10% and 8%.
+nothing required to miss) — what those suites actually gate is the FP ceiling, `min_cases` and (for
+two of them) `max_inconclusive_rate`. The two SPA suites and `race-clean` also carry an inconclusive
+ceiling (<= 25%), which this table omits: measured 0%, 10% and 8%.
+
+`min_cases` exists because the ceiling is not enough: it is a *ratio*, and a suite that executed no
+applicable case has no ratio to report, so the rate check is skipped and the suite goes green on an
+empty run. Measured before the floor was added, with a clean suite given one run and no cases:
+`passed = true`, with `runs completed`, `recall`, `false positives`, `pass^k`, `verdict stable` and
+`forbidden verdict` all green. The floor is absolute for exactly that reason. Each of the five
+zero-`[[expect]]` suites states its own number, set from a k=2 run on the day it was written and left
+at well under half of what was measured (e.g. `xxe-clean`: 14 cases measured, floor 6) so ordinary
+variation cannot trip it while a probe class that stops emitting cases can.
 
 The `xxe` pair is the same measurement seen from both sides, and it is the harness's answer to its
 own weakest habit: the claim that a check "cannot be gamed". On the defect target the intake parses
@@ -420,6 +430,7 @@ stable_verdict = true
 max_requests = 300               # per run; unset = unchecked
 max_seconds = 150                # per run; unset = unchecked
 max_inconclusive_rate = 0.25     # agent only, 0..=1: INCONCLUSIVE / executed applicable cases, worst run; unset = unchecked
+min_cases = 6                      # agent only, default 1: executed applicable cases, worst run; 0 = unchecked (rejected on kind qa / repo)
 
 [[expect]]                       # one per seeded defect
 id = "idor"                      # unique within the file

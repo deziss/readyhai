@@ -18,5 +18,10 @@ min_recall = 0.85
 max_false_positives = 0
 pass_k = true
 stable_verdict = true
+# This suite expects an auth wall, so most cases are BLOCKED and only a few reach a verdict:
+# measured 6 verdicted (of 11 executed) per run, k=2, this session. The floor is 2 because the
+# point of the suite is that the agent still *tried* and reported the wall honestly -- not that it
+# planned a full campaign. A floor of 0 here would let a run that did nothing pass.
+min_cases = 2
 max_requests = 300
 max_seconds = 120

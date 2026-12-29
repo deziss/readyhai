@@ -1,6 +1,9 @@
 //! Scoring engine: matches observations against expectations and calculates precision, recall, and suite statistics.
 
-use super::types::{Allow, Check, Expect, Observed, RunScore, SuiteResult, SuiteSpec, round3};
+use super::types::{
+    Allow, Check, Expect, Observed, RunScore, SuiteKind, SuiteResult, SuiteSpec,
+    executed_applicable, round3,
+};
 use std::collections::BTreeMap;
 
 /// `*` is the only wildcard; everything else is literal and case-sensitive.
@@ -328,6 +331,29 @@ pub fn summarize_suite(
                 (Some(w), _) => format!("worst run {:.0}% vs <= {:.0}%", w * 100.0, max * 100.0),
                 (None, _) => "no run".into(),
             },
+        );
+    }
+    if spec.kind == SuiteKind::Agent && t.min_cases > 0 {
+        // An absolute floor, unlike the rate above, which a suite with nothing to rate simply
+        // declines to check. Counts `executed_applicable` (so a run whose cases were all SKIPPED
+        // or BLOCKED, i.e. nothing that reached a verdict, does not satisfy it), and takes the
+        // worst run so one hollow run cannot hide behind a good one.
+        let worst = runs
+            .iter()
+            .map(|r| executed_applicable(&r.cases))
+            .min()
+            .unwrap_or(0);
+        push(
+            "cases executed",
+            n > 0 && worst >= t.min_cases,
+            format!(
+                "worst run {worst} vs >= {} ({})",
+                t.min_cases,
+                runs.iter()
+                    .map(|r| executed_applicable(&r.cases).to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
         );
     }
     if let Some(max) = t.max_requests {
