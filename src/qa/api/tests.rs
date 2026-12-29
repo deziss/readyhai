@@ -1612,8 +1612,9 @@ fn a_1500_operation_spec_parses_plans_and_generates_within_the_time_bound() {
         "1500 ops: parse {parsed:?}, generate {generated:?}, plan {planned:?}, coverage {covered:?}, total {total:?}"
     );
     assert!(
-        total < std::time::Duration::from_secs(5),
-        "parse {parsed:?} + generate {generated:?} + plan {planned:?} + coverage {covered:?} = {total:?}"
+        total < crate::qa::timebound::bound(std::time::Duration::from_secs(5)),
+        "parse {parsed:?} + generate {generated:?} + plan {planned:?} + coverage {covered:?} = \
+         {total:?} (idle total is ~1.2s; the bound widens with machine contention)"
     );
 }
 
