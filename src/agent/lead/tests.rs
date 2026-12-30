@@ -352,6 +352,381 @@ fn the_budget_is_shared_by_risk_and_change_impact_with_caps_and_a_reserve() {
 }
 
 #[test]
+fn a_starved_area_is_lifted_to_one_step_and_one_request() {
+    // The shapes measured by `measure_area_grants_under_eval_recipe` on
+    // tests/fixtures/cve-2021-43798: three live areas have cases, the weighted split of a
+    // 3-step budget starves the lightest two.
+    let cve = [
+        AreaNeed {
+            area: Area::Auth,
+            weight: 18,
+            cases: 3,
+            requests: 18,
+        },
+        AreaNeed {
+            area: Area::Contract,
+            weight: 81,
+            cases: 20,
+            requests: 314,
+        },
+        AreaNeed {
+            area: Area::State,
+            weight: 12,
+            cases: 1,
+            requests: 9,
+        },
+        AreaNeed {
+            area: Area::Ui,
+            weight: 29,
+            cases: 11,
+            requests: 193,
+        },
+    ];
+    let avail = |steps| Available {
+        steps,
+        requests: 565,
+        wall: Duration::from_secs(300),
+        llm_calls: 17,
+    };
+    // Split alone: auth 0, contract 2, state 0, ui 1. The lift pays auth from contract (the
+    // richest donor), and ui is already up, so it keeps its step; state, last in line, stays 0 on
+    // a 3-step budget - there is nothing spare for it, and a lift never borrows a donor dry.
+    let g = allocate(&cve, &avail(3), 84, 4);
+    assert_eq!(
+        g.iter().map(|g| g.steps).collect::<Vec<_>>(),
+        [1, 1, 0, 1],
+        "the heaviest starved areas are lifted to one step"
+    );
+    assert_eq!(
+        g.iter().map(|g| g.steps).sum::<usize>(),
+        3,
+        "the lift moves steps, it does not invent them"
+    );
+    // At 5 the split alone gives 1 / 3 / 0 / 1: only state is starved, contract donates its
+    // spare step, and every live area runs at least one case.
+    let g = allocate(&cve, &avail(5), 84, 4);
+    assert_eq!(g.iter().map(|g| g.steps).collect::<Vec<_>>(), [1, 2, 1, 1]);
+    // Every grant fits inside what each area can use.
+    for (grant, need) in g.iter().zip(&cve) {
+        assert!(
+            grant.steps <= need.cases,
+            "{:?} for {}",
+            grant,
+            need.area.as_str()
+        );
+    }
+    // Requests: the pool of 565 - 84 = 481 covers the demand of 534 only after caps, and no area
+    // is starved by the split, so nothing moves and every cap binds as before.
+    assert_eq!(
+        g.iter().map(|g| g.requests).collect::<Vec<_>>(),
+        [18, 314, 9, 140],
+        "a split with no starvation is returned untouched"
+    );
+
+    // Steps are taken only from areas that have several: a heavy area capped to its single case
+    // is never itself drained to pay for a lighter starved area.
+    let donors = [
+        AreaNeed {
+            area: Area::Auth,
+            weight: 95,
+            cases: 1,
+            requests: 50,
+        },
+        AreaNeed {
+            area: Area::Contract,
+            weight: 90,
+            cases: 10,
+            requests: 50,
+        },
+        AreaNeed {
+            area: Area::State,
+            weight: 5,
+            cases: 1,
+            requests: 50,
+        },
+        AreaNeed {
+            area: Area::Ui,
+            weight: 1,
+            cases: 1,
+            requests: 50,
+        },
+    ];
+    let g = allocate(
+        &donors,
+        &Available {
+            steps: 4,
+            requests: 1000,
+            wall: Duration::from_secs(300),
+            llm_calls: 4,
+        },
+        0,
+        1,
+    );
+    // The split hands out 1 / 2 / 1 / 0: the 0 is Ui, and it is paid for out of Contract's
+    // spare step - Auth's one step belongs to Auth.
+    assert_eq!(
+        g.iter().map(|g| g.steps).collect::<Vec<_>>(),
+        [1, 1, 1, 1],
+        "a one-step area is not a donor"
+    );
+    assert_eq!(g.iter().map(|g| g.steps).sum::<usize>(), 4);
+}
+
+#[test]
+fn the_floor_stops_at_each_area_cap_and_never_lifts_an_empty_area() {
+    let needs = [
+        AreaNeed {
+            area: Area::Auth,
+            weight: 50,
+            cases: 5,
+            requests: 50,
+        },
+        AreaNeed {
+            // weight 0 and no cases: nothing to lift - a share is not owed to an empty area
+            area: Area::Contract,
+            weight: 0,
+            cases: 0,
+            requests: 0,
+        },
+        AreaNeed {
+            // one case, heavy demand: steps cap at 1, requests cap at demand
+            area: Area::State,
+            weight: 1,
+            cases: 1,
+            requests: 9,
+        },
+    ];
+    let avail = Available {
+        steps: 5,
+        requests: 60,
+        wall: Duration::from_secs(120),
+        llm_calls: 4,
+    };
+    let g = allocate(&needs, &avail, 0, 1);
+    assert_eq!(
+        g.iter().map(|g| g.steps).collect::<Vec<_>>(),
+        [4, 0, 1],
+        "the empty area gets nothing; the one-case area is capped at its case"
+    );
+    assert_eq!(
+        g.iter().map(|g| g.requests).collect::<Vec<_>>(),
+        [50, 0, 9],
+        "requests stop at demand; the rest stays unspent"
+    );
+    // A 1-step budget and no donor with a unit to spare: no lift is possible and the split stands.
+    let tight = Available { steps: 1, ..avail };
+    let g = allocate(&needs, &tight, 0, 1);
+    assert_eq!(g.iter().map(|g| g.steps).collect::<Vec<_>>(), [1, 0, 0]);
+}
+
+#[test]
+fn the_floor_is_deterministic_and_keeps_totals_within_the_budget() {
+    // Shapes measured on the shipped eval fixtures (weights, cases, demand from the harness row).
+    let sets: Vec<(&str, Vec<AreaNeed>, Available, usize)> = vec![
+        (
+            "graphql-eval",
+            vec![
+                AreaNeed {
+                    area: Area::Auth,
+                    weight: 28,
+                    cases: 8,
+                    requests: 24,
+                },
+                AreaNeed {
+                    area: Area::Contract,
+                    weight: 263,
+                    cases: 46,
+                    requests: 92,
+                },
+                AreaNeed {
+                    area: Area::State,
+                    weight: 12,
+                    cases: 1,
+                    requests: 9,
+                },
+                AreaNeed {
+                    area: Area::Ui,
+                    weight: 1,
+                    cases: 1,
+                    requests: 21,
+                },
+            ],
+            Available {
+                steps: 60,
+                requests: 468,
+                wall: Duration::from_secs(300),
+                llm_calls: 17,
+            },
+            70,
+        ),
+        (
+            "cve-ms3",
+            vec![
+                AreaNeed {
+                    area: Area::Auth,
+                    weight: 18,
+                    cases: 3,
+                    requests: 18,
+                },
+                AreaNeed {
+                    area: Area::Contract,
+                    weight: 81,
+                    cases: 20,
+                    requests: 314,
+                },
+                AreaNeed {
+                    area: Area::State,
+                    weight: 12,
+                    cases: 1,
+                    requests: 9,
+                },
+                AreaNeed {
+                    area: Area::Ui,
+                    weight: 29,
+                    cases: 11,
+                    requests: 193,
+                },
+            ],
+            Available {
+                steps: 3,
+                requests: 565,
+                wall: Duration::from_secs(300),
+                llm_calls: 17,
+            },
+            84,
+        ),
+    ];
+    for (name, needs, avail, reserve) in sets {
+        let g = allocate(&needs, &avail, reserve, 4);
+        assert_eq!(
+            g,
+            allocate(&needs, &avail, reserve, 4),
+            "{name}: same inputs, same answer"
+        );
+        let steps: usize = g.iter().map(|g| g.steps).sum();
+        let requests: usize = g.iter().map(|g| g.requests).sum();
+        let llm: usize = g.iter().map(|g| g.llm_calls).sum();
+        assert!(
+            steps <= avail.steps,
+            "{name}: {steps} steps over {}",
+            avail.steps
+        );
+        assert!(
+            requests <= avail.requests - reserve,
+            "{name}: {requests} requests over {}",
+            avail.requests - reserve
+        );
+        assert!(
+            llm <= avail.llm_calls,
+            "{name}: {llm} llm calls over {}",
+            avail.llm_calls
+        );
+        for (grant, need) in g.iter().zip(&needs) {
+            assert!(
+                grant.steps <= need.cases,
+                "{name}: {grant:?} steps above {}",
+                need.cases
+            );
+            assert!(
+                grant.requests <= need.requests,
+                "{name}: {grant:?} requests above {}",
+                need.requests
+            );
+        }
+    }
+}
+
+#[test]
+fn eval_budget_grants_are_pinned_exactly() {
+    // Regression pin: the measured grants of `measure_area_grants_under_eval_recipe` at shipped
+    // eval budgets, plus the golden vector above. Neither was moved by the lift - rich budgets
+    // have no starved live area and a lift, where it acts, keeps every other number.
+    let cve_eval = [
+        AreaNeed {
+            area: Area::Auth,
+            weight: 18,
+            cases: 3,
+            requests: 18,
+        },
+        AreaNeed {
+            area: Area::Contract,
+            weight: 81,
+            cases: 20,
+            requests: 314,
+        },
+        AreaNeed {
+            area: Area::State,
+            weight: 12,
+            cases: 1,
+            requests: 9,
+        },
+        AreaNeed {
+            area: Area::Ui,
+            weight: 29,
+            cases: 11,
+            requests: 193,
+        },
+    ];
+    let avail = Available {
+        steps: 40,
+        requests: 185,
+        wall: Duration::from_secs(300),
+        llm_calls: 17,
+    };
+    let g = allocate(&cve_eval, &avail, 27, 4);
+    assert_eq!(
+        g.iter().map(|g| g.steps).collect::<Vec<_>>(),
+        [3, 20, 1, 11]
+    );
+    assert_eq!(
+        g.iter().map(|g| g.requests).collect::<Vec<_>>(),
+        [18, 96, 9, 35]
+    );
+    assert_eq!(
+        g.iter().map(|g| g.llm_calls).collect::<Vec<_>>(),
+        [2, 10, 1, 4]
+    );
+    let golden = [
+        AreaNeed {
+            area: Area::Auth,
+            weight: 8,
+            cases: 10,
+            requests: 100,
+        },
+        AreaNeed {
+            area: Area::Contract,
+            weight: 3,
+            cases: 10,
+            requests: 100,
+        },
+        AreaNeed {
+            area: Area::State,
+            weight: 1,
+            cases: 10,
+            requests: 100,
+        },
+    ];
+    let g = allocate(
+        &golden,
+        &Available {
+            steps: 100,
+            requests: 100,
+            wall: Duration::from_secs(120),
+            llm_calls: 12,
+        },
+        10,
+        1,
+    );
+    assert_eq!(
+        g.iter().map(|g| g.requests).collect::<Vec<_>>(),
+        [60, 23, 7],
+        "the golden reserve split does not move"
+    );
+    assert_eq!(g.iter().map(|g| g.steps).collect::<Vec<_>>(), [10, 10, 10]);
+    assert_eq!(g.iter().map(|g| g.llm_calls).sum::<usize>(), 12);
+}
+
+#[test]
 fn share_capped_is_exact_and_deterministic() {
     assert_eq!(
         share_capped(10, &[1, 1, 1], &[100; 3]),
