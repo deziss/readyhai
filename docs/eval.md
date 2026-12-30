@@ -162,7 +162,12 @@ binary; the claim is about the same *shipped* code, and is stated rather than le
 
 All eighteen suites pass; every gate below (`min_recall`, false-positive limit, `pass^k`,
 `verdict_stable`, expected verdict) is the harness's own, not a hand-picked number. Recall is 1.00
-mean and worst in every suite. `FP` is the worst of the two runs.
+mean and worst in every suite except `security-deep`, which is **no longer** 1.00 on this tree
+(0.917 as of the re-measurement below — it clears its own 0.85 gate, so the row still passes);
+that row is corrected in
+[security-deep recall drift (2026-12-30)](#security-deep-recall-drift-2026-12-30) and its 284-request
+figure in the table and in the debug/release list above is the v3.14.2 number, not this tree's.
+`FP` is the worst of the two runs.
 
 **The path-carried vector changed the pair's numbers, and the corpus was re-measured whole on both
 binaries afterwards**, so no number in the table below is debug-derived: `cve-2021-43798` now runs at
@@ -201,6 +206,9 @@ of those fields** (agent-api, agent-diff, agent-memory, agent-spa, agent-spa-cle
 cache, graphql, qa-api, qa-repo, race, race-clean, security-deep, whitebox-exploit, xxe, xxe-clean).
 The two that moved are the two this change is about, and the `security-deep` suite that shares the
 injection planner is among the identical sixteen -- its 284 requests and its `found`/`missed` lists
+(the accuracy of that sentence is confined to two runs of that diff and that tree; on this tree
+`security-deep` no longer reproduces either number -- see
+[security-deep recall drift (2026-12-30)](#security-deep-recall-drift-2026-12-30)) --
 reproduced exactly, because the two new cases are tagged `source = "new-class"` and
 `types/planning.rs::unvalidated_breadth` demotes that tier first when the case cap bites. The reason
 `plan/openapi.rs` had to change at all is in that function's doc comment, and it was measured rather
@@ -250,7 +258,7 @@ requests per run each) and −18 for the SPA trio above. The earlier race-pair c
 | `race-clean` | 0 | 0 | 1.00 | 64 | 6.5s | must not be `NO_GO` |
 | `qa-api` | 2 | 2 | 0.78 | 186 | 51.6s | `NoGo/Fail` stable |
 | `qa-repo` | 2 | 0 | 1.00 | static | 0.1s | none |
-| `security-deep` | 0 | 0 | 1.00 | 284 | 38.7s | `NO_GO` stable |
+| `security-deep` † | 0 | 0 | 1.00 | 284 | 38.7s | `NO_GO` stable |
 | `whitebox-exploit` | 0 | 0 | 1.00 | 72 | 7.2s | `NO_GO` stable |
 | `xxe` | 0 | 0 | 1.00 | 59 | 5.8s | `CONDITIONAL_GO` stable |
 | `xxe-clean` | 0 | 0 | 1.00 | 59 | 6.1s | must not be `NO_GO` |
@@ -295,6 +303,13 @@ runs the full `cargo test` per mutant) killed **4/4 on `src/agent/oracle/graphql
 | `ghostcat` | 0 | 0 | 1.00 | 108 | 11.7s | `CONDITIONAL_GO` (k=1, this tree) |
 | `ghostcat-clean` | 0 | 0 | 1.00 | 100 | 11.0s | must not be `NO_GO` (k=1, this tree) |
 
+† `security-deep` is the one row of this table this tree no longer reproduces: measured today it is
+recall **0.917** (11 of 12, `missed: ['business-logic-negative-qty']`), precision 1.00, 0 FP,
+**288** requests, 40.2s, `NO_GO`, still `PASS` at its `min_recall = 0.85` floor. This column set has
+no recall column (which is how the stale claim survived an edit of this table), so the row keeps the
+v3.14.2 figures and the drift, its bisect and the cap that evicts the case are stated in
+[security-deep recall drift (2026-12-30)](#security-deep-recall-drift-2026-12-30).
+
 The `ghostcat` pair was measured at `--k 1` on the tree that introduced it, not on the full-corpus
 runs above, and the rows say so. Goal side: the graded case is TC-023, `FAIL`, whose detail carries
 all three measured AJP legs -- attribute-free baseline 200/10023 B, include-of-self control
@@ -332,7 +347,9 @@ expectation. Flip the handler to decide-and-write under one lock and that same t
 
 `agent-spa` is at recall 1.00 with FP 0 here, where the published v3.9.0 run measured 0.75 and 1;
 `security-deep` costs 284 requests where it cost 259 (the CRLF differential needs both halves of
-every pair, and the plan-cap cut now removes unvalidated breadth instead of long-standing probes).
+every pair, and the plan-cap cut now removes unvalidated breadth instead of long-standing probes) —
+both of those v3.14.2 figures are superseded on this tree, which measures 288 requests at recall
+0.917, as recorded in [security-deep recall drift (2026-12-30)](#security-deep-recall-drift-2026-12-30).
 The two suites that report a false positive are at their declared ceilings, which is what they
 were tuned to: `qa-api`'s limit is 2 because the QA engine's generic heuristics (missing rate
 limit, permissive CORS) can each fire once on the fixture beyond the seeded set, and
@@ -380,6 +397,90 @@ several gates changed in between.
 Reproduce with `readyhai eval --k 2` (or `cargo test --features eval -- --ignored live_eval`).
 The comparison-focused reading — what these numbers mean against other tools — lives in
 [status-and-competition.md](status-and-competition.md).
+
+### security-deep recall drift (2026-12-30)
+
+**The `security-deep` row above (recall 1.00, 284 requests) is stale on this tree, and this tree
+measures recall 0.917 in 288 requests.** Measured today, debug build, `--k 1`,
+`readyhai eval --suite security-deep --k 1`:
+recall **0.917** (11 of 12 graded expectations), precision 1.00, **0** false positives, inconclusive
+9%, **288 requests**, 40.2s, `NO_GO`, `missed: ['business-logic-negative-qty']` (id in
+`tests/eval/security-deep.toml`, `rule = "expected_status"`, component `/api/checkout*`). Suite
+result `PASS` at rc=0: `min_recall = 0.85` is the suite's own floor and 0.917 clears it, so this is a
+*documentation* correction, not a broken gate — a passing suite is not evidence of no regression, the
+same lesson `900b154` recorded when the identical drop happened once before. A separate build of the
+untouched pre-change parent, same toml and same harness, prints 1.00 / 284 with nothing missed (next
+table), which is what makes this a regression measurement rather than a fluctuation.
+
+**Which change owns the drop, by bisect.** Two builds, one commit apart, same toml, same harness,
+`--k 1`, separate `CARGO_TARGET_DIR`s:
+
+| commit | graded recall | requests | missed | plan-cap note (kept run) |
+|---|---|---|---|---|
+| `fa9fffd` (parent) | **1.000** | **284** | — | 40 dropped: 8 boundary, 15 injection, 16 negative, 1 state_transition |
+| `8ebb0c4` `agent(bfla): vary the verb, not just the role, at Deep` | **0.917** | **279** | `business-logic-negative-qty` | 42 dropped: **10 boundary**, 15 injection, 16 negative, 1 state_transition |
+
+`8ebb0c4` is the whole of the delta. The Deep BFLA verb axis (`src/agent/attacks/auth.rs:404
+extend_bfla_verb_axis`, `BFLA_VERB_FANOUT = 2` at `auth.rs:28`) adds two `authz` cases per privileged
+target — a literal mutating verb and an `X-HTTP-Method-Override` probe — and both sides of the pair
+were confirmed present in the plan (0 such cases before, 2 after). Because the plan cap is a fixed
+count, those two additions move exactly two cases out of the kept set: the run's own cap note grows
+from 40 to 42 dropped, and the *only* class that grows inside the dropped set is `boundary` (8 → 10),
+which is where the spec-derived `qty: min violation` probe on `/api/checkout` lives. That case is
+visible as a `FAIL` on `/api/checkout` in the pre-change run and absent from the case list entirely in
+the post-change run — the graded expectation and the case that earns it, on both sides, in one diff.
+Corroboration from a sibling lane's `--k 2` log in the same shared outputs (read here, not measured
+by this lane): the same 0.917 mean and min, 288 requests, and the same single id missed, so the drop
+is not an artefact of `--k 1`. This tree at HEAD measures 288 requests rather than 279; the request
+count moved again somewhere between `8ebb0c4` and HEAD and only the endpoints were measured, so that
+interim is deliberately not attributed to a commit here.
+
+**The cap that evicts it, and the truncation.** `Depth::Deep` plans to a 100-case plan cap
+(`src/agent/plan/types.rs:81-86 max_cases`, `Depth::Deep => 100`); the cut happens at
+`src/agent/plan/mod.rs:325-335`, which sorts by `types::planning::plan_order` and then
+`cases.truncate(depth.max_cases())`. The ordered cut itself (`src/agent/pipeline/order.rs:14-21`,
+fed from `src/agent/pipeline/stages.rs:719-731` with `budget.max_steps()`) is a *second*, larger cap:
+`max_steps = 120` for this suite, `min`'ed with the request-derived limit at `order.rs:14`. Why a
+spec-declared expectation can fall out of a plan the spec itself describes: the cap is a flat count
+over all composed cases, and `plan_order` (`src/agent/types/planning.rs:312-364`) is a total order
+with no notion of "the benchmark declares this one". `case_priority`
+(`src/agent/types/planning.rs:272-300`) puts `authz` and `injection` in class 0 and everything that is
+neither — the `boundary` family, which contains the spec-derived `qty: min violation` probe — in class
+1 or 4, all of it keyed on the case's *technique string*, never on the fixture's `[[expect]]` list. So
+when the plan overshoots 100, the sort is decided by class and risk, ties break on the planner's
+insertion order, and a graded expectation loses its slot to a newly-added `authz` probe that nobody
+declared as required coverage. `unvalidated_breadth` (`planning.rs:376-384`) exists precisely to stop
+new probes from buying slots with benchmarked coverage, but it only demotes cases whose `source` is
+`attack-data` or `new-class` — two literals set by the injection emitter — so built-in cases from
+another module, including both the verb axis and the `qty` probe, are invisible to it. Both sides of
+the bisect ran *with* the cap binding (40 and 42 cases dropped, a note the run itself prints), so this
+is not a new cap or a lowered budget: it is one more eviction candidate entering an already-binding cut.
+
+### Options measured, and what would actually fix it
+
+* **B — raise `max_steps`: measured, it does not help.** Same toml, copied out of the repo to
+  `max_steps = 240`, this tree, `--k 1`: recall **0.917**, **315 requests** (+27, 48.3s), rc=0, same
+  single miss. `max_steps` is not where the case dies — the plan cut is the Deep *plan* cap of 100 at
+  `plan/mod.rs:325`, and it binds long before the step budget. Changing the knob costs requests and
+  buys nothing, which is the evidence that the fix belongs in the ordering, not in the budget.
+* **C — the knob that would protect it, named, not implemented.** There is no such knob today: the
+  ordering already has the primitives (`PlannedCase::regression_of` → tier 1, `history_priority` →
+  tier 3, `source == "directives"` → class 0, and `has_priority_signal()` at
+  `planning.rs:254-260` which exempts a case from the breadth demotion), but every one of them is fed
+  by *runtime* intel — the vulnerability database, agent memory, a diff, an operator directive — and
+  none by the evaluation spec. The `[[expect]]` list is read only at *grading* time in `src/eval/`, so
+  the planner cannot see it. The honest options are each a behaviour change and deliberately not made
+  here: (i) extend `unvalidated_breadth` from a two-literal *source-string* predicate to a
+  "built-in case newly added or newly expanded at this depth" predicate — the doc comment at
+  `planning.rs:366-375` already argues this is what the rule *means*, and this is the second time the
+  source-string version has been bypassed by a probe written in Rust; (ii) add a plan-time
+  pin/protect field on `PlannedCase` set from a required-coverage list, which for eval runs needs the
+  expectation set plumbed from `src/eval` into planning — the cost is production behaviour and plan
+  stability for every suite, since a pin that never expires can also starve a real engagement's diff
+  coverage; (iii) cheapest and least general, give `boundary` the same class-0 treatment as `authz`
+  and `injection` — which shifts every suite's cut and needs its own corpus measurement first.
+* What this commit does is publish the number. The fixture, the expectation, the caps and the planner
+  are untouched by design: the drop is real, reproducible, and now visible where it will be re-measured.
 
 ### Isolation
 
