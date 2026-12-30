@@ -149,7 +149,7 @@ applied for the measurement and reverted (`md5sum` confirmed afterwards):
 
 The whole shipped corpus (`tests/eval/*.toml`, 26 suites) was re-run in one session on the merged
 tree at `33d5425` (v3.14.2 + Ghostcat + the A1 oracle fix + GraphQL field-authority batching + the
-verb-axis eviction fix), debug binary, `--k 1`, ceiling 300 requests. **26/26 rc=0**, every suite at
+verb-axis eviction fix), debug binary, `--k 1`, each suite under a 300 s wall-clock kill ceiling (request budgets are the suites' own `max_requests`). **26/26 rc=0** — a recorded `rc=0` line for each of the 26 suites in the harness log (`agent-api` was dropped from the batch script by a rewrite and is recorded separately in the same log, run through the same fixture-port lock), every suite at
 recall 1.00 with FP 0 except the two declared ceilings it was tuned to: `qa-api` at its limit of 2
 (precision 0.78, `worst run 2 vs <= 2`) and `agent-spa-clean` at its cap of 1. Summed requests
 **2,988**. `security-deep` is back to 12 of 12 (293 requests) on the first run after the drift was
@@ -184,6 +184,42 @@ as the published v3.14.2 release-build pair and is not restated here.
 | `whitebox-exploit` | 1.00 | 0 | 1.00 | 78 | `NO_GO` |
 | `xxe` | 1.00 | 0 | 1.00 | 65 | `CONDITIONAL_GO` |
 | `xxe-clean` | 1.00 | 0 | 1.00 | 65 | `CONDITIONAL_GO`, `NO_GO` not reached |
+
+
+**The same corpus at `--k 2` (26 suites, 52 runs, same tree and binary, same session): 26/26 rc=0,
+recall 1.00 in EVERY run of EVERY suite, FP at the same declared ceilings.** pass^k held everywhere,
+so the k=1 row above is not a lucky single run; summed requests 5,976 (the per-suite sums below are
+over each suite's two runs; the two heaviest suites ran last under the identical locks).
+
+| Suite | worst-run recall | FP (worst) | requests (2 runs) |
+|---|---|---|---|
+| `agent-api` | 1.00 | 0 | 376 |
+| `agent-diff` | 1.00 | 0 | 42 |
+| `agent-memory` | 1.00 | 0 | 772 |
+| `agent-spa` | 1.00 | 0 | 258 |
+| `agent-spa-clean` | 1.00 | 1 (cap) | 206 |
+| `agent-spa-noauth` | 1.00 | 0 | 170 |
+| `bfla-verb` | 1.00 | 0 | 178 |
+| `bfla-verb-clean` | 1.00 | 0 | 178 |
+| `cache` | 1.00 | 0 | 238 |
+| `cve-2021-43798` | 1.00 | 0 | 220 |
+| `cve-2021-43798-clean` | 1.00 | 0 | 188 |
+| `default-secret` | 1.00 | 0 | 188 |
+| `default-secret-clean` | 1.00 | 0 | 140 |
+| `ghostcat` | 1.00 | 0 | 216 |
+| `ghostcat-clean` | 1.00 | 0 | 200 |
+| `graphql` | 1.00 | 0 | 380 |
+| `graphql-authority` | 1.00 | 0 | 196 |
+| `graphql-authority-clean` | 1.00 | 0 | 176 |
+| `qa-api` | 1.00 | 2 (cap) | 372 |
+| `qa-repo` | 1.00 | 0 | static |
+| `race` | 1.00 | 0 | 140 |
+| `race-clean` | 1.00 | 0 | 140 |
+| `security-deep` | 1.00 | 0 | 586 |
+| `whitebox-exploit` | 1.00 | 0 | 156 |
+| `xxe` | 1.00 | 0 | 130 |
+| `xxe-clean` | 1.00 | 0 | 130 |
+
 
 Unit gates on the same tree, same session: `cargo test --bins` **1,678 passed / 0 failed / 3
 ignored** (1,681 collected), `cargo fmt --check` clean, `cargo clippy --all-targets -- -D warnings`
