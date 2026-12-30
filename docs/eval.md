@@ -920,7 +920,7 @@ it was granted, and never inventing units) changes exactly those rows: 3 -> `1 /
 | `security-deep` (120) | 38 / 52 / 5 / 5 | 204 / 140 / 40 / 11 |
 
 Two honest notes: the shipped `tests/eval/graphql.toml` runs at `max_steps = 60`, not the 40 the
-lane brief cited (measured at what ships); and the test binary this lane started from counted 1681
-tests and counts 1686 at its end (1682 passed, 4 ignored: the harness plus three earlier ignored
-end-to-end tests), both numbers as printed by `cargo test --all-features` in the same session.
+lane brief cited (measured at what ships); and as printed by `cargo test --all-features` in the
+same session, the test binary counted 1682 tests with the harness in place (1 passed,
+1681 filtered out) and counts 1686 at the lane's end (1682 passed, 4 ignored).
 
