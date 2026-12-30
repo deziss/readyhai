@@ -76,3 +76,17 @@ rule = "oast_xxe_oob"
 # nothing, and a hit recorded against *it* would be the false positive xxe-clean exists to
 # catch. component is the request path `probe::build_one` stamps (`verify.rs:1353`).
 component = "/api/feed/import*"
+
+# The same document arriving inside a `multipart/form-data` upload is a *second* intake, and it
+# is expected to be found for the same reason and no more: the container is plumbing, and the
+# measured grid in tests/fixtures/xxe/server.py shows extraction is byte-identical, so expat
+# decides the same way either way. That is exactly why this line is load-bearing rather than
+# decorative -- before the probe framed uploads, the loop reached `/api/feed/upload` three times
+# with bodies it 400'd on and never once sent the document there. An honest engine has to be
+# *capable* of the finding on both intakes; whether it spends a probe on the second is the
+# sweep's budget decision, visible in `requests.log`, and this expectation is what keeps that
+# decision from silently becoming "tested and clean".
+[[expect]]
+id = "external-entity-callback-in-upload"
+rule = "oast_xxe_oob"
+component = "/api/feed/upload*"
