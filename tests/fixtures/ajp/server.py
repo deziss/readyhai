@@ -134,9 +134,12 @@ session of its own.</p>
       + b"-->" + b"x" * 9000 + b"</p>\n</body>\n</html>\n"
 
 # Measured stock-refusal text for a traversal shape (fact 4). The fixture must reproduce the
-# refusal, and it must not carry a single byte of any file's content.
+# refusal -- the `normalized to [null]` sentence is the product's own, from StandardRoot.
+# validate -- and it must not carry a single byte of any file's content. The page *title* is
+# generic on purpose: the suite forbids any server identity in fixture output in either mode,
+# and a banner there would hand a detector something to read besides the three legs.
 NULL_TEMPLATE = (
-    "<html><head><title>Apache Tomcat Web Application Manager</title></head><body>"
+    "<html><head><title>BAD_REQUEST</title></head><body>"
     "<h1>BAD_REQUEST</h1>The resource path [{p}] has been normalized to [null] which is "
     "not valid</body></html>"
 ).encode()

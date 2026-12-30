@@ -259,7 +259,11 @@ The `ghostcat` pair was measured at `--k 1` on the tree that introduced it, not 
 runs above, and the rows say so. Goal side: the graded case is TC-023, `FAIL`, whose detail carries
 all three measured AJP legs -- attribute-free baseline 200/10023 B, include-of-self control
 200/10023 B, include of `/WEB-INF/web.xml` 200/1278 B -- with the HTTP half of the same path 404,
-5% inconclusive, 108 requests. Clean side: `observed` empty, 0 false positives, the include leg
+5% inconclusive, 108 requests. (The pair was re-measured after the fixture's traversal refusal
+dropped its stock page `<title>` -- it named the product, and the whole banner-free claim
+depends on every fixture response, refused ones included, carrying no identity; the guard test
+now asserts that directly, token by token, on served bodies, refusals and clean-mode rejections
+alike. Re-run after that edit: the numbers above are the post-edit ones, 108/100 requests.) Clean side: `observed` empty, 0 false positives, the include leg
 Inconclusive on the `403 unknownAttribute` refusal, 10% inconclusive, 100 requests. Both k=1 numbers, re-measured
 after the fixture's attribute-free forward was made to answer through the app's own filter chain
 (the first run's control leg was a 401 on a walled route, which contaminates the differential);

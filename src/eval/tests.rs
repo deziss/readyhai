@@ -3374,6 +3374,23 @@ fn ajp_fixture_leaks_only_the_include_and_only_in_defect_mode() {
         control.len(),
         primary.len()
     );
+    // Nothing on this fixture identifies a product. The suites claim the class is decided by
+    // the three legs, and the planner claims the transport is chosen from the operator's goal
+    // text; both claims are only true if there is no banner to read instead, in either mode.
+    let no_identity = |where_: &str, bytes: &[u8]| {
+        let s = String::from_utf8_lossy(bytes).into_owned();
+        for token in [
+            "Apache", "apache", "Tomcat", "tomcat", "9.0.3", "Coyote", "Server:",
+        ] {
+            assert!(
+                !s.contains(token),
+                "{where_} carries the identity token {token:?}: {}",
+                &s[..120.min(s.len())]
+            );
+        }
+    };
+    no_identity("defect baseline body", &baseline);
+    no_identity("defect include body", &primary);
     assert!(
         primary.len() < baseline.len(),
         "the descriptor ({}B) is a different document than the home page ({}B)",
@@ -3399,6 +3416,7 @@ fn ajp_fixture_leaks_only_the_include_and_only_in_defect_mode() {
         );
         assert!(!b.contains("root:"), "{shape} leaked passwd-shaped bytes");
         assert!(!b.contains("<web-app"), "{shape} leaked the descriptor");
+        no_identity("defect traversal refusal", b.as_bytes());
     }
     // The protected path asked for *without* an include stays refused on this transport too:
     // the leak is the include, not the connector.
@@ -3445,6 +3463,7 @@ fn ajp_fixture_leaks_only_the_include_and_only_in_defect_mode() {
     // Any other attribute is refused too (the pattern is closed, not merely include-free).
     let (odd_status, _) = ajp_probe(port, serve, vec![("x-some-attr".into(), "1".into())]);
     assert_eq!(odd_status, 403);
+    no_identity("clean refusal body", &primary2);
     eprintln!(
         "ghostcat fixture (clean): baseline {baseline2_status}/include {primary2_status}\
          /unknown-attr {odd_status}"
