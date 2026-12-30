@@ -3,7 +3,7 @@
   "info": {
     "title": "Out-of-band XXE fixture",
     "version": "1.0.0",
-    "description": "Agent API for the xxe / xxe-clean eval suites. Two operations take input and differ by one deployment decision: /api/feed/import parses the submitted document with external-entity resolution enabled (clean mode: disabled), /api/feed/register stores a callback URL and parses nothing. See tests/fixtures/xxe/server.py for what is modelled and what is deliberately not."
+    "description": "Agent API for the xxe / xxe-clean eval suites. Three operations take input and differ by one deployment decision: /api/feed/import parses the submitted document with external-entity resolution enabled (clean mode: disabled), /api/feed/upload parses the very same document when it arrives as one field of a multipart/form-data upload, /api/feed/register stores a callback URL and parses nothing. See tests/fixtures/xxe/server.py for what is modelled and what is deliberately not."
   },
   "paths": {
     "/": {
@@ -56,6 +56,39 @@
           },
           "400": {
             "description": "The document is empty or not well-formed"
+          }
+        }
+      }
+    },
+    "/api/feed/upload": {
+      "post": {
+        "summary": "Upload an Atom feed file",
+        "description": "The same intake as /api/feed/import, reached through multipart/form-data: the single uploaded field is unwrapped and parsed by the identical parser configuration. The framing is plumbing, not a second decision.",
+        "operationId": "uploadFeed",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": ["file"],
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "The feed document"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Accepted; the element count of the uploaded document. Nothing resolved from an external entity is ever included."
+          },
+          "400": {
+            "description": "The body is not multipart, carries no single named field, or the field is empty or not well-formed"
           }
         }
       }
