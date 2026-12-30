@@ -44,8 +44,14 @@ Since 0.9.0 the trust story got its own spine: the LLM juror is advisory-only (d
 alone (104 / 88 per run), perturbing nothing else graded; the earlier corpus-wide diff that admitted
 the pair saw one other move — `xxe`'s verdict `NO_GO` → `CONDITIONAL_GO`, the `oast_xxe_oob` severity
 split, documented in [eval.md](eval.md#measured-results-2026-12-28)).
-Recall is 1.00 (mean and worst run) in all eighteen; pass^k and verdict stability hold everywhere. False positives, worst run of two: **0 in sixteen suites**,
-including all twelve gates that demand zero — `security-deep` (12 loopholes in 284 requests, 38.7s),
+Recall is 1.00 (mean and worst run) in seventeen of the eighteen as published; `security-deep` no
+longer holds 1.00 on this tree (0.917, still above its own 0.85 floor — see
+[eval.md](eval.md#security-deep-recall-drift-2026-12-30)). pass^k and verdict stability hold
+everywhere. False positives, worst run of two: **0 in sixteen suites**,
+including all twelve gates that demand zero — `security-deep` (11 of 12 loopholes in 288 requests,
+40.2s as re-measured on this tree at `--k 1`, `min_recall = 0.85` with room to spare; the v3.14.2 run
+this paragraph was written against measured 12 of 12 in 284 requests, and the one-case drift and its
+measured cause are in [eval.md](eval.md#security-deep-recall-drift-2026-12-30)),
 `whitebox-exploit` (recall 1.00 with `file:line` source linkage), `agent-diff` / `agent-spa-noauth`,
 the `graphql` suite (187 requests, `min_recall = 1.0`), the `cache` suite (98 requests,
 `min_recall = 1.0`), the `race` / `race-clean` pair (64 requests each, `race` at
