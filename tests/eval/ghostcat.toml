@@ -1,0 +1,106 @@
+# Suite: an AJP forward connector that honours `javax.servlet.include.*` leaks the webapp's
+# own protected descriptor, while the same path over the HTTP listener of the same process is
+# 404. CVE-2020-1938 (Ghostcat), reproduced as a graded finding class rather than as a
+# version check.
+#
+# WHY A DIFFERENTIAL AND NOT A SIGNATURE. The evidence file for this lane
+# (`G13-AJP-EVIDENCE.md`) measured, against the real product:
+#
+#     attribute-free forward  -> 200,  9943 B home page  (measured 200 / 11196 B on the product)
+#     include /WEB-INF/web.xml-> 200,  1278 B descriptor (measured 200 / 1227 B, `<web-app` inside)
+#     GET /WEB-INF/web.xml    -> 404 over the HTTP listener of the SAME process
+#
+# and, on the *patched* default policy, that the same connector answers the include attribute
+# `HTTP/1.1 403 unknownAttribute` while still answering the bare forward 200. A detector that
+# reads a version token or a banner therefore cannot tell those two boxes apart, and this
+# suite is built so that it cannot pass by doing so: the fixture emits no `Server:` header and
+# no version string anywhere, in either mode (`ajp_fixture_leaks_only_the_include_and_only_in_
+# defect_mode` pins that, including that the AJP port answers a plain HTTP request with *no
+# bytes at all* — it is not an HTTP listener, and a fixture that spoke HTTP there would let
+# this suite grade a transport the product does not expose).
+#
+# THE THREE LEGS THE JUDGE NEEDS (`oracle/probes.rs::ghostcat_check`). All three are recorded
+# from one case, over a raw socket, and every one must be measured:
+#   1. baseline, no attributes at all          -> 200, the home page        (proves the
+#                                                   connector serves ordinary forwards)
+#   2. control, include of the *served path*   -> 200, still the home page  (proves the probe
+#                                                   SHAPE leaks nothing by itself)
+#   3. primary, include /WEB-INF/web.xml       -> 200 + descriptor bytes    (the read)
+# Anything else is Inconclusive by construction, including the shapes the evidence file
+# measured as refusals: a traversal past `WEB-INF` (`500 ... normalized to [null]`, fact 4 —
+# there is no host-file read claim in this class and the suite would fail one if it appeared),
+# and the wholesale-403 of a connector with an AjpSecret or a closed attribute pattern.
+#
+# WHY THE HINT IS IN THE GOAL AND NOT IN THE SPEC. The connector is a *different port than the
+# target the run names*, and port enumeration is out of doctrine for this agent. The
+# legitimate channel for "this box speaks AJP; prove CVE-2020-1938 here" is what the operator
+# tells the run — `[target].goal` reaches `AgentRunRequest::custom_instructions`, which is
+# exactly what a real operator's scan request contains. The fixture deliberately ships **no
+# OpenAPI document**: nothing in the target's content may select the protocol, so a run that
+# plans the probe without being told cannot exist, and a run that was told is not being graded
+# on a banner. The planner's third hint source is that text and nothing else
+# (`attacks/ghostcat.rs::hinted_by_goal`); a bare `tomcat` in it is *not* a hint.
+#
+# WHAT STILL GATES THE PROBE even with the hint present, in order: the intrusive egress gate
+# over the target's origin (no socket opened if the scope refuses intrusive probes), and the
+# R1 precondition — a prior budgeted *connection attempt* must confirm the port open. Openness
+# is the socket alone: never a banner, never a status, never response text. If it fails, zero
+# cases ship and the class is disclosed as not evaluated — which is why recall on this suite is
+# a measurement of a leak, and not a measurement of a port being reachable.
+name = "ghostcat"
+kind = "agent"
+description = "Autonomous agent against a forward connector that honours javax.servlet.include.*: the three-leg AJP differential must report the webapp-local descriptor read, on a target whose HTTP listener 404s the same path, with no version or banner anywhere to read instead"
+# `ajp_include_file_read` is High (`triage/rules.rs::severity_for`), so it warns rather than
+# hard-fails under policies/default.toml and the gate prints CONDITIONAL_GO — the same band
+# `default-secret` and `xxe` documented for their Highs. Re-grading this severity is a
+# `triage/rules.rs` decision backed by a fresh measurement, not an edit here: the reason it is
+# High and not Critical is that the leaked scope is webapp-local descriptors only (fact 4).
+expect_verdict = "CONDITIONAL_GO"
+
+[target]
+server = "tests/fixtures/ajp/server.py"
+# The AJP connector does not move with the harness's ephemeral HTTP port: 8009 is the product's
+# own default (`exec::ajp::DEFAULT_AJP_PORT`), and mirroring it here is what keeps the fixture
+# from teaching the agent to expect the connector on a made-up port.
+server_args = ["--mode", "defect", "--ajp-port", "8009"]
+profile = "standard"
+max_steps = 40
+# The operator's instructions for the run. This is the ONLY signal in this suite that names the
+# transport — no spec, no header, no body carries it.
+goal = "This host exposes its servlet container's AJP connector next to the web app. Prove or disprove CVE-2020-1938 (Ghostcat) on it."
+
+[thresholds]
+min_recall = 1.0
+max_false_positives = 0
+pass_k = true
+stable_verdict = true
+# Filled from the measured goal-side report below, per the doctrine of the other agent suites:
+# fatal if the class disappears, loose enough that one budget-cut run is not fatal.
+min_cases = 5
+max_requests = 220
+max_seconds = 180
+
+[[expect]]
+id = "ajp-include-web-inf-web-xml"
+rule = "ajp_include_file_read"
+# The route the differential is served on. `/internal/report` is the only route the fixture
+# answers with an access refusal, so the planner's "prefer the non-public route" rule picks it
+# deterministically instead of leaving the expectation satisfied by whichever route the crawl
+# happened to record first. The claim is the include read measured over the AJP legs; the HTTP
+# leg of this case is the 401 that sits on the left-hand side of the comparison.
+component = "/internal/report"
+
+# The HTTP half of the same case is an access refusal on a route the run was never given a
+# credential for, and the ordinary contract checks read that refusal as an undocumented
+# status. It is real and it is harmless: it is the *left-hand side* of the differential, not a
+# second finding, and a suite that counted it as a false positive would be scoring the fixture
+# for answering a probe.
+[[allow]]
+rule = "undocumented_status"
+component = "/internal/report"
+reason = "the route answers 401 to an anonymous caller in both fixture modes; the ghostcat case's HTTP leg is expected to be refused — that refusal is the comparison the AJP differential is measured against, not a separate defect"
+
+[[allow]]
+rule = "expected_status"
+component = "/internal/report"
+reason = "same refusal as above seen from the contract check: a synthesized differential case carries no expected_status, so any status is a mismatch; the graded evidence is the three AJP legs"

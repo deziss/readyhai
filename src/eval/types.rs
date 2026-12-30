@@ -126,6 +126,16 @@ pub struct TargetSpec {
     /// Extra arguments for the fixture server, after `PORT LOGFILE` (e.g. `["--clean"]`).
     #[serde(default)]
     pub server_args: Vec<String>,
+    /// The operator's own instructions for the run (`AgentRunRequest::custom_instructions`).
+    ///
+    /// Suites that need a hint a *spec document* cannot carry set this: the AJP class is
+    /// hint-gated on purpose (its connector is a different port than the HTTP target), and the
+    /// legitimate channel for "this box speaks AJP / prove CVE-2020-1938 here" is what the
+    /// operator tells the run, not a banner the fixture could plant in a response. It reaches
+    /// the planner verbatim; it grants nothing by itself -- egress, budget, and the
+    /// confirmed-open-port precondition still decide whether a probe is sent.
+    #[serde(default)]
+    pub goal: Option<String>,
 }
 
 pub(crate) fn default_profile() -> String {
