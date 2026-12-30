@@ -103,6 +103,11 @@ pub enum ProbeOracle {
         wrong_value: String,
         source: String,
     },
+    /// GraphQL field-authority ordering bypass. The probe rewrites the primary case's payload to
+    /// a batch containing one opener field (F_ok) and one gated field (F_no) discovered from the
+    /// target's own introspection schema. A finding occurs when the batch returns both fields'
+    /// data non-null, proving the gated field's authority check was skipped on the second element.
+    GraphqlFieldAuthority,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

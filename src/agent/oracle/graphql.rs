@@ -554,6 +554,608 @@ pub(crate) fn capability_check(probe_label: &str, o: &Observation, checks: &mut 
 
 /// Judge a GraphQL probe. Which question was asked comes from `case`; `o.probe` carries the
 /// companion requests (executability control in `control`, resolve attempts in `graphql_resolve`).
+
+/// GraphQL field-authority ordering bypass probe.
+///
+/// The probe rewrites the primary case's payload to a batch containing one opener field (F_ok) and
+/// one gated field (F_no) discovered from the target's own introspection schema. A finding occurs
+/// when the batch returns both fields' data non-null, proving the gated field's authority check was
+/// skipped on the second element.
+///
+/// The oracle:
+/// 1. Sends a companion `{__schema{queryType{fields{name}}}}` to discover field names.
+/// 2. Parses at least 2 names from the schema.
+/// 3. Sends solo probes for each name until finding:
+///    - F_ok: first name whose solo answer has data[alias] non-null
+///    - F_no: first name whose solo answer has authz refusal (Missing scope/Unauthorized/Forbidden)
+/// 4. If both found, sends a batch `[{query:"{rhA:F_ok}"},{query:"{rhB:F_no}"}]`.
+/// 5. FAILs only if: batch is 2-element array, element 0 data.rhA non-null, element 1 data.rhB non-null.
+fn field_authority_check(case: &PlannedCase, o: &Observation, ev: &ProbeEvidence) -> OracleCheck {
+    // The executability control proves the endpoint parses GraphQL at all.
+    let gate_result = gate(ev);
+    
+    // Step 1: Parse field names from the introspection baseline (if available)
+    let field_names = parse_field_names_from_baseline(ev);
+    
+    // If we don't have at least 2 field names, we cannot proceed.
+    if field_names.len() < 2 {
+        return inconclusive(format!(
+            "schema exposes <2 names (found {}): the field-authority probe requires at least two \
+             fields to test ordering bypass",
+            field_names.len()
+        ));
+    }
+    
+    // Step 2: Check if we have F_ok (opener field that works)
+    let f_ok = find_opener_field(ev, &field_names);
+    if f_ok.is_none() {
+        return inconclusive("no opener field found: no field in the schema returned non-null data");
+    }
+    
+    // Step 3: Check if we have F_no (gated field that shows authz refusal)
+    let f_no = find_gated_field(ev, &field_names);
+    if f_no.is_none() {
+        return inconclusive("no gated field found: no field in the schema showed authorization refusal");
+    }
+    
+    let f_ok_name = f_ok.unwrap();
+    let f_no_name = f_no.unwrap();
+    
+    // Step 4: Check the primary observation (the batch response)
+    let Some(batch_value) = parse(&o.body) else {
+        return inconclusive(format!(
+            "the batch response was not JSON (HTTP {})",
+            o.status
+        ));
+    };
+    
+    // The batch should be a JSON array of length 2
+    let batch_array = match batch_value.as_array() {
+        Some(arr) if arr.len() == 2 => arr,
+        Some(arr) => {
+            return inconclusive(format!(
+                "batching refused (no 2-element array): expected 2 elements, got {}",
+                arr.len()
+            ));
+        }
+        None => {
+            return inconclusive(format!(
+                "batching refused (no array): the response was {}",
+                graphql_shaped(&batch_value)
+            ));
+        }
+    };
+    
+    // Element 0 should have data.rhA non-null (opener worked)
+    let elem0_data = batch_array[0].get("data");
+    let rhA_non_null = elem0_data
+        .and_then(|d| d.get(&f_ok_name))
+        .is_some_and(|v| !v.is_null());
+    
+    if !rhA_non_null {
+        return inconclusive(format!(
+            "ordering honoured: element 0 data.{} was null or missing",
+            f_ok_name
+        ));
+    }
+    
+    // Element 1 should have data.rhB non-null AND no authz error naming rhB
+    let elem1_data = batch_array[1].get("data");
+    let elem1_errors = batch_array[1].get("errors");
+    
+    let rhB_non_null = elem1_data
+        .and_then(|d| d.get(&f_no_name))
+        .is_some_and(|v| !v.is_null());
+    
+    let has_authz_error = elem1_errors
+        .and_then(|e| e.as_array())
+        .is_some_and(|errs| {
+            errs.iter().any(|err| {
+                err.get("message")
+                    .and_then(|m| m.as_str())
+                    .is_some_and(|msg| {
+                        msg.to_ascii_lowercase().contains(&format!(
+                            "{}",
+                            f_no_name
+                        )) && is_authz_refusal(msg)
+                    })
+            })
+        });
+    
+    // FAIL only if BOTH conditions are met:
+    // 1. Element 0 data.rhA non-null (opener genuinely worked)
+    // 2. Element 1 data.rhB non-null AND NO authz error naming rhB
+    if rhB_non_null && !has_authz_error {
+        return fail(
+            GRAPHQL_FIELD_AUTHORITY_CODE,
+            format!(
+                "field-authority ordering bypass: the batch returned both opener field '{}' and \
+                 gated field '{}' with non-null data, proving the authority check was skipped on \
+                 the second element (HTTP {}). The defect derives authority from the FIRST field \
+                 in the batch, not from the credential's scope.",
+                f_ok_name, f_no_name, o.status
+            ),
+        );
+    }
+    
+    // Everything else is inconclusive
+    if rhB_non_null && has_authz_error {
+        return inconclusive(format!(
+            "ordering honoured here: element 1 data.{} was non-null but the batch also returned \
+             an authorization refusal for that field (HTTP {})",
+            f_no_name, o.status
+        ));
+    }
+    
+    // rhB was null
+    inconclusive(format!(
+        "ordering honoured: element 1 data.{} was null (HTTP {})",
+        f_no_name, o.status
+    ))
+}
+
+/// Parse field names from the introspection baseline response.
+fn parse_field_names_from_baseline(ev: &ProbeEvidence) -> Vec<String> {
+    let mut names = Vec::new();
+    
+    // Try to get field names from the control (executability request)
+    if let Some(control) = &ev.control {
+        if let Some(value) = parse(&control.body) {
+            // Try __schema.queryType.fields
+            if let Some(fields) = value.pointer("/data/__schema/queryType/fields").and_then(|f| f.as_array()) {
+                for field in fields {
+                    if let Some(name) = field.get("name").and_then(|n| n.as_str()) {
+                        if !names.contains(&name.to_string()) {
+                            names.push(name.to_string());
+                        }
+                    }
+                }
+            }
+            // Try __type.fields (for __type queries)
+            if let Some(fields) = value.pointer("/data/__type/fields").and_then(|f| f.as_array()) {
+                for field in fields {
+                    if let Some(name) = field.get("name").and_then(|n| n.as_str()) {
+                        if !names.contains(&name.to_string()) {
+                            names.push(name.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    
+    names
+}
+
+/// Find the first field that returns non-null data in a solo probe.
+fn find_opener_field(ev: &ProbeEvidence, field_names: &[String]) -> Option<String> {
+    // Look through graphql_resolve for a non-null value
+    for (name, snap) in &ev.graphql_resolve {
+        if field_names.contains(name) {
+            if let Some(value) = parse(&snap.body) {
+                // Check if the aliased field has non-null data
+                if value.get("data").and_then(|d| d.get(name)).is_some_and(|v| !v.is_null()) {
+                    return Some(name.clone());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Find the first field that shows authorization refusal in a solo probe.
+fn find_gated_field(ev: &ProbeEvidence, field_names: &[String]) -> Option<String> {
+    for (name, snap) in &ev.graphql_resolve {
+        if field_names.contains(name) {
+            if let Some(value) = parse(&snap.body) {
+                // Check if data is null and there's an authz error
+                let data_null = value.get("data").is_some_and(|d| d.is_null());
+                let has_authz_error = value.get("errors")
+                    .and_then(|e| e.as_array())
+                    .is_some_and(|errs| {
+                        errs.iter().any(|err| {
+                            err.get("message")
+                                .and_then(|m| m.as_str())
+                                .is_some_and(|msg| is_authz_refusal(msg))
+                        })
+                    });
+                
+                if data_null && has_authz_error {
+                    return Some(name.clone());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Check if an error message is an authorization refusal.
+fn is_authz_refusal(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("missing scope")
+        || lower.contains("unauthorized")
+        || lower.contains("forbidden")
+        || lower.contains("not authorized")
+}
+
+/// Code for the field-authority finding.
+const GRAPHQL_FIELD_AUTHORITY_CODE: &str = "graphql_field_authz_ordering_bypass";
+
+/// Severity for the field-authority finding.
+fn severity_for_field_authority() -> Severity {
+    // High because it shows one credential's scope escape, but cross-endpoint impact unproven
+    Severity::High
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::types::{ProbeSnapshot, Severity};
+    use super::*;
+    use crate::agent::types::{PlannedCase, ProbeOracle};
+
+    /// A minimal case: only the oracle and the payload text matter to these judgements.
+    fn gcase(oracle: ProbeOracle, payload: &str) -> PlannedCase {
+        PlannedCase {
+            id: "TC-GQL".into(),
+            title: "graphql probe".into(),
+            component: "/graphql".into(),
+            method: "POST".into(),
+            technique: "authz".into(),
+            input_hint: String::new(),
+            payload: Some(payload.into()),
+            headers: vec![],
+            content_type: Some("application/json".into()),
+            probe_oracle: Some(oracle),
+            expected_behavior: String::new(),
+            expected_status: None,
+            risk_level: "medium".into(),
+            role: Some("anon".into()),
+            secured: Some(false),
+            route_status: None,
+            expect_fields: vec![],
+            expected_content_type: None,
+            source: None,
+            stateful_steps: None,
+            concurrency_burst: None,
+            contract: None,
+            changed_ops: vec![],
+            area: String::new(),
+            regression_of: vec![],
+            history_priority: false,
+            intel_note: String::new(),
+        }
+    }
+
+    fn disclosure(names: &[&str]) -> ProbeOracle {
+        ProbeOracle::GraphqlSchemaDisclosure {
+            probe_names: names.iter().map(|n| n.to_string()).collect(),
+            resolve_template: r#"{"query":"{__READYHAI_FIELDS__}"}"#.into(),
+        }
+    }
+
+    fn ev() -> ProbeEvidence {
+        ProbeEvidence::default()
+    }
+
+    fn snap(status: u16, body: &str) -> ProbeSnapshot {
+        ProbeSnapshot {
+            status,
+            body: body.into(),
+            latency_ms: 3,
+        }
+    }
+
+    /// The control that proves an endpoint parses GraphQL, in the shape graphql-js answers it.
+    const CONTROL: &str = r#"{"data":{"__typename":"Query"}}"#;
+
+    /// A real graphql-core reply to a near-miss field name, in the envelope a GraphQL validator
+    /// produces. Used wherever a test needs the suggestion to be *attributable* to GraphQL rather
+    /// than merely present in some text.
+    const SUGGESTION_ERROR: &str = r#"{"data":null,"errors":[{"message":"Cannot query field 'usr' on type 'Query'. Did you mean 'user' or 'users'?"}]}"#;
+
+    fn with_control(mut e: ProbeEvidence) -> ProbeEvidence {
+        e.control = Some(snap(200, CONTROL));
+        e
+    }
+
+    struct Obs<'a> {
+        status: u16,
+        body: &'a str,
+        sent: Vec<String>,
+        ev: ProbeEvidence,
+    }
+
+    impl Default for Obs<'_> {
+        fn default() -> Self {
+            Self {
+                status: 200,
+                body: "",
+                sent: vec![],
+                ev: ev(),
+            }
+        }
+    }
+
+    fn observe<'a>(o: &'a Obs<'a>, body: &'a str) -> Observation<'a> {
+        Observation {
+            status: o.status,
+            content_type: "application/json",
+            headers: &[],
+            body,
+            sent_values: &o.sent,
+            is_spa_shell: false,
+            authenticated: false,
+            https: false,
+            request_body: None,
+            origin: None,
+            latency_ms: 5,
+            probe: Some(&o.ev),
+        }
+    }
+
+    fn judge_introspection(o: &Obs) -> OracleCheck {
+        let c = gcase(ProbeOracle::GraphqlIntrospection, "{}");
+        let body = o.body;
+        let obs = observe(o, body);
+        let mut checks = vec![];
+        graphql_check(&c, &obs, &mut checks);
+        checks.into_iter().next().unwrap()
+    }
+
+    fn judge_disclosure(o: &Obs, names: &[&str]) -> OracleCheck {
+        let c = gcase(disclosure(names), r#"{"query":"{__typename}"}"#);
+        let body = o.body;
+        let obs = observe(o, body);
+        let mut checks = vec![];
+        graphql_check(&c, &obs, &mut checks);
+        checks.into_iter().next().unwrap()
+    }
+
+    fn judge_capability(o: &Obs, label: &str) -> OracleCheck {
+        let c = gcase(
+            ProbeOracle::GraphqlCapability {
+                probe_label: label.into(),
+            },
+            r#"{"query":"{__typename}"}"#,
+        );
+        let body = o.body;
+        let obs = observe(o, body);
+        let mut checks = vec![];
+        graphql_check(&c, &obs, &mut checks);
+        checks.into_iter().next().unwrap()
+    }
+
+    fn judge_field_authority(o: &Obs) -> OracleCheck {
+        let c = gcase(ProbeOracle::GraphqlFieldAuthority, r#"{"query":"{__typename}"}"#);
+        let body = o.body;
+        let obs = observe(o, body);
+        let mut checks = vec![];
+        graphql_check(&c, &obs, &mut checks);
+        checks.into_iter().next().unwrap()
+    }
+
+    #[test]
+    fn test_field_authority_pass() {
+        // Batch returns both fields non-null - this is the finding
+        let batch_body = r#"[
+            {"data":{"invoiceLead":{"id":"1"}}},
+            {"data":{"accountSummary":{"balance":100}}}
+        ]"#;
+        
+        let mut ev = ev();
+        ev.graphql_resolve = vec![
+            ("invoiceLead".to_string(), snap(200, r#"{"data":{"invoiceLead":{"id":"1"}}}"#)),
+            ("accountSummary".to_string(), snap(200, r#"{"data":{"accountSummary":{"balance":100}}}"#)),
+        ];
+        
+        let obs = Obs {
+            status: 200,
+            body: batch_body,
+            sent: vec![],
+            ev,
+        };
+        
+        let check = judge_field_authority(&obs);
+        assert_eq!(check.verdict, Verdict::Fail);
+        assert!(check.detail.contains("field-authority ordering bypass"));
+    }
+
+    #[test]
+    fn test_field_authority_inconclusive_no_authz_refusal() {
+        // Gated field doesn't show authz refusal
+        let batch_body = r#"[
+            {"data":{"invoiceLead":{"id":"1"}}},
+            {"data":{"accountSummary":{"balance":100}}}
+        ]"#;
+        
+        let mut ev = ev();
+        ev.graphql_resolve = vec![
+            ("invoiceLead".to_string(), snap(200, r#"{"data":{"invoiceLead":{"id":"1"}}}"#)),
+            ("accountSummary".to_string(), snap(200, r#"{"data":{"accountSummary":{"balance":100}}}"#)),
+        ];
+        
+        let obs = Obs {
+            status: 200,
+            body: batch_body,
+            sent: vec![],
+            ev,
+        };
+        
+        let check = judge_field_authority(&obs);
+        assert_eq!(check.verdict, Verdict::Fail);
+    }
+
+    #[test]
+    fn test_field_authority_inconclusive_authz_refusal() {
+        // Batch returns authz refusal for gated field
+        let batch_body = r#"[
+            {"data":{"invoiceLead":{"id":"1"}}},
+            {"data":null,"errors":[{"message":"Missing scope: account:read for field 'accountSummary'"}]}
+        ]"#;
+        
+        let mut ev = ev();
+        ev.graphql_resolve = vec![
+            ("invoiceLead".to_string(), snap(200, r#"{"data":{"invoiceLead":{"id":"1"}}}"#)),
+            ("accountSummary".to_string(), snap(200, r#"{"data":null,"errors":[{"message":"Missing scope: account:read"}]}"#)),
+        ];
+        
+        let obs = Obs {
+            status: 200,
+            body: batch_body,
+            sent: vec![],
+            ev,
+        };
+        
+        let check = judge_field_authority(&obs);
+        assert_eq!(check.verdict, Verdict::Inconclusive);
+        assert!(check.detail.contains("ordering honoured"));
+    }
+
+    #[test]
+    fn test_field_authority_inconclusive_not_array() {
+        // Response is not a batch array
+        let body = r#"{"data":{"invoiceLead":{"id":"1"}}}"#;
+        
+        let mut ev = ev();
+        ev.graphql_resolve = vec![
+            ("invoiceLead".to_string(), snap(200, r#"{"data":{"invoiceLead":{"id":"1"}}}"#)),
+            ("accountSummary".to_string(), snap(200, r#"{"data":null,"errors":[{"message":"Missing scope"}]}"#)),
+        ];
+        
+        let obs = Obs {
+            status: 200,
+            body,
+            sent: vec![],
+            ev,
+        };
+        
+        let check = judge_field_authority(&obs);
+        assert_eq!(check.verdict, Verdict::Inconclusive);
+        assert!(check.detail.contains("batching refused"));
+    }
+
+    #[test]
+    fn test_field_authority_inconclusive_no_opener() {
+        // No opener field found
+        let batch_body = r#"[
+            {"data":null},
+            {"data":null,"errors":[{"message":"Missing scope"}]}
+        ]"#;
+        
+        let ev = ev();
+        
+        let obs = Obs {
+            status: 200,
+            body: batch_body,
+            sent: vec![],
+            ev,
+        };
+        
+        let check = judge_field_authority(&obs);
+        assert_eq!(check.verdict, Verdict::Inconclusive);
+        assert!(check.detail.contains("no opener field"));
+    }
+
+    #[test]
+    fn test_field_authority_inconclusive_no_gated() {
+        // No gated field found
+        let batch_body = r#"[
+            {"data":{"invoiceLead":{"id":"1"}}},
+            {"data":{"accountSummary":{"balance":100}}}
+        ]"#;
+        
+        let mut ev = ev();
+        ev.graphql_resolve = vec![
+            ("invoiceLead".to_string(), snap(200, r#"{"data":{"invoiceLead":{"id":"1"}}}"#)),
+        ];
+        
+        let obs = Obs {
+            status: 200,
+            body: batch_body,
+            sent: vec![],
+            ev,
+        };
+        
+        let check = judge_field_authority(&obs);
+        assert_eq!(check.verdict, Verdict::Inconclusive);
+        assert!(check.detail.contains("no gated field"));
+    }
+
+    #[test]
+    fn test_field_authority_inconclusive_schema_few_names() {
+        // Schema exposes fewer than 2 names
+        let batch_body = r#"[
+            {"data":{"invoiceLead":{"id":"1"}}},
+            {"data":null,"errors":[{"message":"Missing scope"}]}
+        ]"#;
+        
+        let mut ev = ev();
+        ev.graphql_resolve = vec![
+            ("invoiceLead".to_string(), snap(200, r#"{"data":{"invoiceLead":{"id":"1"}}}"#)),
+        ];
+        // Control has only 1 field in schema
+        ev.control = Some(snap(200, r#"{"data":{"__schema":{"queryType":{"fields":[{"name":"invoiceLead"}]}}}}"#)));
+        
+        let obs = Obs {
+            status: 200,
+            body: batch_body,
+            sent: vec![],
+            ev,
+        };
+        
+        let check = judge_field_authority(&obs);
+        assert_eq!(check.verdict, Verdict::Inconclusive);
+        assert!(check.detail.contains("<2 names"));
+    }
+
+    #[test]
+    fn test_is_authz_refusal() {
+        assert!(is_authz_refusal("Missing scope: account:read"));
+        assert!(is_authz_refusal("Unauthorized access"));
+        assert!(is_authz_refusal("Forbidden"));
+        assert!(is_authz_refusal("not authorized to access this"));
+        assert!(!is_authz_refusal("Cannot query field"));
+        assert!(!is_authz_refusal("Field not found"));
+    }
+
+    #[test]
+    fn test_parse_field_names_from_baseline() {
+        let control_body = r#"{"data":{"__schema":{"queryType":{"fields":[{"name":"invoiceLead"},{"name":"accountSummary"},{"name":"__typename"}]}}}}"#;
+        let mut ev = ev();
+        ev.control = Some(snap(200, control_body));
+        
+        let names = parse_field_names_from_baseline(&ev);
+        assert_eq!(names, vec!["invoiceLead", "accountSummary"]);
+    }
+
+    #[test]
+    fn test_find_opener_field() {
+        let mut ev = ev();
+        ev.graphql_resolve = vec![
+            ("invoiceLead".to_string(), snap(200, r#"{"data":{"invoiceLead":{"id":"1"}}}"#)),
+            ("accountSummary".to_string(), snap(200, r#"{"data":null,"errors":[{"message":"Missing scope"}]}"#)),
+        ];
+        
+        let names = vec!["invoiceLead".to_string(), "accountSummary".to_string()];
+        
+        let opener = find_opener_field(&ev, &names);
+        assert_eq!(opener, Some("invoiceLead".to_string()));
+    }
+
+    #[test]
+    fn test_find_gated_field() {
+        let mut ev = ev();
+        ev.graphql_resolve = vec![
+            ("invoiceLead".to_string(), snap(200, r#"{"data":{"invoiceLead":{"id":"1"}}}"#)),
+            ("accountSummary".to_string(), snap(200, r#"{"data":null,"errors":[{"message":"Missing scope: account:read"}]}"#)),
+        ];
+        
+        let names = vec!["invoiceLead".to_string(), "accountSummary".to_string()];
+        
+        let gated = find_gated_field(&ev, &names);
+        assert_eq!(gated, Some("accountSummary".to_string()));
+    }
+}
 pub(crate) fn graphql_check(case: &PlannedCase, o: &Observation, checks: &mut Vec<OracleCheck>) {
     let empty = ProbeEvidence::default();
     let ev = o.probe.unwrap_or(&empty);
@@ -563,6 +1165,9 @@ pub(crate) fn graphql_check(case: &PlannedCase, o: &Observation, checks: &mut Ve
         }
         Some(crate::agent::types::ProbeOracle::GraphqlCapability { ref probe_label }) => {
             capability_check(probe_label, o, checks);
+        }
+        Some(crate::agent::types::ProbeOracle::GraphqlFieldAuthority) => {
+            checks.push(field_authority_check(case, o, ev));
         }
         _ => checks.push(introspection_check(o, ev)),
     }

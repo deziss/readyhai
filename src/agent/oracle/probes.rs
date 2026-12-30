@@ -415,7 +415,8 @@ pub(crate) fn probe_oracle_checks(
         // suggestion needs the field to resolve) do not fit this file's size convention.
         ProbeOracle::GraphqlIntrospection
         | ProbeOracle::GraphqlSchemaDisclosure { .. }
-        | ProbeOracle::GraphqlCapability { .. } => {
+        | ProbeOracle::GraphqlCapability { .. }
+        | ProbeOracle::GraphqlFieldAuthority => {
             super::graphql::graphql_check(case, o, checks);
         }
         ProbeOracle::CrlfHeaderInjection { .. } => {
