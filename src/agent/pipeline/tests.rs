@@ -3137,9 +3137,11 @@ fn measure_area_grants_under_eval_recipe() {
             // from the local file like the eval passes it),
             let mut disc = discover(&url, Some(spec_path.as_str()), 20, &mut budget);
             // and the harvested ids of the spec's collections (standard/deep plan from the spec).
-            if disc.spec.is_some() && plans_from_spec(&spec.target.profile) {
+            if let Some(harvest_spec) = disc.spec.clone()
+                && plans_from_spec(&spec.target.profile)
+            {
                 let (ids, _notes) = harvest_ids(
-                    disc.spec.as_ref().expect("just checked"),
+                    &harvest_spec,
                     &url,
                     &creds,
                     std::time::Duration::from_secs(10),
@@ -3258,7 +3260,7 @@ fn measure_area_grants_under_eval_recipe() {
                 }
             }
         }
-        for (role, _) in &spec.target.tokens {
+        for role in spec.target.tokens.keys() {
             env.unset(&crate::eval::fixture::role_env(role));
         }
     }

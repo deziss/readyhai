@@ -920,6 +920,7 @@ it was granted, and never inventing units) changes exactly those rows: 3 -> `1 /
 | `security-deep` (120) | 38 / 52 / 5 / 5 | 204 / 140 / 40 / 11 |
 
 Two honest notes: the shipped `tests/eval/graphql.toml` runs at `max_steps = 60`, not the 40 the
-lane brief cited (measured at what ships); and the 1682-test suite count this lane started from is
-1686 with the harness plus four allocator tests added.
+lane brief cited (measured at what ships); and the test binary this lane started from counted 1681
+tests and counts 1686 at its end (1682 passed, 4 ignored: the harness plus three earlier ignored
+end-to-end tests), both numbers as printed by `cargo test --all-features` in the same session.
 
