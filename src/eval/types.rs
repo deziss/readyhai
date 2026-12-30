@@ -323,7 +323,7 @@ pub fn inconclusive_rate(cases: &BTreeMap<String, usize>) -> Option<f64> {
     let n = |k: &str| cases.get(k).copied().unwrap_or(0);
     let inconclusive = n("INCONCLUSIVE");
     let executed = n("PASS") + n("WARN") + n("FAIL") + inconclusive;
-    (executed > 0).then(|| inconclusive as f64 / executed as f64)
+    (executed > 0).then_some(inconclusive as f64 / executed as f64)
 }
 
 impl RunScore {
