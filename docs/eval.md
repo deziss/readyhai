@@ -889,3 +889,37 @@ own process:
 ```bash
 EVAL_SUITES=qa-repo EVAL_K=1 cargo test -j 2 eval::tests::live_eval -- --ignored --nocapture
 ```
+
+## Ledger: per-area grants at small budgets (`src/agent/lead/alloc.rs`)
+
+`docs/plans/` does not exist in this tree, so the measurement ledger the allocation-floor lane was
+to keep is recorded here. The harness is the ignored unit test
+`measure_area_grants_under_eval_recipe` (`src/agent/pipeline/tests.rs`): it rebuilds each shipped
+suite's LLM-off plan from its fixture (recon -> directives -> plan -> `order_and_trim`) and prints
+one `MEASURE` row per area with the *real* `alloc::allocate` grants — no gate or threshold was
+edited. Numbers below are from that test on branch `share`.
+
+Before the floor, the weak area of the `cve-2021-43798` plan is starved by the weighted share
+(steps granted to auth / contract / state / ui): at `max_steps` 3 the split gives `0 / 2 / 0 / 1`
+(auth and state execute nothing) and at 5 it gives `1 / 3 / 0 / 1` (state nothing). The first budget
+at which this fixture's share starves nobody is 7 (`1 / 4 / 1 / 1`); the EXPECTED.md record of
+starvation at 3/7/16 was measured on the real Grafana product, whose area plan differs from the
+fixture's.
+
+The floor (`lift_zero_grants`: a starved area with work takes one unit from the areas granted
+several, heaviest starved first and richest donor first, never draining an area below the one step
+it was granted, and never inventing units) changes exactly those rows: 3 -> `1 / 1 / 0 / 1`, 5 ->
+`1 / 2 / 1 / 1`. Every other measured budget is bit-identical before and after — 7, 10, 16, 17, 18,
+20, 24, and the shipped eval budgets:
+
+| suite (shipped budget) | steps auth/contract/state/ui | requests |
+|---|---|---|
+| `cve-2021-43798` (40) | 3 / 20 / 1 / 11 | 18 / 96 / 9 / 35 |
+| `graphql` (60, as shipped; some notes say 40) | 8 / 46 / 1 / 1 | 24 / 92 / 9 / 21 |
+| `bfla-verb` (80, no state area) | 13 / 12 / – / 7 | 66 / 161 / – / 85 |
+| `security-deep` (120) | 38 / 52 / 5 / 5 | 204 / 140 / 40 / 11 |
+
+Two honest notes: the shipped `tests/eval/graphql.toml` runs at `max_steps = 60`, not the 40 the
+lane brief cited (measured at what ships); and the 1682-test suite count this lane started from is
+1686 with the harness plus four allocator tests added.
+
