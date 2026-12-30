@@ -2,6 +2,7 @@
 
 use super::super::triage::severity_for;
 use super::super::types::PlannedCase;
+use super::expectations::is_privileged_api_path;
 use super::signatures::{is_login_location, looks_like_secret_or_config};
 use super::types::{Observation, OracleCheck, Technique, Verdict, chk};
 
@@ -100,20 +101,78 @@ pub(crate) fn denied_check(
                     None,
                     "SPA shell served for the route; server-side authorization is not observable from the HTML shell",
                 )
+            } else if protected && forged {
+                // Checked BEFORE the authenticated arm on purpose: `exec::auth::resolve_auth` marks
+                // a forged bearer as `authenticated` too (a credential *was* attached), so a forged
+                // case reaches here with `o.authenticated == true`. A forged token answered with 2xx
+                // on a protected route is the finding itself; it must not be softened to
+                // "inconclusive". Ordering vs. `protected` is unchanged from before this fix, so a
+                // forged case on a route nothing says is protected still gets the informational
+                // Inconclusive below rather than a Critical.
+                chk(
+                    "authz",
+                    Verdict::Fail,
+                    Some(severity_for("authz", tech)),
+                    format!(
+                        "forged token accepted: HTTP {code} on a route that requires credentials"
+                    ),
+                )
+            } else if protected && o.authenticated && !is_privileged_api_path(&case.component) {
+                // `Observation::authenticated` means a credential was ATTACHED, not that the target
+                // honoured it, and nothing in this single response shows which. So the old claim
+                // ("HTTP {code} without valid credentials") was false on the run's own evidence,
+                // while "credential accepted" would be equally unproven. A 2xx to a *credentialed*
+                // request exercises neither "unauthenticated callers are denied" nor "forged callers
+                // are denied": it proves neither a bypass nor a denial. The anonymous / forged legs,
+                // if the plan has them, are the evidence for that property, not this response.
+                //
+                // The one credentialed-2xx population for which a 2xx IS the finding is
+                // function-level access control: the planner builds those cases exactly as "a
+                // deliberately under-privileged role against a route this same matcher calls
+                // privileged" (`attacks::auth::bfla_cases` uses `is_privileged_api_path` to choose
+                // them, and pins the grading in
+                // `bfla_verb_axis_grading_2xx_fails_405_is_inconclusive`). There the attached
+                // credential is expected to be *valid*, and the boundary that failed is role or
+                // ownership rather than "did a credential arrive" — so that arm keeps failing, and
+                // only routes the matcher does not call privileged become non-answers here.
+                chk(
+                    "authz",
+                    Verdict::Inconclusive,
+                    None,
+                    format!(
+                        "HTTP {code}: the request carried a credential (one was attached); its acceptance is not observable from this response alone, so a 2xx answer to a credentialed request does not exercise the property \"unauthenticated callers are denied\" and proves neither a bypass nor a denial"
+                    ),
+                )
+            } else if protected && o.authenticated {
+                // Function-level access control (BFLA): the route is one this matcher calls
+                // privileged AND a credential was attached. The planner builds exactly this shape on
+                // purpose — `attacks::auth::bfla_cases` picks routes with `is_privileged_api_path`
+                // and sends them under a non-admin role — so here the 2xx IS the finding and it stays
+                // a Critical, exactly as it was before this fix. Only the sentence changes: the
+                // request demonstrably DID carry a credential, so "without valid credentials" is as
+                // false in this arm as it was in the one above. What the response proves is narrower
+                // and is all this note claims: not one word about whether the credential is
+                // under-privileged (the oracle cannot see the token's role), because the case's own
+                // role name is included and the claim is only that the route did not refuse it.
+                let role = case
+                    .role
+                    .as_deref()
+                    .map(|r| format!(" '{}'", crate::llm::untrusted::redact_then_truncate(r, 40)))
+                    .unwrap_or_default();
+                chk(
+                    "authz",
+                    Verdict::Fail,
+                    Some(severity_for("authz", tech)),
+                    format!(
+                        "HTTP {code} on a privileged route while carrying the{role} credential: the authorization check did not refuse this caller"
+                    ),
+                )
             } else if protected {
                 chk(
                     "authz",
                     Verdict::Fail,
                     Some(severity_for("authz", tech)),
-                    if forged {
-                        format!(
-                            "forged token accepted: HTTP {code} on a route that requires credentials"
-                        )
-                    } else {
-                        format!(
-                            "HTTP {code} without valid credentials on a route that requires them"
-                        )
-                    },
+                    format!("HTTP {code} without valid credentials on a route that requires them"),
                 )
             } else {
                 chk(

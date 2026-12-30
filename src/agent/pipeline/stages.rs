@@ -1108,6 +1108,56 @@ pub(crate) fn agent_stages(
         );
         rep.notes.push(dout.note);
     }
+    // Ghostcat (CVE-2020-1938) AJP include differential: hinted (the operator spec, a discovery
+    // signal, or the operator's own instructions name the AJP side channel — the connector is a
+    // different port, and port enumeration is out of doctrine), egress-gated (intrusive=true over
+    // the target's origin before a single socket is opened) and preconditioned on a prior
+    // connection attempt confirming the port OPEN. Like the default-secret stage above it, the
+    // stage synthesizes one case (cap 1) and splices the result into the plan positionally.
+    if !req.dry_run && depth != Depth::Quick && !budget.is_cancelled() && !all_non_probe_walled {
+        let gout = super::super::attacks::ghostcat::run_ghostcat_probes(
+            &req.target,
+            &disc,
+            depth,
+            run_scope.as_ref(),
+            req.custom_instructions.as_deref(),
+            &exec_opts,
+            &mut budget,
+        );
+        if !gout.results.is_empty() {
+            let first_new_id = plan
+                .cases
+                .len()
+                .max(rep.planned_cases.len() - dropped.len())
+                + 1;
+            let mut gout_results = gout.results;
+            for (i, mut case) in gout.cases.into_iter().enumerate() {
+                let id = format!("TC-{:03}", first_new_id + i);
+                case.id.clone_from(&id);
+                gout_results[i].case_id.clone_from(&id);
+                plan.cases.push(case.clone());
+                rep.planned_cases.push(case);
+            }
+            executed.extend(gout_results);
+            if let Some(a) = rep.agents.as_mut() {
+                super::super::lead::recount(a, &executed, &[]);
+            }
+        }
+        rep.stage_sources
+            .insert("ghostcat".into(), "deterministic".into());
+        log(
+            &mut rep.steps,
+            "Ghostcat",
+            "AJP include differential (hint-gated)",
+            &format!(
+                "{} of {} planned AJP probe(s) ran the three-leg differential",
+                gout.carried, gout.planned
+            ),
+            "completed",
+            Some("deterministic"),
+        );
+        rep.notes.push(gout.note);
+    }
     let drop_reason = format!(
         "dropped: the plan was truncated to {} case(s) by {limit_why}; not sent",
         limit.unwrap_or(0)

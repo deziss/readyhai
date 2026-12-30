@@ -75,10 +75,10 @@ rule = "graphql_introspection"
 component = "/api/authority/*"
 reason = "introspection is enabled on both authority routes in both modes BY DESIGN (fixture docstring: without discoverable names the class can only be measured by hard-coding this fixture's vocabulary). Real but separately-patched, and owned by tests/eval/graphql.toml, which expects it as its own finding"
 
-# WHAT THIS SUITE CURRENTLY DOES NOT PASS, AND WHY IT IS LEFT FAILING (measured, k=1, this session)
+# WHAT THIS SUITE DID NOT PASS, AND WHY IT IS GREEN NOW (measured again post-A1)
 #
-# `forbidden verdict: must not be NO_GO, got NO_GO` and, before the allow row above was added,
-# `false positives: worst run 2 vs <= 0`. Both come from the SAME two rows of the agent's own
+# [historical, measured pre-A1] `forbidden verdict: must not be NO_GO, got NO_GO` and, before the
+# allow row above was added, `false positives: worst run 2 vs <= 0`. Both come from the SAME two rows of the agent's own
 # report: two `authz` Critical defects, "Access control bypass: POST /api/authority/graphql" and
 # ".../batched-off/graphql", with root cause "HTTP 200 without valid credentials on a route that
 # requires them". The mechanism, line by line, from shipped code this lane does not own:
@@ -117,3 +117,12 @@ reason = "introspection is enabled on both authority routes in both modes BY DES
 # from `eval --suite graphql-authority-clean`, present IDENTICALLY in the defect run (where the
 # mandated `graphql_introspection` allow absorbs them, which is the only reason the defect suite
 # scores FP 0).
+#
+# RESOLVED, MEASURED, NOT ASSUMED (k=2, this tree): A1 (`lane/a1-authenticated-2xx`, now on main)
+# changed `denied_check`'s 2xx arm to stop calling a credentialed 2xx "without valid credentials".
+# Measured after the merge, in one batch, same binary: this suite `recall 1.00, FP 0, 88 req,
+# 20 cases x 2 runs, verdict CONDITIONAL_GO stable -- rc=0`, and `forbid_verdict=["NO_GO"]` is kept
+# AS A DRIFT GUARD, not deleted: if the accepted-credential reading ever regresses, NO_GO returns
+# and this suite fails again -- which is the whole point of the assertion. The defect suite moved
+# with it as predicted (NO_GO -> CONDITIONAL_GO, 98 req, recall 1.00): its pin cited these two
+# Criticals as the ONLY reason it was NOT the class's own High/CONDITIONAL_GO answer.

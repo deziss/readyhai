@@ -400,6 +400,7 @@ pub fn judge(case: &PlannedCase, o: &Observation) -> OracleOutcome {
                 | "crlf_header_injection"
                 | "default_shared_secret_bypass"
                 | "graphql_field_authz_ordering_bypass"
+                | "ajp_include_file_read"
         )
     });
     let robustness = matches!(

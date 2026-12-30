@@ -284,6 +284,7 @@ fn agent_run_once(
         "dry_run": false,
         "thinking": false,
         "repo": repo,
+        "custom_instructions": t.goal,
         "diff_base": repo
             .as_ref()
             .filter(|_| {

@@ -45,6 +45,15 @@ pub fn severity_for(code: &str, tech: Technique) -> Severity {
         // while `authz` (Critical) rides whatever the whole route holds. Same evidence-class
         // restraint that keeps `default_shared_secret_bypass` and `oast_xxe_oob` at High.
         | "graphql_field_authz_ordering_bypass"
+        // An unauthenticated AJP include leg returned a webapp-local protected descriptor
+        // (web.xml / META-INF / class) that the bare forward and the include-of-self control
+        // did not, proven by the full three-way differential over the side channel. High, not
+        // Critical on purpose: the leaked scope is the webapp's own descriptors and config,
+        // not the host's filesystem — on the stock default servlet the traversal normalizes
+        // to null (measured), which is exactly the boundary the finding holds at. The wrong
+        // control already excludes the "endpoint leaks regardless of the probe" reading,
+        // which is all the restraint between this grade and Critical.
+        | "ajp_include_file_read"
         // Blind XXE proven only by an out-of-band callback. The judge sees the inbound callback
         // REQUEST (path + token) and can never see what the target read, so the evidence proves
         // "the parser resolved an external entity", not "internal content reached the caller" —
@@ -118,6 +127,7 @@ pub const FAILURE_CODES: &[&str] = &[
     "open_redirect",
     "crlf_header_injection",
     "default_shared_secret_bypass",
+    "ajp_include_file_read",
     "excessive_data_exposure",
     "server_error",
     "dom_xss",
@@ -267,6 +277,11 @@ cache cannot hold one user's body under another user's key.",
             "Vendor-default shared-secret header accepted for protected data",
             "OWASP API5:2023 Broken Function Level Authorization (CWE-1392 Use of Default Credentials / CWE-798 Use of Hard-coded Credentials)",
             "Change the vendor's published default to a secret generated per deployment (or disable the trust-the-header feature entirely) and treat any request carrying the factory value as unauthenticated.",
+        ),
+        "ajp_include_file_read" => (
+            "Unauthenticated AJP include returned a webapp-local protected descriptor that the HTTP transport refuses",
+            "OWASP A05:2021 Security Misconfiguration (CVE-2020-1938 Ghostcat, CWE-94/CWE-732 family)",
+            "Bind the AJP connector to localhost (or set a non-default AjpSecret) and leave the default ordering/allowedRequestAttributesPattern in place — the default policy already refuses servlet *.include* attributes; do not open the connector to untrusted hosts.",
         ),
         "excessive_data_exposure" => (
             "Sensitive credentials or PII exposed in API response",

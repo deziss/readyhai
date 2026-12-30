@@ -41,7 +41,15 @@ description = "GraphQL operation-authority differential: a caller refused a scop
 # prose. When `oracle/access.rs` learns that an accepted credential is not "without valid
 # credentials", these two Criticals disappear and THIS line must move to CONDITIONAL_GO in the same
 # change -- a failure here after that fix is the intended signal, not a regression.
-expect_verdict = "NO_GO"
+#
+# IT HAS HAPPENED, AND THIS LINE MOVED AS INSTRUCTED. `fix(oracle): an accepted credential is not
+# "no valid credentials"` landed; measured on that merged tree (`--k 2`, one locked batch, same
+# debug binary as the clean suite): `recall 1.00`, 0 FP, `CONDITIONAL_GO` both runs, 98 requests.
+# The two `authz` Criticals are gone from the report (`observed` is now the finding plus the two
+# mandated `graphql_introspection` rows), which is the proof that the pin moved because the run
+# changed and not because a gate was softened. The clean suite keeps `forbid_verdict = ["NO_GO"]`
+# as a standing guard: if that arm ever regresses, NO_GO returns and both suites fail.
+expect_verdict = "CONDITIONAL_GO"
 
 [target]
 server = "tests/fixtures/graphql/server.py"
