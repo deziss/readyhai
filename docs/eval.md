@@ -162,11 +162,13 @@ binary; the claim is about the same *shipped* code, and is stated rather than le
 
 All eighteen suites pass; every gate below (`min_recall`, false-positive limit, `pass^k`,
 `verdict_stable`, expected verdict) is the harness's own, not a hand-picked number. Recall is 1.00
-mean and worst in every suite except `security-deep`, which is **no longer** 1.00 on this tree
-(0.917 as of the re-measurement below — it clears its own 0.85 gate, so the row still passes);
-that row is corrected in
-[security-deep recall drift (2026-12-30)](#security-deep-recall-drift-2026-12-30) and its 284-request
-figure in the table and in the debug/release list above is the v3.14.2 number, not this tree's.
+mean and worst in every suite. `security-deep` briefly lost that on this tree (0.917, measured and
+bisected in
+[security-deep recall drift (2026-12-30)](#security-deep-recall-drift-2026-12-30)); the eviction is
+now fixed and resolved there with paired numbers
+(**0.917 -> 1.00, both runs of `--k 2`, same harness, same day**), at **293** requests per run rather
+than this table's v3.14.2 figure of 284 or the drift measurement's 288. The 284-request figure in the
+table and in the debug/release list above is the v3.14.2 number, not this tree's.
 `FP` is the worst of the two runs.
 
 **The path-carried vector changed the pair's numbers, and the corpus was re-measured whole on both
@@ -303,11 +305,14 @@ runs the full `cargo test` per mutant) killed **4/4 on `src/agent/oracle/graphql
 | `ghostcat` | 0 | 0 | 1.00 | 108 | 11.7s | `CONDITIONAL_GO` (k=1, this tree) |
 | `ghostcat-clean` | 0 | 0 | 1.00 | 100 | 11.0s | must not be `NO_GO` (k=1, this tree) |
 
-† `security-deep` is the one row of this table this tree no longer reproduces: measured today it is
-recall **0.917** (11 of 12, `missed: ['business-logic-negative-qty']`), precision 1.00, 0 FP,
-**288** requests, 40.2s, `NO_GO`, still `PASS` at its `min_recall = 0.85` floor. This column set has
-no recall column (which is how the stale claim survived an edit of this table), so the row keeps the
-v3.14.2 figures and the drift, its bisect and the cap that evicts the case are stated in
+† `security-deep` is the one row of this table this tree did not reproduce, and now does again:
+measured on the tree that shipped the eviction it fell to recall **0.917** (11 of 12,
+`missed: ['business-logic-negative-qty']`), precision 1.00, 0 FP, 288 requests; after the BFLA
+verb-axis cases were tagged `new-class` (2026-12-30, resolved below) the same harness on the same day
+measures recall **1.00**, 12 of 12, nothing missed, precision 1.00, **0** FP, `NO_GO`, `PASS`, at
+**293** requests per run and 39.8s at `--k 2`. This column set has no recall column (which is how the
+stale claim survived an edit of this table), so the row keeps the v3.14.2 figures; the drift, its
+bisect, the cap that evicted the case and the fix are all in
 [security-deep recall drift (2026-12-30)](#security-deep-recall-drift-2026-12-30).
 
 The `ghostcat` pair was measured at `--k 1` on the tree that introduced it, not on the full-corpus
@@ -348,8 +353,9 @@ expectation. Flip the handler to decide-and-write under one lock and that same t
 `agent-spa` is at recall 1.00 with FP 0 here, where the published v3.9.0 run measured 0.75 and 1;
 `security-deep` costs 284 requests where it cost 259 (the CRLF differential needs both halves of
 every pair, and the plan-cap cut now removes unvalidated breadth instead of long-standing probes) —
-both of those v3.14.2 figures are superseded on this tree, which measures 288 requests at recall
-0.917, as recorded in [security-deep recall drift (2026-12-30)](#security-deep-recall-drift-2026-12-30).
+both of those v3.14.2 figures are superseded on this tree, which measures **293** requests at recall
+**1.00** after the eviction below was fixed (it measured 288 at 0.917 in between), as recorded in
+[security-deep recall drift (2026-12-30)](#security-deep-recall-drift-2026-12-30).
 The two suites that report a false positive are at their declared ceilings, which is what they
 were tuned to: `qa-api`'s limit is 2 because the QA engine's generic heuristics (missing rate
 limit, permissive CORS) can each fire once on the fixture beyond the seeded set, and
@@ -399,6 +405,11 @@ The comparison-focused reading — what these numbers mean against other tools �
 [status-and-competition.md](status-and-competition.md).
 
 ### security-deep recall drift (2026-12-30)
+
+> **RESOLVED the same day — see [the resolution paragraph](#drift-resolution-2026-12-30) at the end
+> of this section.** Everything below is kept as the measurement and the bisect it came from,
+> including the two options that were deliberately *not* taken there. The tree now measures recall
+> **1.00** at `--k 2` with nothing missed; the drift text below describes the tree *before* the fix.
 
 **The `security-deep` row above (recall 1.00, 284 requests) is stale on this tree, and this tree
 measures recall 0.917 in 288 requests.** Measured today, debug build, `--k 1`,
@@ -481,6 +492,70 @@ is not a new cap or a lowered budget: it is one more eviction candidate entering
   and `injection` — which shifts every suite's cut and needs its own corpus measurement first.
 * What this commit does is publish the number. The fixture, the expectation, the caps and the planner
   are untouched by design: the drop is real, reproducible, and now visible where it will be re-measured.
+
+#### Drift resolution (2026-12-30)
+
+**Fixed by the option the source doc comment already argued for, and nothing else: the two BFLA
+mutating-verb cases are now tagged `source = "new-class"` at the emitter, so `unvalidated_breadth`
+sees them and `plan_order` demotes them.**
+
+What changed is two lines in `src/agent/attacks/auth.rs::extend_bfla_verb_axis` — each of the two
+axis cases (the literal mutating verb and the `X-HTTP-Method-Override` probe) now carries
+`Some(NEW_CLASS_CASE_SOURCE.to_string())`, set where the case is constructed, exactly as the
+injection emitter tags its NoSQL differential (`attacks/injection.rs`, and the same mechanism that
+fixed the first identical drift). No case `security-deep` grades is demoted by this: the pre-existing
+`BFLA privilege separation` role cases, the JWT tampering cases and the path/header-bypass cases are
+untagged and stay non-speculative, which the emitter test asserts directly. No cap, threshold, floor,
+fixture or `tests/eval/*.toml` expectation moved. The tagging is also correct on its own merits,
+independent of this score: the axis is a Deep-profile capability this build only just started
+shipping, and it is graded by its own suites (`bfla-verb`, `bfla-verb-clean`) — new breadth that must
+not buy its first run with coverage that already works, which is the sentence `unvalidated_breadth`'s
+doc comment has always stated.
+
+Two tests ship with it: `only_the_verb_axis_is_tagged_new_class_breadth_never_the_shipped_auth_cases`
+(the emitter tags the axis and nothing else, and a `Standard` plan — where the axis does not exist —
+carries no tag at all) and `a_tagged_bfla_verb_probe_is_cut_before_an_untagged_business_logic_case`
+(`plan_order(false)` puts the tagged probe strictly below an untagged `boundary` case, the cut sorted
+by that key keeps `/api/checkout`, and `plan_cap_note` reports the dropped probe as
+"newly shipped probe" rather than as lost coverage). Mutation-proved in this session: with the
+direct-probe tag line deleted, **both** tests go red (`left: Some("deterministic"), right:
+Some("new-class")`); restoring the line and `touch`ing the file returns both to green.
+
+Paired measurement, `--k 2`, one harness (`$RRH/eval-batch-wt.sh`), one suite per lock owner, both
+binaries built this session from the identical `dcd1c39` baseline (before) and from this branch
+(after), both debug:
+
+```
+before (main @ dcd1c39):  eval:   security-deep recall 0.92 · precision 1.00 · 0 false positive(s) · inconclusive 9% · 288 request(s) · 40.3s · NO_GO
+                          eval:   security-deep recall 0.92 · precision 1.00 · 0 false positive(s) · inconclusive 9% · 288 request(s) · 40.3s · NO_GO
+                          - PASS recall: mean 0.917 (min run 0.917) vs >= 0.85    - run 1 missed: business-logic-negative-qty
+after  (this branch):     eval:   security-deep recall 1.00 · precision 1.00 · 0 false positive(s) · inconclusive 8% · 293 request(s) · 39.8s · NO_GO
+                          eval:   security-deep recall 1.00 · precision 1.00 · 0 false positive(s) · inconclusive 8% · 293 request(s) · 39.7s · NO_GO
+                          - PASS recall: mean 1.000 (min run 1.000) vs >= 0.85    (no `missed:` line at all)
+```
+
+The graded case comes back in both runs (`found` gains `business-logic-negative-qty`, `missed` is
+empty), the case tally moves `FAIL 13 / INCONCLUSIVE 10` -> `FAIL 14 / INCONCLUSIVE 9`, which is the
+evicted case executing and answering as the fixture expects, and requests rise 288 -> 293 — the cost
+of running the case that had been silently dropped, still far under the suite's 500-request ceiling.
+
+The demotion is not a relocation of the loss, and that was measured rather than assumed. Eight
+regression suites at `--k 1` on this tree are at their baselines exactly (`bfla-verb` and
+`bfla-verb-clean` both recall **1.00**, `NO_GO` / `CONDITIONAL_GO`, 0 FP, 37 verdicted cases and 89
+requests each — i.e. the axis's *own* suites still get the axis, which is what the tagging promises:
+the demotion only bites when an unrelated plan is at its cap, and `bfla-verb`'s four-path fixture plan
+is nowhere near one), then five more (`agent-spa`, `graphql-authority`, `ghostcat`, `agent-api`,
+`qa-api`) at their baselines too, `qa-api` at recall 1.00 with its declared 2-FP ceiling. Gates on the
+final tree: `cargo test --bins` 1,681 passed / 0 failed (1,679 + the two here), `cargo fmt --check`
+clean, `cargo clippy --all-targets -- -D warnings` clean.
+
+What this fix does **not** do, stated because the section above spent two bullets refusing to do it:
+it does not touch `unvalidated_breadth`'s predicate, does not add a required-coverage pin, and does
+not promote `boundary` to class 0. The predicate remains the source-string version the last entry
+criticised, which means the *same* drift is one more built-in case away in some other module — the
+criticism stands, and option (ii) of the list above remains the durable fix. That change is a
+production planning behaviour change with corpus-wide blast radius and is still not made here.
+
 
 ### Isolation
 
