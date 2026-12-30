@@ -1108,10 +1108,11 @@ pub(crate) fn agent_stages(
         );
         rep.notes.push(dout.note);
     }
-    // Ghostcat (CVE-2020-1938) AJP include differential: hinted (the operator spec or a
-    // discovery signal names the AJP side channel — the connector is a different port, and
-    // port enumeration is out of doctrine) and egress-gated (intrusive=true over the target's
-    // origin before a single socket is opened). Like the default-secret stage above it, the
+    // Ghostcat (CVE-2020-1938) AJP include differential: hinted (the operator spec, a discovery
+    // signal, or the operator's own instructions name the AJP side channel — the connector is a
+    // different port, and port enumeration is out of doctrine), egress-gated (intrusive=true over
+    // the target's origin before a single socket is opened) and preconditioned on a prior
+    // connection attempt confirming the port OPEN. Like the default-secret stage above it, the
     // stage synthesizes one case (cap 1) and splices the result into the plan positionally.
     if !req.dry_run && depth != Depth::Quick && !budget.is_cancelled() && !all_non_probe_walled {
         let gout = super::super::attacks::ghostcat::run_ghostcat_probes(
@@ -1119,6 +1120,7 @@ pub(crate) fn agent_stages(
             &disc,
             depth,
             run_scope.as_ref(),
+            req.custom_instructions.as_deref(),
             &exec_opts,
             &mut budget,
         );

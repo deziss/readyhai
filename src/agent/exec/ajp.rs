@@ -52,9 +52,19 @@ const READ_TIMEOUT: Duration = Duration::from_secs(10);
 /// support any claim about what it contained).
 pub const RESPONSE_CAP: usize = 256 * 1024;
 
-/// Wire form of a length-prefixed string: `u16be length + utf8 bytes + 0x00`.
+/// The largest length this encoder may write into a `u16` length-prefixed field.
+const MAX_STR_FIELD: usize = 0xFFFF;
+
+/// Wire form of a length-prefixed string: `u16be length + utf8 bytes + 0x00`. A value longer
+/// than one `u16` length field can describe is rejected (empty) rather than written with a
+/// truncated length: a wrong length prefix desynchronises the whole message, and every byte
+/// after it is garbage the *product* reads as attributes (measured — the `01 05` version-byte
+/// bug failed exactly this way, by mis-reading two bytes as a length).
 fn str_field(bytes: &mut Vec<u8>, value: &str) {
     let v = value.as_bytes();
+    if v.len() > MAX_STR_FIELD {
+        return;
+    }
     bytes.extend_from_slice(&(v.len() as u16).to_be_bytes());
     bytes.extend_from_slice(v);
     bytes.push(0);
@@ -104,6 +114,11 @@ impl ForwardRequest {
             str_field(&mut inner, s);
         }
         inner.push(TERM);
+        if inner.len() > MAX_STR_FIELD {
+            // A message this big cannot carry a correct `u16` frame length; sending a
+            // truncated length would be the same desynchronising bug as above.
+            return Vec::new();
+        }
         let mut out = Vec::with_capacity(inner.len() + 3);
         out.extend_from_slice(AJP_MAGIC);
         out.extend_from_slice(&(inner.len() as u16).to_be_bytes());
@@ -241,6 +256,23 @@ pub fn send_forward(host: &str, port: u16, req: &ForwardRequest) -> AjpIo {
     }
 }
 
+/// Did the connector *accept a TCP connection*? The only openness test this lane uses.
+///
+/// It is a measurement of the socket, never an inference: it reads no bytes, so no banner,
+/// status line, or response word can satisfy it. Doctrine R1: the differential ships only when
+/// the port is confirmed open by a prior connection attempt, and "open" here means exactly one
+/// thing — `TcpStream::connect_timeout` returned Ok. A closed/refused/filtered port is `false`,
+/// the probe is dropped as *not evaluated*, and no leg is ever sent.
+pub fn connector_open(host: &str, port: u16) -> bool {
+    let Ok(mut addrs) = (host, port).to_socket_addrs() else {
+        return false;
+    };
+    let Some(addr) = addrs.next() else {
+        return false;
+    };
+    TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT).is_ok()
+}
+
 fn read_response(stream: &mut TcpStream) -> Result<Vec<u8>, String> {
     let mut buf = Vec::new();
     let mut tmp = [0u8; 8192];
@@ -286,10 +318,15 @@ fn parse_response(raw: Vec<u8>, latency_ms: u64) -> AjpIo {
             return AjpIo::Malformed("empty AJP message".into());
         }
         let first = msg[0];
-        let _ = first;
         match first {
             // 0x03 body chunk, 0x04 response headers (status + header block), 0x05 end of response.
             AJP_D_BODY => {
+                // A 2-byte chunk length needs a message at least 3 bytes long: indexing
+                // msg[1..3] without this check panics on a 1- or 2-byte body message, and the
+                // parser reads *untrusted socket bytes*.
+                if msg.len() < 3 {
+                    return AjpIo::Malformed("body message with no chunk length".into());
+                }
                 let n = u16::from_be_bytes([msg[1], msg[2]]) as usize;
                 if 3 + n > msg.len() {
                     return AjpIo::Malformed("body chunk longer than its message".into());
@@ -329,7 +366,6 @@ fn parse_response(raw: Vec<u8>, latency_ms: u64) -> AjpIo {
             AJP_D_END_RESPONSE => break,
             other => return AjpIo::Malformed(format!("unknown message type {other:#x}")),
         }
-        let _ = first;
     }
     let Some(s) = status else {
         return AjpIo::Malformed("no status line in the AJP response".into());
@@ -472,6 +508,57 @@ mod tests {
         );
     }
 
+    /// The wire bytes measured this session from the reference client itself:
+    /// `$RRH/ajp5.py forward(...)`, dumped as hex (bare = `forward("/index.jsp","/index.jsp",[])`,
+    /// include = the three measured attribute pairs, secret = one attribute + `--secret
+    /// readyhai-test`). This is the only golden that cannot drift with the test's own logic:
+    /// the expected bytes were produced by a *different implementation* (the Python client whose
+    /// output the product measurement was taken with), so encoder and test share no bug.
+    fn unhex(s: &str) -> Vec<u8> {
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap_or(0))
+            .collect()
+    }
+
+    #[test]
+    fn golden_bytes_match_the_measured_reference_client_output() {
+        let bare_expect = "123400590202000a2f696e6465782e6a737000000a2f696e6465782e6a73700000\
+            093132372e302e302e310000096c6f63616c686f73740000096c6f63616c686f7374001f490000010\
+            004486f73740000096c6f63616c686f737400ff";
+        assert_eq!(bare().encode(), unhex(bare_expect));
+
+        let inc_expect = "123400ea0202000a2f696e6465782e6a737000000a2f696e6465782e6a73700000\
+            093132372e302e302e310000096c6f63616c686f73740000096c6f63616c686f7374001f490000010\
+            004486f73740000096c6f63616c686f7374000a00226a617661782e736572766c65742e696e636c75\
+            64652e736572766c65745f70617468000000000a001f6a617661782e736572766c65742e696e636c7\
+            564652e706174685f696e666f0000102f5745422d494e462f7765622e786d6c000a00216a61766178\
+            2e736572766c65742e696e636c7564652e726571756573745f75726900000a2f696e6465782e6a737000ff";
+        let include = ForwardRequest {
+            method: 0x02,
+            uri: "/index.jsp".into(),
+            query_string: "/index.jsp".into(),
+            port: 8009,
+            attributes: include_attrs("/index.jsp", "/WEB-INF/web.xml"),
+            secret: None,
+        };
+        assert_eq!(include.encode(), unhex(inc_expect));
+
+        let sec_expect = "123400930202000a2f696e6465782e6a737000000a2f696e6465782e6a73700000\
+            093132372e302e302e310000096c6f63616c686f73740000096c6f63616c686f7374001f490000010\
+            004486f73740000096c6f63616c686f7374000a00226a617661782e736572766c65742e696e636c75\
+            64652e736572766c65745f70617468000000000c000d72656164796861692d7465737400ff";
+        let with_secret = ForwardRequest {
+            method: 0x02,
+            uri: "/index.jsp".into(),
+            query_string: "/index.jsp".into(),
+            port: 8009,
+            attributes: vec![("javax.servlet.include.servlet_path".into(), String::new())],
+            secret: Some("readyhai-test".into()),
+        };
+        assert_eq!(with_secret.encode(), unhex(sec_expect));
+    }
+
     /// Trap #1, the reference client's own first bug: a `0x01 0x05` version prefix makes the
     /// product read 0x050B as the URI length and answer nothing but a range error. The golden
     /// must not contain the pair anywhere.
@@ -587,6 +674,20 @@ mod tests {
                 assert_eq!(r.body, body);
             }
             other => panic!("expected a parsed response, got {other:?}"),
+        }
+    }
+
+    /// A 1-byte `0x03` message carries no 2-byte chunk length. Indexing `msg[1..3]` without a
+    /// length guard panics on hostile socket bytes; it must be a `Malformed`, not a panic.
+    #[test]
+    fn short_body_message_is_malformed_not_a_panic() {
+        for payload in [vec![AJP_D_BODY], vec![AJP_D_BODY, 0x05]] {
+            let mut full = Vec::new();
+            frame(&mut full, &payload);
+            assert!(
+                matches!(parse_response(full, 0), AjpIo::Malformed(_)),
+                "short body message {payload:?} must be Malformed"
+            );
         }
     }
 

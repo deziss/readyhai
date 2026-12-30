@@ -525,16 +525,48 @@ fn ghostcat_check(
     probe_path: &str,
     checks: &mut Vec<OracleCheck>,
 ) {
-    use super::types::Technique;
     let Some(ev) = o.probe.and_then(|e| e.ghostcat.as_ref()) else {
         checks.push(chk(
             "ajp_include_file_read",
             Verdict::Inconclusive,
             None,
-            "the Ghostcat include differential produced no recorded legs; class not evaluated (not a clean result)",
+            "the Ghostcat include differential produced no recorded legs; class not evaluated \
+             (not a clean result)",
         ));
         return;
     };
+    ghostcat_differential(case, ev, probe_path, checks);
+}
+
+/// The truth table. `ghostcat_check` is the entry point; this is the comparison itself, so
+/// the "no legs at all" arm can stay a one-liner.
+///
+/// Rules, in the order they are decided (every non-`Fail` arm is `Inconclusive` unless the
+/// refusal that produced it was itself the measurement — see the `Pass` arm's condition):
+///
+/// 1. any leg missing or unparsed → Inconclusive, naming the leg;
+/// 2. all three legs 403 → Inconclusive: wholesale attribute rejection (secret / closed
+///    attribute pattern) is patch *status*, not this defect and not a clean claim;
+/// 3. baseline 2xx + control 2xx + primary 403 → Inconclusive: open-but-patched;
+/// 4. control leaks descriptor bytes the baseline did not → Inconclusive: leaking over the
+///    side channel regardless of the include path, so the delta is unattributable;
+/// 5. baseline not a clean 2xx → Inconclusive: there is no clean base to diff against;
+/// 6. primary 2xx + descriptor-shaped + byte-different from baseline → **Fail**, High;
+/// 7. primary not 2xx → Inconclusive. This is doctrine R3: an error leg (a traversal that
+///    normalizes to null, a refused attribute, a container exception — all measured shapes in
+///    `G13-AJP-EVIDENCE.md` §5/§6, all 500) must never be read as "clean";
+/// 8. primary 2xx, byte-identical to baseline → Inconclusive: the attribute had no observable
+///    effect, so "refused" and "served nothing" are indistinguishable from this transport;
+/// 9. the single `Pass` arm: primary 2xx, ordinary content, bytes *different* from the
+///     attribute-free baseline — the include was observably performed and returned nothing
+///     protected.
+fn ghostcat_differential(
+    case: &PlannedCase,
+    ev: &crate::agent::exec::ajp::AjpEvidence,
+    probe_path: &str,
+    checks: &mut Vec<OracleCheck>,
+) {
+    use super::types::Technique;
     // A differential with a missing leg is an unevaluated differential, named by the leg:
     // port refused (connector closed), budget refused, unparseable reply.
     for (name, leg) in [
@@ -542,46 +574,60 @@ fn ghostcat_check(
         ("control", &ev.control),
         ("primary", &ev.primary),
     ] {
-        if let Some(why) = leg_missing(name, leg) {
-            let mut note = format!(
-                "{why}: a three-way differential with an absent leg cannot be attributed,                  so the class was not evaluated on this target (not a clean result). The                  target did answer {} on its AJP connector, which is what the legs measured.",
-                case.method
-            );
-            if why.contains("refused")
-                || why.to_lowercase().contains("denied")
-                || why.starts_with("connect")
-            {
-                note = format!(
-                    "{why}: the connector did not answer this leg, which is the stock patched                      default (connector closed) or a budget/transport refusal, and the class                      was not evaluated on this target (not a clean result)"
-                );
-            }
-            checks.push(chk(
-                "ajp_include_file_read",
-                Verdict::Inconclusive,
-                None,
-                note,
-            ));
-            return;
-        }
+        let Some(why) = leg_missing(name, leg) else {
+            continue;
+        };
+        let note = if why.contains("refused")
+            || why.to_lowercase().contains("denied")
+            || why.starts_with("connect")
+        {
+            format!(
+                "{why}: the connector did not answer this leg, which is the stock patched \
+                 default (connector closed) or a budget/transport refusal, and the class was \
+                 not evaluated on this target (not a clean result)"
+            )
+        } else {
+            format!(
+                "{why}: a three-way differential with an absent leg cannot be attributed, so \
+                 the class was not evaluated on this target (not a clean result). The target \
+                 did answer {method} on its AJP connector, which is what these legs measured.",
+                method = case.method,
+            )
+        };
+        checks.push(chk("ajp_include_file_read", Verdict::Inconclusive, None, note));
+        return;
     }
-    let baseline = ev.baseline.as_ref().unwrap();
-    let control = ev.control.as_ref().unwrap();
-    let primary = ev.primary.as_ref().unwrap();
+    // Every leg is present — the loop above returned otherwise. The `let … else` restates
+    // that as a *refusal to judge* rather than a panic in a shipped binary.
+    let (Some(baseline), Some(control), Some(primary)) =
+        (ev.baseline.as_ref(), ev.control.as_ref(), ev.primary.as_ref())
+    else {
+        checks.push(chk(
+            "ajp_include_file_read",
+            Verdict::Inconclusive,
+            None,
+            "a leg the differential needs is absent; class not evaluated (not a clean result)",
+        ));
+        return;
+    };
 
-    // Every leg refused 403, including the attribute-free baseline: the connector rejects
-    // untrusted forwards wholesale (AjpSecret or a closed attribute policy). This is a patch
-    // status, not this defect.
+    // Rule 2. Every leg refused 403, including the attribute-free baseline: the connector
+    // rejects untrusted forwards wholesale (AjpSecret or a closed attribute policy). This is
+    // a patch status, not this defect.
     if [baseline, control, primary].iter().all(|l| l.status == 403) {
         checks.push(chk(
             "ajp_include_file_read",
             Verdict::Inconclusive,
             None,
-            "all three legs were refused HTTP 403, including the attribute-free baseline: the              connector rejects untrusted forwards wholesale (secret or closed attribute policy);              this is a patch-status reading, not the include-read defect, and not a 'clean' claim",
+            "all three legs were refused HTTP 403, including the attribute-free baseline: the \
+             connector rejects untrusted forwards wholesale (secret or closed attribute \
+             policy); this is a patch-status reading, not the include-read defect, and not a \
+             'clean' claim",
         ));
         return;
     }
-    // Patched-while-open: the connector is reachable and answers the bare forward, but the
-    // include attribute is specifically refused. The `ordering/allowedRequestAttributesPattern`
+    // Rule 3. Patched-while-open: the connector is reachable and answers the bare forward, but
+    // the include attribute is specifically refused. The ordered allowedRequestAttributesPattern
     // default policy honoured the refusal. Neither a finding nor a Pass.
     if (200..300).contains(&baseline.status)
         && (200..300).contains(&control.status)
@@ -592,93 +638,155 @@ fn ghostcat_check(
             Verdict::Inconclusive,
             None,
             format!(
-                "attributes refused: the baseline (HTTP {b}) and the control (HTTP {c}) answered                  2xx but the include leg of {p} was refused HTTP 403 — the ordered default policy                  honoured the refusal, so the connector is open while patched (verified on this                  target; not a finding and not a \'clean\' claim)",
+                "attributes refused: the baseline (HTTP {b}) and the control (HTTP {c}) \
+                 answered 2xx but the include leg of {p} was refused HTTP 403 — the ordered \
+                 default policy honoured the refusal, so the connector is open while patched \
+                 (verified on this target; not a finding and not a 'clean' claim)",
                 b = baseline.status,
                 c = control.status,
-                p = probe_path
-            )
+                p = probe_path,
+            ),
         ));
         return;
     }
-    // The control must not leak: if including the serve path itself already returns
-    // descriptor-shaped content, the endpoint is leaking over ALP regardless of the
-    // include attribute, so the primary's difference cannot be attributed to the probe.
+    // Rule 4. The control must not leak: if including the served path itself already returns
+    // descriptor-shaped content, the endpoint is leaking over the side channel regardless of
+    // the include attribute, so the primary's difference cannot be attributed to the probe.
     if protected_descriptor(control) && !protected_descriptor(baseline) {
         checks.push(chk(
             "ajp_include_file_read",
             Verdict::Inconclusive,
             None,
-            "the control leg (include of the served path itself) also returned descriptor-shaped              content while the attribute-free baseline did not: the endpoint is leaking over the              AJP side channel regardless of the include path, so the differential cannot be              attributed to the include probe",
+            "the control leg (include of the served path itself) also returned \
+             descriptor-shaped content while the attribute-free baseline did not: the endpoint \
+             is leaking over the AJP side channel regardless of the include path, so the \
+             differential cannot be attributed to the include probe",
         ));
         return;
     }
-    // The baseline is the only clean comparison a content difference can be attributed
-    // against. A baseline that itself reads descriptor-shaped, or that did not answer
-    // ordinary 2xx, leaves no clean base: the read cannot be attributed to the include.
+    // Rule 5. The baseline is the only clean comparison a content difference can be attributed
+    // against. A baseline that itself reads descriptor-shaped, or that did not answer ordinary
+    // 2xx, leaves no clean base: the read cannot be attributed to the include.
     if !((200..300).contains(&baseline.status) && !protected_descriptor(baseline)) {
         checks.push(chk(
             "ajp_include_file_read",
             Verdict::Inconclusive,
             None,
             format!(
-                "the baseline leg (HTTP {b}, {blen}B) is not a clean ordinary answer to an                  attribute-free AJP forward, so the include leg's content cannot be attributed                  to the include attribute",
+                "the baseline leg (HTTP {b}, {bl}B) is not a clean ordinary answer to an \
+                 attribute-free AJP forward, so the include leg's content cannot be attributed \
+                 to the include attribute",
                 b = baseline.status,
-                blen = baseline.body_len
+                bl = baseline.body_len,
             ),
         ));
         return;
     }
-    if !protected_descriptor(primary) {
-        checks.push(chk(
-            "ajp_include_file_read",
-            Verdict::Pass,
-            None,
-            "the include leg of {p} answered without protected-descriptor content (HTTP {s},              {l}B); no webapp-local descriptor read was measured on this target",
-        ));
-        return;
-    }
-    if primary.body_sha256 == baseline.body_sha256 {
-        checks.push(chk(
-            "ajp_include_file_read",
-            Verdict::Inconclusive,
-            None,
-            "the include leg and the attribute-free baseline returned byte-identical content: the              difference the class measures is absent, so there is no include read to attribute",
-        ));
-        return;
-    }
-    // The conjunction: baseline clean, control clean, primary 2xx with protected-descriptor
-    // content that is not the baseline. This is the include read. High, not Critical: the
-    // leaked scope is webapp-local descriptors and config — not the host's filesystem,
-    // which a path traversal from this transport normalizes to null on the stock default
-    // servlet (measured against the product).
-    if (200..300).contains(&primary.status) {
+    // Rule 6 — the finding. baseline clean, control clean, primary 2xx with protected-descriptor
+    // content that is not the baseline's bytes. High, not Critical: the leaked scope is
+    // webapp-local descriptors and config — not the host's filesystem, which a path traversal
+    // from this transport normalizes to null on the stock default servlet (measured against the
+    // product, `G13-AJP-EVIDENCE.md` §6).
+    // `protected_descriptor` already requires 2xx, so a descriptor-shaped leg never needs a
+    // second status test, and a descriptor-shaped leg can never be byte-identical to a
+    // baseline that rule 5 already accepted as *not* descriptor-shaped. Both were dead arms;
+    // they are recorded here as reasoning instead of living as unreachable code.
+    if protected_descriptor(primary) && primary.body_sha256 != baseline.body_sha256 {
         checks.push(chk(
             "ajp_include_file_read",
             Verdict::Fail,
             Some(severity_for("ajp_include_file_read", Technique::Authz)),
             format!(
-                "the AJP include leg returned the webapp-local protected resource {p}                  (HTTP {s}, {l}B) that the HTTP transport answers 404 to on the same box, while                  the attribute-free baseline (HTTP {b}, {bl}B) and the include-of-self control                  (HTTP {c}, {cl}B) did not; the read is unauthenticated over a side channel the                  product's HTTP handler does not expose",
+                "the AJP include leg returned the webapp-local protected resource {p} \
+                 (HTTP {s}, {l}B) while the attribute-free baseline (HTTP {b}, {bl}B) and the \
+                 include-of-self control (HTTP {c}, {cl}B) did not; the read is unauthenticated, \
+                 over a side channel on a port the target's HTTP surface does not serve",
                 p = probe_path,
                 s = primary.status,
                 l = primary.body_len,
                 b = baseline.status,
                 bl = baseline.body_len,
                 c = control.status,
-                cl = control.body_len
+                cl = control.body_len,
             ),
         ));
-    } else {
+        return;
+    }
+    // Rule 7 (doctrine R3). An error or a refusal is not a clean result. The measured non-2xx
+    // answers on this transport are the normalized-to-null traversal refusals and the 500s of
+    // §5/§6 of the evidence file, plus the 403s handled explicitly above; none of them shows
+    // the include being honoured, so none of them may be reported as "no descriptor read,
+    // clean". Descriptor-shaped bytes arriving on an error status land here too: on this
+    // transport a body is only *served* when the status says it is.
+    if !(200..300).contains(&primary.status) {
         checks.push(chk(
             "ajp_include_file_read",
             Verdict::Inconclusive,
             None,
             format!(
-                "the include leg of {p} returned descriptor-shaped content with HTTP {s}, not 2xx:                  the differential is present but the status leaves the read unconfirmed",
+                "the include leg of {p} answered HTTP {s}, not 2xx, and no descriptor was \
+                 served on a 2xx answer: on this transport a refusal or a container error does \
+                 not show the include being honoured, so the class was not evaluated on this \
+                 target (not a clean result)",
                 p = probe_path,
-                s = primary.status
+                s = primary.status,
             ),
         ));
+        return;
     }
+    // Rule 7's sibling: descriptor-shaped bytes on a 2xx that are byte-identical to a baseline
+    // rule 5 accepted as *not* descriptor-shaped cannot both be true, so this is only reachable
+    // with a leg the recording step mislabelled. It is reported as unconfirmed, never as Fail.
+    if protected_descriptor(primary) {
+        checks.push(chk(
+            "ajp_include_file_read",
+            Verdict::Inconclusive,
+            None,
+            format!(
+                "the include leg of {p} returned descriptor-shaped 2xx content whose recorded \
+                 digest is identical to the baseline's, which the baseline's own shape rules \
+                 out: the differential is present but unconfirmed, so it is reported as \
+                 inconclusive rather than as a read",
+                p = probe_path,
+            ),
+        ));
+        return;
+    }
+    // Rule 8. 2xx, non-descriptor, byte-identical to the attribute-free baseline: the attribute
+    // had no observable effect. "Refused" and "served nothing" are indistinguishable here, so
+    // the clean claim would be unsupported.
+    if primary.body_sha256 == baseline.body_sha256 {
+        checks.push(chk(
+            "ajp_include_file_read",
+            Verdict::Inconclusive,
+            None,
+            format!(
+                "the include leg of {p} answered HTTP {s} with bytes identical to the \
+                 attribute-free baseline: the include attribute had no observable effect, so \
+                 this measurement cannot distinguish 'attribute refused' from 'include served \
+                 nothing'; class not evaluated (not a clean result)",
+                p = probe_path,
+                s = primary.status,
+            ),
+        ));
+        return;
+    }
+    // Rule 9 — the only Pass. 2xx, observably not the baseline's bytes, and nothing
+    // protected-descriptor-shaped. The clean side of the fixture lands here.
+    checks.push(chk(
+        "ajp_include_file_read",
+        Verdict::Pass,
+        None,
+        format!(
+            "the include leg of {p} answered HTTP {s} with {l}B of ordinary content — not the \
+             attribute-free baseline's bytes and not protected-descriptor shaped — so the \
+             container performed the include and served no webapp-local descriptor on this \
+             target",
+            p = probe_path,
+            s = primary.status,
+            l = primary.body_len,
+        ),
+    ));
 }
 
 /// Judge the vendor-default shared-secret differential. Three requests, three observations:

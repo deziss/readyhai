@@ -78,6 +78,53 @@ pub const GHOSTCAT_DEFAULT_PORT: u16 = crate::agent::exec::ajp::DEFAULT_AJP_PORT
 /// part of the differential.
 pub const REQUESTS_PER_PROBE: usize = 3;
 
+/// The R1 precondition check is one budgeted request of its own: the case ships only when a
+/// prior attempt *confirmed the port open*, and "prior" has to mean something the budget can
+/// see, so the connection attempt is charged before any leg is built.
+pub const PORT_CHECK_REQUESTS: usize = 1;
+
+/// What the ordinary HTTP transport spends on one case (its primary request). The AJP legs are
+/// additional, so a case's slice allowance is `REQUESTS_PER_PROBE + TRANSPORT_REQUESTS`; a slice
+/// sized for the legs alone would exhaust its requests before the transport ran and silently
+/// drop the evidence request.
+pub const TRANSPORT_REQUESTS: usize = 1;
+
+/// The operator's own goal/spec text forms of the hint (`BRIEF-G13b`: "the AJP hint the user
+/// gives in the goal text, as `cve-2020-1938` or `ajp`"). Matched case-insensitively against
+/// `custom_instructions`, which is exactly the channel an operator names what a run may attack
+/// (it reaches the planning prompt verbatim). `ajp` and `8009` are already in `HINT_TOKENS`; the
+/// CVE id is added here because the CLI has no general flag for "this box speaks AJP" — an
+/// operator's sentence in the instructions is that flag today. Deliberately *not* matched: a
+/// bare `tomcat`, which names the container and not its forward connector (see `HINT_TOKENS`).
+pub const GOAL_HINT_TOKENS: &[&str] = &["ajp", "8009", "cve-2020-1938", "ghostcat"];
+
+/// Every hint source in one place, so the plan-time disclosure and the run-time gate cannot
+/// drift apart — a plan that promises an AJP probe the executor then refuses, or stays silent
+/// about one it sends, is a disclosure bug either way.
+pub fn hinted(disc: &Discovery, goal: Option<&str>) -> bool {
+    disc.spec.as_ref().is_some_and(hinted_by_spec)
+        || hinted_by_discovery_signals(&disc.tech.detected_signals)
+        || hinted_by_goal(goal)
+}
+
+/// The goal-text (custom-instructions) hint.
+pub fn hinted_by_goal(goal: Option<&str>) -> bool {
+    let Some(text) = goal else {
+        return false;
+    };
+    let lower = text.to_ascii_lowercase();
+    GOAL_HINT_TOKENS.iter().any(|t| lower.contains(t))
+}
+
+/// The host the connector lives on: the target URL's host. `None` when the target is not a URL
+/// (there is then no host to connect to, which is an honest non-measurement).
+fn connector_host(target: &str) -> Option<String> {
+    reqwest::Url::parse(target)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+        .filter(|h| !h.is_empty())
+}
+
 /// The discovery signals that name the AJP side channel in an operator spec. Matched case-
 /// insensitively against the spec document's serialized text. `8009` (the AJP default port)
 /// and `ajp` are the two forms the fixture and realistic operator specs use; a bare
@@ -109,13 +156,14 @@ pub fn hinted_by_discovery_signals(signals: &[String]) -> bool {
 /// but not the AJP answer: pick the first eligible GET/HEAD route, preferring a non-public
 /// one so the HTTP-side evidence log shows a refusal rather than a 200 (which a naive
 /// reader could mis-read as "the endpoint is public, no finding" even though the AJP legs
-/// answered the differential). Returns `None` when no route is eligible or no hint fired.
+/// answered the differential). Returns `None` when no route is eligible.
+///
+/// The hint gate deliberately lives in [`run_ghostcat_probes`] and not here: whether a run is
+/// allowed to plan this class depends on three hint sources (spec, discovery signal, operator
+/// goal), and a planner that decided half of that privately could ship a case while the caller
+/// believed the class was gated, or drop one the operator explicitly asked for. This function
+/// only answers "which route does the differential serve".
 pub fn plan_probe(disc: &Discovery) -> Option<PlannedCase> {
-    let hinted = disc.spec.as_ref().is_some_and(hinted_by_spec)
-        || hinted_by_discovery_signals(&disc.tech.detected_signals);
-    if !hinted {
-        return None;
-    }
     let eligible: Vec<&crate::agent::types::DiscoveredRoute> = disc
         .routes
         .iter()
@@ -208,57 +256,107 @@ fn unevaluated_check(reason: &str) -> OracleCheck {
 /// `intrusive = true`, runs once over the target's origin *before a single connection is
 /// opened*. A run whose scope refuses intrusive probes runs no AJP legs and discloses the
 /// class as not evaluated.
+///
+/// `goal` is the operator's own text (`AgentRunRequest::custom_instructions`). It is a third
+/// hint source alongside the spec and the discovery signals — and only a hint: it opens no
+/// socket and overrides none of the gates below.
+///
+/// Three gates sit between "hinted" and "legs sent", in this order:
+/// 1. the intrusive egress gate (no socket opened when the scope refuses intrusive probes);
+/// 2. the R1 precondition — a prior *connection attempt* that must actually confirm the port
+///    open. Openness is the socket, never response text, and the attempt is charged to the run's
+///    request budget like a leg;
+/// 3. the three legs themselves, inside their own budget slice.
+///
+/// When gate 2 fails the class is dropped as **not evaluated**: no case is planned, the ledger
+/// never sees a result for a connector that was never reachable, and — because recall is
+/// evaluated over *shipped* cases — an unreachable connector neither lowers recall nor fakes a
+/// clean result. This matters under doctrine R1: the shipped plan is *conditional* on a
+/// confirmed-open port, so a target without one simply never yields a ghostcat case, and the
+/// "recall on 8009 open" gate cannot be quietly satisfied by shipping cases against a closed
+/// port.
+#[allow(clippy::too_many_arguments)]
 pub fn run_ghostcat_probes(
     target: &str,
     disc: &Discovery,
     depth: Depth,
     scope: Option<&Scope>,
+    goal: Option<&str>,
     exec_opts: &ExecOptions,
     budget: &mut RunBudget,
 ) -> GhostcatOutcome {
+    let not_evaluated = |note: String, planned: usize| GhostcatOutcome {
+        cases: Vec::new(),
+        results: Vec::new(),
+        note,
+        carried: 0,
+        planned,
+        class_not_evaluated: true,
+    };
     if depth == Depth::Quick {
-        return GhostcatOutcome {
-            cases: Vec::new(),
-            results: Vec::new(),
-            note: "AJP include differential (Ghostcat): not attempted at the quick profile; \
-                   class not evaluated (not a clean result)."
+        return not_evaluated(
+            "AJP include differential (Ghostcat): not attempted at the quick profile; \
+             class not evaluated (not a clean result)."
                 .to_string(),
-            carried: 0,
-            planned: 0,
-            class_not_evaluated: true,
-        };
+            0,
+        );
+    }
+    if !hinted(disc, goal) {
+        return not_evaluated(
+            "AJP include differential (Ghostcat): nothing named the AJP side channel — not the \
+             operator spec, not a discovery signal, not the operator's own instructions — so no \
+             probe was planned; the class is hint-gated by design (the port is not an \
+             enumeration target) and was not evaluated here (not a clean result)."
+                .to_string(),
+            0,
+        );
     }
     let Some(case) = plan_probe(disc) else {
-        return GhostcatOutcome {
-            cases: Vec::new(),
-            results: Vec::new(),
-            note: "AJP include differential (Ghostcat): no hint naming the AJP side channel in \
-                   the operator spec or discovery signals, so no probe was planned; the class is \
-                   hint-gated by design (AJP is a different port, not an enumeration target) and \
-                   was not evaluated here (not a clean result)."
+        return not_evaluated(
+            "AJP include differential (Ghostcat): hinted, but the run has no route to serve on \
+             the target, so no case could be planned; the class was not evaluated here (not a \
+             clean result)."
                 .to_string(),
-            carried: 0,
-            planned: 0,
-            class_not_evaluated: true,
-        };
+            0,
+        );
     };
-    // The intrusive gate. A run whose scope refuses intrusive probes opens no socket at all.
+    // Gate 1: the intrusive gate. A run whose scope refuses intrusive probes opens no socket.
     if let Err(e) = egress_guard(target, scope, true) {
-        return GhostcatOutcome {
-            cases: Vec::new(),
-            results: Vec::new(),
-            note: format!(
+        return not_evaluated(
+            format!(
                 "AJP include differential (Ghostcat): refused by the intrusive egress gate \
                  ({e}); no AJP connection was opened, and the class was not evaluated on this \
                  target (not a clean result)."
             ),
-            carried: 0,
-            planned: 1,
-            class_not_evaluated: true,
-        };
+            1,
+        );
     }
+    // Gate 2 (R1): the port-open precondition, decided by one budgeted connection attempt.
+    let port = GHOSTCAT_DEFAULT_PORT;
+    let host = connector_host(target).unwrap_or_default();
+    let open = !host.is_empty()
+        && budget
+            .take_request(target)
+            .is_ok_and(|()| crate::agent::exec::ajp::connector_open(&host, port));
+    if !open {
+        return not_evaluated(
+            format!(
+                "AJP include differential (Ghostcat): dropped — a prior connection attempt to \
+                 the AJP connector at {host}:{port} did not establish a TCP connection, so the \
+                 three legs could not be measured and the class is not evaluated on this target. \
+                 That is not a clean result and not a statement that the connector is patched: \
+                 the port was never confirmed open. Openness is measured by the socket only — \
+                 never by a banner, a status, or response text."
+            ),
+            0,
+        );
+    }
+    // Gate 3: the legs, in their own slice. The R1 connection attempt was charged to the *run*
+    // budget at gate 2; the slice's own allowance is the three legs plus the request the
+    // ordinary transport spends on the case's primary request.
     let keep = 1;
-    let per = REQUESTS_PER_PROBE;
+    let per = REQUESTS_PER_PROBE + TRANSPORT_REQUESTS;
+    debug_assert_eq!(PORT_CHECK_REQUESTS, 1);
     let cases = vec![case.clone()];
     let mut slice = budget.slice(
         "ghostcat",
@@ -304,10 +402,10 @@ pub fn run_ghostcat_probes(
     let mut note = format!(
         "AJP include differential (Ghostcat): {carried} of 1 planned probe(s) ran the \
          three-leg differential over the AJP side channel (attribute-free baseline / \
-         include-of-self control / include of {probe} on port {port}); the port is not an \
-         enumeration target, so at most one probe is planned per run.",
+         include-of-self control / include of {probe} on port {port}); the connector port is \
+         not an enumeration target, so at most one probe is planned per run, and only after a \
+         prior connection attempt confirmed it open.",
         probe = crate::agent::exec::ajp::DEFAULT_PROBE_PATH,
-        port = GHOSTCAT_DEFAULT_PORT
     );
     if carried == 0 {
         note.push_str(" The probe was refused or blocked without a measurement.");
@@ -338,5 +436,111 @@ pub fn plan_note(hinted: bool) -> String {
          AJP connector is a different port than the HTTP target, and enumerating ports is out \
          of doctrine for this agent)."
             .to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::exec::ajp::connector_open;
+    use crate::agent::types::DiscoveredRoute;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    fn route(path: &str, status: u16) -> DiscoveredRoute {
+        DiscoveredRoute {
+            path: path.into(),
+            method: "GET".into(),
+            status_code: status,
+            ..Default::default()
+        }
+    }
+
+    fn spec(text: &str) -> crate::agent::discover::SpecDoc {
+        crate::agent::discover::SpecDoc {
+            doc: serde_json::json!({ "info": { "description": text } }),
+            ops: Vec::new(),
+            base_path: String::new(),
+            source: "http://127.0.0.1:8080/openapi.json".into(),
+        }
+    }
+
+    #[test]
+    fn a_bare_tomcat_signal_is_not_an_ajp_hint() {
+        // The container name is not the connector. Treating "tomcat" as permission to open a
+        // port would make the class a version-banner scanner, which is the exact claim doctrine
+        // R1/R6 forbids.
+        assert!(!hinted_by_spec(&spec("Apache Tomcat/9.0.30 running the app")));
+        assert!(!hinted_by_discovery_signals(&["tomcat".into(), "apache".into()]));
+        assert!(!hinted_by_goal(Some("the target runs Tomcat 9.0.30")));
+        // Naming the transport or its default port does.
+        assert!(hinted_by_spec(&spec("served over AJP on 8009")));
+        assert!(hinted_by_discovery_signals(&["ajp".into()]));
+        assert!(hinted_by_discovery_signals(&["port 8009 open".into()]));
+    }
+
+    #[test]
+    fn the_operators_own_goal_text_hints_the_class() {
+        // R1: an explicit user goal is a legitimate hint source. `cve-2020-1938` and `ajp` are
+        // the two forms the brief names.
+        assert!(hinted_by_goal(Some("prove cve-2020-1938 on this box")));
+        assert!(hinted_by_goal(Some("check the AJP connector")));
+        assert!(hinted_by_goal(Some("check Ghostcat")));
+        assert!(hinted_by_goal(Some("test port 8009")));
+        assert!(!hinted_by_goal(Some("check for open redirects")));
+        assert!(!hinted_by_goal(None));
+        // Case-insensitive, and it never invents a hint from an empty/None goal.
+        assert!(!hinted_by_goal(Some("")));
+    }
+
+    #[test]
+    fn at_most_one_case_is_planned_and_it_names_the_differential() {
+        let mut disc = Discovery {
+            routes: vec![route("/index.jsp", 200), route("/api/items", 200)],
+            ..Default::default()
+        };
+        let case = plan_probe(&disc).expect("route present");
+        assert_eq!(case.component, "/index.jsp");
+        assert_eq!(case.method, "GET", "a read-only verb");
+        assert_eq!(case.technique, "authz");
+        assert_eq!(case.role.as_deref(), Some("anon"), "the baseline is anonymous");
+        let Some(ProbeOracle::GhostcatDifferential { probe_path, port }) = &case.probe_oracle
+        else {
+            panic!("the case must carry the ghostcat oracle");
+        };
+        assert_eq!(probe_path, "/WEB-INF/web.xml");
+        assert_eq!(*port, 8009);
+        // A run with no route at all cannot plan the differential.
+        disc.routes.clear();
+        assert!(plan_probe(&disc).is_none());
+    }
+
+    #[test]
+    fn openness_is_the_socket_alone() {
+        // A listener that accepts and immediately closes still counts as open: the precondition
+        // is a TCP connection, and reading nothing is a *leg* outcome, not an openness one.
+        let l = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = l.local_addr().expect("addr").port();
+        assert!(connector_open("127.0.0.1", port));
+        drop(l);
+        // After the listener is gone the same port is closed, and the probe must be dropped.
+        // No fixed/well-known port is touched: this binds an ephemeral port only.
+        assert!(!connector_open("127.0.0.1", port));
+        // An unparsable target or an unresolvable host is not open either.
+        assert!(!connector_open("not a host", 8009));
+        assert_eq!(connector_host("http://127.0.0.1:8080/app"), Some("127.0.0.1".into()));
+        assert_eq!(connector_host("127.0.0.1:8080"), None);
+    }
+
+    #[test]
+    fn the_plan_note_discloses_both_hint_states() {
+        let hinted = plan_note(true);
+        let not = plan_note(false);
+        assert!(hinted.contains("three-leg") && hinted.contains("8009"));
+        assert!(not.contains("not planned") && not.contains("hint-gated"));
+        // Neither note may promise a result the measurement has not produced.
+        for n in [&hinted, &not] {
+            assert!(!n.to_lowercase().contains("vulnerab"), "{n}");
+        }
     }
 }

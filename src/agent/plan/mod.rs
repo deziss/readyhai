@@ -250,6 +250,14 @@ pub fn plan_cases_remembered_with_whitebox(
         // case's companions provide) rather than as pre-planned rows. Disclosed here so the plan
         // accounts for every class it will run. See `attacks::defaultsecret`.
         notes.push(super::attacks::defaultsecret::plan_note());
+        // And the class on its own transport again, whose case count depends entirely on a hint:
+        // without the disclosure a run that planned zero AJP probes is indistinguishable, in the
+        // plan, from a run that checked and found nothing. The hint is evaluated with the same
+        // three sources the executor uses, so the plan cannot promise a probe the run then drops
+        // (or hide one it plans). See `attacks::ghostcat`.
+        notes.push(super::attacks::ghostcat::plan_note(super::attacks::ghostcat::hinted(
+            d, instructions,
+        )));
         if let Some(wb) = whitebox {
             cases.extend(super::whitebox::plan_whitebox_cases_noting(
                 wb, creds, depth, &mut notes,

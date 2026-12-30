@@ -2031,3 +2031,266 @@ fn an_error_page_setting_a_cookie_is_not_reported() {
     let r = judge(&c, &hdrs(403, "text/html", "<html>forbidden</html>", &h));
     assert!(session_code(&r).is_none(), "{:?}", r.checks);
 }
+
+// ---------------------------------------------------------------------------
+// Ghostcat (CVE-2020-1938): the AJP include differential truth table.
+//
+// The legs are built by hand here so each arm of `ghostcat_check`'s rule list is exercised by
+// exactly one case. `body_sha256` is only ever compared for equality, so the fixtures below use
+// opaque markers instead of real digests; `first_bytes` carries the descriptor shape because
+// that is what `protected_descriptor` reads. Semantics match the measured product behaviour in
+// `G13-AJP-EVIDENCE.md`: a real `web.xml` on the include leg, an ordinary non-XML home page on
+// the attribute-free legs, HTTP 403 for a refused attribute (9.0.31 default policy), and a 500
+// for a traversal that normalizes to null.
+// ---------------------------------------------------------------------------
+
+/// The shape a real `web.xml` has on the wire: XML prolog + `web-app` root.
+const AJP_XML: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<web-app version=\"3.1\">";
+/// The shape the stock home page has: HTML, so it cannot satisfy `protected_descriptor`.
+const AJP_HTML: &str = "<!DOCTYPE html><html><head><title>home</title></head>";
+
+fn ajp_leg(status: u16, body: &str, sha: &str) -> crate::agent::exec::ajp::AjpLeg {
+    crate::agent::exec::ajp::AjpLeg {
+        transport: None,
+        status,
+        body_len: body.len(),
+        body_sha256: sha.into(),
+        first_bytes: body.into(),
+    }
+}
+
+fn ghostcat_case() -> PlannedCase {
+    let mut c = case("authz", "GET", "/index.jsp");
+    c.probe_oracle = Some(crate::agent::types::ProbeOracle::GhostcatDifferential {
+        probe_path: "/WEB-INF/web.xml".into(),
+        port: 8009,
+    });
+    c
+}
+
+/// Judges one fully-populated differential and returns the ghostcat check.
+fn ghostcat_verdict(
+    baseline: Option<crate::agent::exec::ajp::AjpLeg>,
+    control: Option<crate::agent::exec::ajp::AjpLeg>,
+    primary: Option<crate::agent::exec::ajp::AjpLeg>,
+) -> OracleCheck {
+    let ev = ProbeEvidence {
+        ghostcat: Some(crate::agent::exec::ajp::AjpEvidence {
+            baseline,
+            control,
+            primary,
+        }),
+        ..ProbeEvidence::default()
+    };
+    let mut o = obs(404, "text/html", "");
+    o.probe = Some(&ev);
+    let out = judge(&ghostcat_case(), &o);
+    out.checks
+        .into_iter()
+        .find(|k| k.code == "ajp_include_file_read")
+        .expect("the ghostcat arm must always emit its check")
+}
+
+#[test]
+fn ghostcat_fails_only_on_the_measured_differential() {
+    // Rule 6: attribute-free baseline 2xx (home page), include-of-self control 2xx (same page),
+    // include of /WEB-INF/web.xml 2xx with descriptor bytes that are not the baseline's.
+    // Measured on the product: control 200/11196B, primary 200/1227B, baseline 200.
+    let k = ghostcat_verdict(
+        Some(ajp_leg(200, AJP_HTML, "sha-home")),
+        Some(ajp_leg(200, AJP_HTML, "sha-home")),
+        Some(ajp_leg(200, AJP_XML, "sha-webxml")),
+    );
+    assert_eq!(k.verdict, Verdict::Fail, "{}", k.detail);
+    assert_eq!(
+        k.severity,
+        Some(crate::agent::oracle::Severity::High),
+        "High, not Critical: the leak is webapp-local ({} )",
+        k.detail
+    );
+    // The detail must quote the *measured* numbers, not restated placeholders.
+    for ph in ["{p}", "{s}", "{l}", "{b}", "{c}"] {
+        assert!(!k.detail.contains(ph), "unformatted placeholder {ph:?}: {}", k.detail);
+    }
+    assert!(k.detail.contains("/WEB-INF/web.xml"), "{}", k.detail);
+    assert!(k.detail.contains("1227B") || k.detail.contains(&format!("{}B", AJP_XML.len())), "{}", k.detail);
+}
+
+#[test]
+fn ghostcat_passes_only_when_the_include_was_observably_performed() {
+    // Rule 10, the clean side: 2xx, ordinary content, bytes different from the baseline. The
+    // fixture's patched mode answers the include with its own page plus a marker, which is the
+    // only honest shape for "the container performed the include and returned nothing".
+    let k = ghostcat_verdict(
+        Some(ajp_leg(200, AJP_HTML, "sha-home")),
+        Some(ajp_leg(200, AJP_HTML, "sha-home")),
+        Some(ajp_leg(200, "<!DOCTYPE html><html>served</html>", "sha-served")),
+    );
+    assert_eq!(k.verdict, Verdict::Pass, "{}", k.detail);
+    assert!(!k.detail.contains('{'), "unformatted placeholder: {}", k.detail);
+}
+
+#[test]
+fn a_missing_leg_is_never_a_clean_result() {
+    // Rule 1, and R3: a refused connection (closed connector = the stock patched default), a
+    // budget refusal, or an unparsed reply must give Inconclusive naming the leg.
+    for (name, legs) in [
+        (
+            "baseline absent",
+            (None, Some(ajp_leg(200, AJP_HTML, "h")), Some(ajp_leg(200, AJP_XML, "x"))),
+        ),
+        (
+            "control absent",
+            (Some(ajp_leg(200, AJP_HTML, "h")), None, Some(ajp_leg(200, AJP_XML, "x"))),
+        ),
+        (
+            "primary absent",
+            (Some(ajp_leg(200, AJP_HTML, "h")), Some(ajp_leg(200, AJP_HTML, "h")), None),
+        ),
+    ] {
+        let k = ghostcat_verdict(legs.0, legs.1, legs.2);
+        assert_eq!(k.verdict, Verdict::Inconclusive, "{name}: {}", k.detail);
+        assert!(k.detail.contains("not a clean result"), "{name}: {}", k.detail);
+    }
+    // A leg that recorded a refusal note (not None) is also a missing leg: `transport` carries
+    // why. `connect refused` is the closed-connector reading.
+    let refused = crate::agent::exec::ajp::AjpLeg {
+        transport: Some("connect refused: Connection refused (os error 111)".into()),
+        ..Default::default()
+    };
+    let k = ghostcat_verdict(Some(ajp_leg(200, AJP_HTML, "h")), Some(refused.clone()), Some(refused));
+    assert_eq!(k.verdict, Verdict::Inconclusive, "{}", k.detail);
+    assert!(k.detail.contains("did not answer"), "{}", k.detail);
+}
+
+#[test]
+fn wholesale_403_on_every_leg_is_patch_status_not_clean() {
+    // Rule 2: AjpSecret or a closed attribute policy. Must not be a Pass: it says nothing about
+    // whether the include would have leaked.
+    let k = ghostcat_verdict(
+        Some(ajp_leg(403, AJP_HTML, "a")),
+        Some(ajp_leg(403, AJP_HTML, "b")),
+        Some(ajp_leg(403, AJP_HTML, "c")),
+    );
+    assert_eq!(k.verdict, Verdict::Inconclusive, "{}", k.detail);
+    assert!(k.detail.contains("not a 'clean' claim"), "{}", k.detail);
+}
+
+#[test]
+fn open_but_patched_connector_is_inconclusive_not_pass() {
+    // Rule 3, measured on Tomcat 9.0.31 defaults: the bare forward answers 200 while the
+    // include attribute is refused 403 by the ordered allowedRequestAttributesPattern.
+    let k = ghostcat_verdict(
+        Some(ajp_leg(200, AJP_HTML, "sha-home")),
+        Some(ajp_leg(200, AJP_HTML, "sha-home")),
+        Some(ajp_leg(403, AJP_HTML, "sha-403")),
+    );
+    assert_eq!(k.verdict, Verdict::Inconclusive, "{}", k.detail);
+    assert!(k.detail.contains("open while patched"), "{}", k.detail);
+    assert!(k.detail.contains("/WEB-INF/web.xml"), "{}", k.detail);
+    assert!(!k.detail.contains("{p}"), "{}", k.detail);
+}
+
+#[test]
+fn a_leaking_self_include_makes_the_delta_unattributable() {
+    // Rule 4: if including the served path itself already returns descriptor bytes the
+    // attribute-free baseline did not, the leak is not attributable to the probe path.
+    let k = ghostcat_verdict(
+        Some(ajp_leg(200, AJP_HTML, "sha-home")),
+        Some(ajp_leg(200, AJP_XML, "sha-webxml")),
+        Some(ajp_leg(200, AJP_XML, "sha-webxml-2")),
+    );
+    assert_eq!(k.verdict, Verdict::Inconclusive, "{}", k.detail);
+    assert!(k.detail.contains("regardless of the include path"), "{}", k.detail);
+}
+
+#[test]
+fn an_unclean_baseline_leaves_nothing_to_diff_against() {
+    // Rule 5: a baseline that is itself descriptor-shaped, or that did not answer 2xx, removes
+    // the clean comparison the finding depends on.
+    let k = ghostcat_verdict(
+        Some(ajp_leg(200, AJP_XML, "sha-webxml")),
+        Some(ajp_leg(200, AJP_HTML, "h")),
+        Some(ajp_leg(200, AJP_XML, "x")),
+    );
+    assert_eq!(k.verdict, Verdict::Inconclusive, "{}", k.detail);
+    let k2 = ghostcat_verdict(
+        Some(ajp_leg(503, AJP_HTML, "h")),
+        Some(ajp_leg(200, AJP_HTML, "h")),
+        Some(ajp_leg(200, AJP_XML, "x")),
+    );
+    assert_eq!(k2.verdict, Verdict::Inconclusive, "{}", k2.detail);
+}
+
+#[test]
+fn an_error_on_the_include_leg_is_never_read_as_clean() {
+    // Rule 8, doctrine R3. Measured shapes: a traversal past WEB-INF answers HTTP 500 with
+    // "The resource path [...] has been normalized to [null]" (§5/§6 of the evidence file).
+    // Non-2xx + no descriptor bytes must be Inconclusive, not Pass.
+    for status in [500u16, 400, 404, 401, 429] {
+        let k = ghostcat_verdict(
+            Some(ajp_leg(200, AJP_HTML, "sha-home")),
+            Some(ajp_leg(200, AJP_HTML, "sha-home")),
+            Some(ajp_leg(
+                status,
+                "The resource path [/WEB-INF/../../etc/passwd] has been normalized to [null]",
+                "sha-null",
+            )),
+        );
+        assert_eq!(k.verdict, Verdict::Inconclusive, "HTTP {status}: {}", k.detail);
+        assert!(k.detail.contains("not a clean result"), "HTTP {status}: {}", k.detail);
+        assert!(!k.detail.contains("{s}"), "HTTP {status}: {}", k.detail);
+    }
+}
+
+#[test]
+fn a_2xx_include_identical_to_the_baseline_proves_nothing() {
+    // Rule 9: "attribute refused" and "include served nothing" look the same here, so the clean
+    // claim would be unsupported.
+    let k = ghostcat_verdict(
+        Some(ajp_leg(200, AJP_HTML, "sha-home")),
+        Some(ajp_leg(200, AJP_HTML, "sha-home")),
+        Some(ajp_leg(200, AJP_HTML, "sha-home")),
+    );
+    assert_eq!(k.verdict, Verdict::Inconclusive, "{}", k.detail);
+    assert!(k.detail.contains("no observable effect"), "{}", k.detail);
+}
+
+#[test]
+fn descriptor_shaped_bytes_with_an_error_status_are_unconfirmed() {
+    // Rule 7.
+    let k = ghostcat_verdict(
+        Some(ajp_leg(200, AJP_HTML, "sha-home")),
+        Some(ajp_leg(200, AJP_HTML, "sha-home")),
+        Some(ajp_leg(500, AJP_XML, "sha-weird")),
+    );
+    assert_eq!(k.verdict, Verdict::Inconclusive, "{}", k.detail);
+    assert!(k.detail.contains("not 2xx"), "{}", k.detail);
+    // Descriptor-shaped bytes arriving with a 2xx status but the baseline's own digest cannot
+    // be attributed either: it is reported unconfirmed, never as a read.
+    let k2 = ghostcat_verdict(
+        Some(ajp_leg(200, AJP_HTML, "sha-home")),
+        Some(ajp_leg(200, AJP_HTML, "sha-home")),
+        Some(ajp_leg(200, AJP_XML, "sha-home")),
+    );
+    assert_eq!(k2.verdict, Verdict::Inconclusive, "{}", k2.detail);
+    assert!(k2.detail.contains("unconfirmed"), "{}", k2.detail);
+}
+
+#[test]
+fn no_legs_at_all_is_not_evaluated() {
+    let mut o = obs(404, "text/html", "");
+    let ev = ProbeEvidence::default();
+    o.probe = Some(&ev);
+    let out = judge(&ghostcat_case(), &o);
+    let k = out
+        .checks
+        .iter()
+        .find(|k| k.code == "ajp_include_file_read")
+        .expect("check present");
+    assert_eq!(k.verdict, Verdict::Inconclusive);
+    assert!(k.detail.contains("no recorded legs"), "{}", k.detail);
+    // And the byte-equality requirement: it is what stops a same-length-but-different body
+    // being read as identical, and identical bytes being read as a leak.
+    assert_ne!(AJP_HTML.len(), AJP_XML.len());
+}
