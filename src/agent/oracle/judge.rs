@@ -399,6 +399,7 @@ pub fn judge(case: &PlannedCase, o: &Observation) -> OracleOutcome {
                 | "boundary_tolerance"
                 | "crlf_header_injection"
                 | "default_shared_secret_bypass"
+                | "ajp_include_file_read"
         )
     });
     let robustness = matches!(

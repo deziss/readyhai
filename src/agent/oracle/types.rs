@@ -41,6 +41,20 @@ pub struct ProbeEvidence {
     /// the entire proof. The oracle reports only names that came back non-null, so this is the list
     /// of candidate-plus-evidence pairs the finding may be built from.
     pub graphql_resolve: Vec<(String, ProbeSnapshot)>,
+    /// The three legs of a Ghostcat (CVE-2020-1938) AJP include differential, sent over a *raw
+    /// TCP socket*, not the HTTP transport this struct's snapshots were built for. Each leg stores
+    /// what the judge actually needs instead of the full transcript: status, body length, the
+    /// body's SHA-256 and a first-bytes tag for leg identity. Replay is exact by construction,
+    /// without the byte-fidelity problem the raw-HTTP classes have: the AJP forward encoder
+    /// (`exec::ajp::ForwardRequest::encode`) is a *pure* function of the variant's inputs
+    /// (port, probe path, the case URL's host), so re-encoding a recorded leg reproduces the
+    /// identical wire bytes and re-sends the identical request — the HTTP classes cannot promise
+    /// that because their companions ride a request builder that re-derives encoding. A `None`
+    /// leg is a leg that was not recorded: connection refused (port closed), a budget that ran
+    /// out, or an unparseable reply. The judge reads exactly those three legs and nothing else
+    /// from the AJP side channel; the HTTP response the case's primary leg received is the
+    /// target answering its own AJP probe request, and it is *not* part of this differential.
+    pub ghostcat: Option<crate::agent::exec::ajp::AjpEvidence>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

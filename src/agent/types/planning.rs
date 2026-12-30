@@ -103,6 +103,33 @@ pub enum ProbeOracle {
         wrong_value: String,
         source: String,
     },
+    /// Ghostcat (CVE-2020-1938) differential over the AJP/1.3 forward connector. AJP is a raw
+    /// side channel on a *different transport and port* than the HTTP target the case names, so
+    /// this oracle carries the endpoint's TCP port and the protected resource to include-read;
+    /// the host is the target URL's host (see `exec::ajp` and `attacks::ghostcat`). Judged on three
+    /// legs actually sent: the attribute-free baseline and the serve-itself control must come back
+    /// clean (the *endpoint* refuses nothing — it is the probe's attributes that differ) while the
+    /// include leg returns protected-descriptor content that baseline does not. Every other outcome
+    /// — port closed, 403 on all legs, 403 only on the include leg — is Inconclusive, never a clean
+    /// Pass: this is a patch-status reading, and it is deliberately *not* a claim about the host's
+    /// filesystem (on the stock default servlet a path traversal normalizes to null, measured).
+    GhostcatDifferential {
+        /// The webapp-local protected resource the include leg reads (`/WEB-INF/web.xml`, a
+        /// `META-INF/*` descriptor, a class file). Serde-default so old plans load.
+        #[serde(default = "default_ghostcat_probe_path")]
+        probe_path: String,
+        /// The AJP connector's TCP port, distinct from the HTTP port the case URL uses.
+        #[serde(default = "default_ghostcat_port")]
+        port: u16,
+    },
+}
+
+fn default_ghostcat_probe_path() -> String {
+    crate::agent::exec::ajp::DEFAULT_PROBE_PATH.to_string()
+}
+
+fn default_ghostcat_port() -> u16 {
+    crate::agent::exec::ajp::DEFAULT_AJP_PORT
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
