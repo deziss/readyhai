@@ -282,7 +282,6 @@ pub fn send_with_probe_oracle(
             // Budget exhaustion is not a verdict, so it is simply not recorded: the oracle reports
             // "no resolve request was built or recorded", which is the truth the reader needs.
             if let Ok(snap) = send_companion(clients, target, host, budget, case, &payload, auth) {
-            if let Ok(snap) = send_companion(clients, target, host, budget, case, &payload, auth) {
                 evidence.graphql_resolve.push((name, snap));
             }
         }
