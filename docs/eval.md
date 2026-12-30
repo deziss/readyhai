@@ -226,6 +226,25 @@ ignored** (1,681 collected), `cargo fmt --check` clean, `cargo clippy --all-targ
 clean. This is the first single table that includes every suite shipped since v3.14.2 (`bfla-verb`,
 `default-secret*`, `ghostcat*`, `graphql-authority*`) measured on one tree.
 
+### Full-corpus re-measurement (2026-12-31, merged allocation-floor + multipart-intake tree, debug, `--k 1`, 26/26)
+
+Re-run in one session on `9f8117d` (everything above plus `lead/alloc.rs::lift_zero_grants` and the
+multipart XXE intake), debug binary rebuilt at the tip and staleness-checked before any suite ran,
+each suite under the same 300 s wall-clock ceiling and the same machine-wide fixture-port lock,
+chunked 13+13 at low priority. **26/26 rc=0** (a recorded `rc=0` line per suite in the two harness
+logs), recall 1.00 in every suite with FP 0 except the same two declared ceilings (`qa-api` 2 at cap
+precision 0.78; `agent-spa-clean` 1 at cap). Summed requests **2,994**; the only row that moved
+against the 2026-12-30 table is the `xxe` pair, 65 → 68 each, which is exactly the merged change:
+the upload intake is now its own sweep class and receives the framed document (`POST /api/feed/upload
+200` plus the callback on both xxe runs). `security-deep` is unchanged at **293 requests, 12 of 12**
+— the allocator floor's offline claim that no shipped eval grant moves (see the ledger section
+below) reproduces at execution level on the heaviest suite. Full per-suite lines are in the run
+logs; the row values match the harness output except as stated for `xxe*`.
+
+Unit gates on the merged tree, same session: **1,687 passed / 0 failed / 4 ignored** (1,691
+collected — +5 from the multipart pins, +4 from the floor pins, +1 `#[ignore]`d measurement
+harness), fmt clean, clippy `-D warnings` clean on both profiles.
+
 ### Measured results (2026-12-28)
 
 v3.14.2, `--k 2`, deterministic, no LLM, measured on a **release** build
