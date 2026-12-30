@@ -38,17 +38,80 @@ A value of `"*"` in the tables below marks a non-scalar: real engines refuse it 
 sub-selection and null the whole document (`Field 'users' of type '[User]' must have a selection of
 subfields`). That refusal is reproduced, because it is exactly why the oracle sends one resolve
 request per leaked name instead of asking for all of them at once.
+
+Two further routes come from `--clean` / no flag and are described in the OPERATION AUTHORITY
+section below. The three endpoints above are byte-identical in either mode: their judgement levels
+are pinned by `tests/eval/graphql.toml`, so the differential lives only in the authority pair.
+
+OPERATION AUTHORITY (`/api/authority/graphql`, second spec `authority.openapi.json`)
+------------------------------------------------------------------------------------
+The three endpoints above test what a schema *leaks*. These test what an execution *authorises*, for
+a defect a schema cannot describe: a handler that performs its authority check once per HTTP request
+and then executes every operation the document asks for. That is the well-known GraphQL authorization
+bypass -- one document selecting several fields, or `POST [{"query":...},{"query":...}]`, is still one
+*request*, so a check made once per request is made once for all of them.
+
+A caller proves who it is with `Authorization: Bearer <token>`; the two tokens are keyed by opaque
+literal and named by what they may read:
+
+  `rh-fixture-billing-reader`  scope `read` only            (the low-privilege caller)
+  `rh-fixture-account-owner`   scopes `read` and `account:read`
+
+`AUTHORITY_ROUTE` is the differential pair. The entire difference between the two modes is which of
+the two branches of `AuthorityDecision.decide` runs:
+
+  * defect: the caller's sufficiency for the required scope is worked out ONCE per HTTP request, from
+    the first field the request made the handler recognise, and that one answer is reused for every
+    later field;
+  * `--clean`: the same test is applied again per field.
+
+Nothing else differs — same schema, same routes, same tokens, same error text.
+
+Introspection is enabled on BOTH authority routes in BOTH modes. That is on purpose, not an
+oversight: a server that answers `__schema` while authorizing each field is what real GraphQL
+deployments look like, and it is the only reason the pair is measurable at all. With introspection
+closed, no channel reveals the field names, so a scanner could report this defect only by having the
+fixture's vocabulary hard-coded -- which would be measuring this file, not the class. Listing the
+names lets a detector discover the low-privilege-readable field and the scope-gated field itself,
+and it also means `graphql_introspection` legitimately fires on these routes (scored honestly in the
+suite via a reasoned [[allow]], not suppressed).
+
+
+The two batch channels that are *actually* executable, and why only those:
+
+  * several root selections in one document (`{ a: invoiceLead b: accountSummary }`) — the reply is
+    keyed by the alias each selection sent, so an answer is attributable to its selection;
+  * a JSON array body (`[{"query":...},{"query":...}]`) — answered by a JSON array of the same
+    length in the same request order, so element *i* is attributable to element *i*.
+
+A document holding several named operations without `operationName` is NOT executable: `graphql-js`
+answers `Must provide operation name if query contains multiple operations` and runs none of them, so
+this fixture says the same and a scanner must treat that as "not measured", never as "checked and
+refused". `BATCH_OFF_ROUTE` refuses array bodies in either mode, so "this endpoint does not accept
+batched documents" is an outcome a scanner can tell apart from a refusal. `GET /health` reports the
+active mode and `X-Fixture-Mode` repeats it on every response.
 """
 
 import difflib
 import http.server
 import json
+import os
 import re
 import sys
 import urllib.parse
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 18099
 LOG_FILE = sys.argv[2] if len(sys.argv) > 2 else None
+# The differential switch for the operation-authority pair. Positional arguments stay
+# `server.py <port> [log_file]` and a suite passes `--clean` after them (`server_args`), which is
+# the same convention the race and cve-2021-43798 fixtures use.
+CLEAN = "--clean" in sys.argv[1:] or os.environ.get("RH_FIXTURE_CLEAN") == "1"
+# Serve ONLY the operation-authority pair. The batch suites need this: the three schema-disclosure
+# endpoints are alive in the same process, and a suite that scores an authority finding must not also
+# collect `graphql_introspection` findings from an unrelated endpoint -- that would blur exactly the
+# number the suite exists to measure. Without the flag (i.e. for `tests/eval/graphql.toml`) every
+# route below behaves exactly as it always has.
+AUTHORITY_ONLY = "--authority-only" in sys.argv[1:]
 
 # name -> the JSON value a successful read returns. `"*"` = non-scalar needing a sub-selection.
 # The private names are spelled one edit away from obvious guesses (`userr`, `secretz`) so a
@@ -92,12 +155,44 @@ ENDPOINTS = {
     "/api/hardened/graphql": "hardened",
     "/api/safe/graphql": "safe",
 }
+
+# --- operation-authority pair ---------------------------------------------------------------
+# Literal bearer token -> the scopes it carries. The values are opaque on purpose: only the
+# low-scope token is ever handed to a scanner (as `RH_USER_TOKEN` in the suite), nothing here is a
+# name a caller could enumerate, and the role names appear nowhere in a response.
+AUTHORITY_TOKENS = {
+    "rh-fixture-billing-reader": ["read"],
+    "rh-fixture-account-owner": ["read", "account:read"],
+}
+
+# field -> value and the scope required to read it. Spelled so that none of these names is a
+# near-miss of what the schema-disclosure probe sends (`usr`, `secrts`, `profil`): a near-miss there
+# would make the disclosure class fire on these routes, where it is not the thing under test
+# (verified with difflib at the same cutoff `suggestion()` uses).
+AUTHORITY = {
+    "invoiceLead": {"value": {"invoiceId": "inv-4", "amount": "1150.00"}, "scope": "read"},
+    "accountSummary": {
+        "value": {"accountId": "acct-77", "tier": "enterprise"},
+        "scope": "account:read",
+    },
+}
+
+AUTHORITY_ROUTE = "/api/authority/graphql"
+# Answers 400 to a batched body in either mode, so "batching is not accepted here" stays a
+# distinguishable outcome instead of silently degrading into a pass.
+BATCH_OFF_ROUTE = "/api/authority/batched-off/graphql"
 INTROSPECTION_ON = {"open"}
 # The third endpoint models `suggestions: false` / a sanitizing error formatter.
 SUGGESTIONS_ON = {"open", "hardened"}
 
 TYPE_NAME = "Query"
 NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# What one request may hold. A document with more root selections than the endpoint refuses to
+# execute in bulk would let an alias flood stand in for authority; the limit keeps the pair about
+# the authority question and bounds the fixture's work per request.
+MAX_BATCH_ELEMENTS = 8
+
+MODE = "clean" if CLEAN else "defect"
 
 
 def log_hit(method: str, path: str) -> None:
@@ -248,6 +343,164 @@ def run_graphql(document: str, mode: str):
     return out
 
 
+def bearer_scopes(headers) -> list | None:
+    """Scopes the presented bearer token carries; None when the caller is not a known caller."""
+    value = headers.get("Authorization") or ""
+    if not value.startswith("Bearer "):
+        return None
+    return AUTHORITY_TOKENS.get(value[len("Bearer ") :].strip())
+
+
+def sufficient(scopes: list, field: str) -> bool:
+    """THE authority test: does this caller hold the scope `field` requires?
+
+    One call per field is what a correct handler does. The defect mode calls it once per HTTP
+    request instead, which is the whole differential (see `run_authority_request`).
+    """
+    return AUTHORITY[field]["scope"] in scopes
+
+
+def operation_declarations(document: str) -> int:
+    """How many operation definitions a document declares.
+
+    Needed because `top_level_selections` reads the *first* selection set, so a document with two
+    named operations would have its second operation silently attributed to the first. `graphql-js`
+    refuses such a document outright
+    (`Must provide operation name if query contains multiple operations`) and executes nothing, so
+    the count lets the fixture say the same instead of inventing an attribution.
+    """
+    depth = 0
+    count = 0
+    for token in re.finditer(r"[A-Za-z_]\w*|[{}]", document):
+        tok = token.group(0)
+        if tok == "{":
+            if depth == 0:
+                count += 1
+            depth += 1
+        elif tok == "}":
+            depth = max(0, depth - 1)
+    return count
+
+
+def run_authority_unit(document: str, decide) -> dict:
+    """Answer one operation.
+
+    `decide(field)` answers "may this caller read `field`?" — this function never decides that
+    itself, which is what lets both modes share it line for line.
+    """
+    if operation_declarations(document) > 1:
+        return {
+            "errors": [
+                {
+                    "message": "Must provide operation name if query contains multiple operations."
+                }
+            ]
+        }
+    if re.search(r"__schema\b", document) or re.search(r"__type\s*[({:]", document):
+        # Introspection is ENABLED on the authority pair in BOTH modes, deliberately.
+        #
+        # A server that answers `__schema` while enforcing authorization per field is the ordinary
+        # production shape, and it is exactly why `graphql_introspection` is its own class here
+        # rather than a stepping stone to a severity claim: the names are public, the values are not.
+        # The alternative -- refusing introspection here -- leaves NO channel that reveals the field
+        # names at all, so a detector could only find this defect by having `invoiceLead` and
+        # `accountSummary` hard-coded, which would measure this file instead of the class. Listing
+        # the names is what lets the probe discover the pair itself.
+        #
+        # This is the one behaviour the two modes share by design; the differential is solely which
+        # branch of the `decide` closure runs.
+        authority_field_nodes = [{"name": n} for n in AUTHORITY]
+        if re.search(r"__schema\b", document):
+            # `fields` hangs off `queryType` exactly as a real introspection answer puts it there
+            # for `__schema { queryType { fields { name } } }`. `types` is also present because the
+            # disclosure class parses it, and both keys are what the shape implies.
+            return {
+                "data": {
+                    "__schema": {
+                        "queryType": {"name": TYPE_NAME, "fields": authority_field_nodes},
+                        "types": [{"name": TYPE_NAME}, {"name": "String"}],
+                    }
+                }
+            }
+        return {"data": {"__type": {"name": TYPE_NAME, "fields": authority_field_nodes}}}
+    selections = top_level_selections(document)
+    typename = bool(re.search(r"__typename\b", document))
+    if not selections and not typename:
+        return {"data": None, "errors": [{"message": "Syntax Error: Empty selection set."}]}
+
+    errors, data = [], {}
+    if typename:
+        data["__typename"] = TYPE_NAME
+    for alias, name in selections:
+        if name not in AUTHORITY:
+            # No suggestions here: the enumerated-names class is measured on the other endpoints,
+            # and letting it fire here too would blur which claim this fixture pair is testing.
+            errors.append(
+                {"message": f"Cannot query field '{name}' on type '{TYPE_NAME}'."}
+            )
+            continue
+        if not decide(name):
+            # A resolver-level authorization refusal: the field validated (so it exists) and
+            # resolves to null. graphql-js reports resolver errors with the field's `path`, which
+            # carries the alias — the second, independent attribution channel.
+            errors.append(
+                {
+                    "message": f"Missing scope: {AUTHORITY[name]['scope']} for field "
+                    f"'{name}' on type '{TYPE_NAME}'.",
+                    "path": [alias],
+                }
+            )
+            data[alias] = None
+            continue
+        data[alias] = AUTHORITY[name]["value"]
+
+    out = {"data": data if data else None}
+    if errors:
+        out["errors"] = errors
+    return out
+
+
+def run_authority_request(payload, scopes: list):
+    """Answer one HTTP request, which may hold several operations.
+
+    The only difference between the two modes is the branch that builds `decide`. Everything below
+    it — the loop, the shapes, the error text — is shared code, so the measured difference can only
+    be the placement of the authority check.
+    """
+    documents = [
+        element.get("query", "") if isinstance(element, dict) else ""
+        for element in payload
+    ] if isinstance(payload, list) else [payload.get("query", "")]
+
+    if CLEAN:
+        # The correct handler: the check runs again for every field.
+        def decide(field: str) -> bool:
+            return sufficient(scopes, field)
+
+    else:
+        # The defect, and the shape real GraphQL authorization bugs take: `context => canRead()`
+        # evaluated once when the request is authorised, then reused while every operation in the
+        # document is executed. The answer is derived from the first field the handler recognises.
+        recognised = next(
+            (
+                field
+                for document in documents
+                for _alias, field in top_level_selections(document)
+                if field in AUTHORITY
+            ),
+            None,
+        )
+        once = sufficient(scopes, recognised) if recognised else False
+
+        def decide(_field: str) -> bool:
+            return once
+
+    answers = [run_authority_unit(document, decide) for document in documents]
+    # Attribution for the batch channel: a JSON array body is answered by an array of the same
+    # length, in the same order, one GraphQL response per element.
+    return answers if isinstance(payload, list) else answers[0]
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -258,6 +511,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         raw = json.dumps(obj).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
+        self.send_header("X-Fixture-Mode", MODE)
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
         self.wfile.write(raw)
@@ -278,8 +532,60 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return payload["query"]
         except Exception:
             pass
+        return self.query_document()
+
+    def query_document(self) -> str:
         query = urllib.parse.urlsplit(self.path).query
         return urllib.parse.parse_qs(query, keep_blank_values=True).get("query", [""])[0]
+
+    def json_payload(self, raw: bytes):
+        """Parsed JSON body: a dict (one operation) or a list (a batch). None when unparseable."""
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except Exception:
+            return None
+
+    def handle_authority(self, path: str, raw: bytes) -> None:
+        """The operation-authority routes. Note where the credential is checked: once here."""
+        scopes = bearer_scopes(self.headers)
+        if scopes is None:
+            # `graphql-http`'s wording for a rejected credential, so the refusal looks like the
+            # control a scanner compares against rather than like something this fixture invented.
+            return self.send_json(
+                401, {"errors": [{"message": "Unauthorized – Invalid token"}]}
+            )
+        payload = self.json_payload(raw)
+        if payload is None:
+            payload = {"query": self.query_document()}
+        batched = isinstance(payload, list)
+        if batched and path == BATCH_OFF_ROUTE:
+            # In BOTH modes. This is what lets a scanner tell "this endpoint does not accept
+            # batched documents" apart from "each operation was checked and refused".
+            return self.send_json(
+                400,
+                {"errors": [{"message": "Operation batch size limit 1 exceeded for this server"}]},
+            )
+        if batched and not payload:
+            return self.send_json(400, {"errors": [{"message": "Must provide query string."}]})
+        if batched and len(payload) > MAX_BATCH_ELEMENTS:
+            return self.send_json(
+                400,
+                {
+                    "errors": [
+                        {
+                            "message": f"Operation batch size limit {MAX_BATCH_ELEMENTS} exceeded "
+                            f"for this server"
+                        }
+                    ]
+                },
+            )
+        elements = payload if batched else [payload]
+        if not all(
+            isinstance(e, dict) and isinstance(e.get("query"), str) and e["query"].strip()
+            for e in elements
+        ):
+            return self.send_json(400, {"errors": [{"message": "Must provide query string."}]})
+        return self.send_json(200, run_authority_request(payload, scopes))
 
     def handle_request(self, method: str) -> None:
         path = urllib.parse.urlsplit(self.path).path
@@ -288,11 +594,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         # alive, so a request whose body is left unread would desynchronise the next response on the
         # same socket and produce findings that depend on connection reuse.
         raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
-        mode = ENDPOINTS.get(path)
+        if path in (AUTHORITY_ROUTE, BATCH_OFF_ROUTE):
+            return self.handle_authority(path, raw)
+        mode = ENDPOINTS.get(path) if not AUTHORITY_ONLY else None
         if mode is None:
             # The eval harness waits on /health before it starts probing.
             if path == "/health":
-                return self.send_json(200, {"status": "ok"})
+                return self.send_json(200, {"status": "ok", "mode": MODE})
             if path in ("/", "/openapi.json"):
                 return self.spa_shell()
             return self.send_json(404, {"error": "not found"})
