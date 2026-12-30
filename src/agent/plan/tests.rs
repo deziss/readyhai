@@ -2908,3 +2908,58 @@ fn a_plan_cap_note_distinguishes_slack_from_lost_coverage() {
         "{coverage}"
     );
 }
+
+/// The demotion is the whole point of the tag, so it is pinned where the cut is computed. A
+/// BFLA mutating-verb probe that this build just started shipping must sort strictly *below* an
+/// untagged business-logic case under `plan_order` with nothing to prioritise (`any_priority`
+/// false) -- that is the only ordering under which a Deep plan's 100-case cap spends its cut on
+/// the new axis instead of on the graded case. Measured reason: untagged, exactly this ordering
+/// was inverted and `security-deep` lost `business-logic-negative-qty` (recall 1.00 -> 0.917).
+///
+/// Built from the real emitter and a case shaped like the one that was lost (`boundary`,
+/// `source = "openapi"`), not from hand-tagged fixtures, so the emitter -> `plan_order` chain is
+/// what is under test.
+#[test]
+fn a_tagged_bfla_verb_probe_is_cut_before_an_untagged_business_logic_case() {
+    use crate::agent::attacks::auth::plan_auth_attacks;
+    use crate::agent::attacks::injection::NEW_CLASS_CASE_SOURCE;
+    use crate::agent::unvalidated_breadth;
+
+    let mut d = Discovery::default();
+    d.routes.push(route("/admin/users", 403));
+    let creds = Credentials::default().with("alice", "alice-token");
+    let verb = plan_auth_attacks(&d, &creds, Depth::Deep)
+        .into_iter()
+        .find(|c| c.title.starts_with("BFLA verb differential"))
+        .expect("a privileged route gets the mutating-verb differential at Deep");
+    assert_eq!(verb.source.as_deref(), Some(NEW_CLASS_CASE_SOURCE));
+
+    // The shape of the case that used to be evicted: an untagged, non-authz business-logic probe.
+    let mut logic = crate::agent::fixtures::planned("TC-BL", "boundary", "POST", "/api/checkout");
+    logic.source = Some("openapi".to_string());
+
+    assert_eq!(
+        unvalidated_breadth(&verb).map(|s| s.to_string()),
+        Some(crate::agent::types::planning::NEW_CLASS_BREADTH.to_string()),
+        "the verb probe must be counted as newly shipped breadth wherever the cut is reported"
+    );
+    assert_eq!(unvalidated_breadth(&logic), None);
+
+    let key = plan_order(false);
+    assert!(
+        key(&logic) < key(&verb),
+        "business-logic {:?} must outrank verb-probe {:?} in the cut order",
+        key(&logic),
+        key(&verb)
+    );
+    // And the cut itself: sorted by the key, the graded case survives a 1-case limit.
+    let mut plan = vec![verb.clone(), logic.clone()];
+    plan.sort_by_key(|c| key(c));
+    assert_eq!(plan[0].component, "/api/checkout");
+    assert_eq!(plan[1].component, verb.component);
+    let note = plan_cap_note(&plan, 1, "Deep");
+    assert!(
+        note.contains("1 newly shipped probe"),
+        "the dropped verb probe must be reported as slack, not as lost coverage: {note}"
+    );
+}

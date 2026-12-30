@@ -472,6 +472,12 @@ fn extend_bfla_verb_axis(
         );
         c.secured = Some(true);
         c.route_status = *st;
+        // New-class breadth, tagged at the emitter: both shapes of this axis shipped in this
+        // build and are graded by their own suites (`bfla-verb`, `bfla-verb-clean`), not by the
+        // coverage they already earn elsewhere. Without this tag they entered the ordinary tier
+        // and the Deep plan cap spent a graded business-logic case on them (security-deep recall
+        // 1.00 -> 0.917, measured). Same seam as the injection emitter's NoSQL differential.
+        c.source = Some(crate::agent::attacks::injection::NEW_CLASS_CASE_SOURCE.to_string());
         out.push(c);
         if out.len() >= cap || verb_axis_count(out) >= BFLA_VERB_FANOUT {
             return;
@@ -497,6 +503,10 @@ fn extend_bfla_verb_axis(
         c.secured = Some(true);
         c.route_status = *st;
         c.headers = vec![("X-HTTP-Method-Override".into(), "PUT".into())];
+        // The other half of the same new axis, tagged for the same measured reason as the direct
+        // probe above; it is a `GET`, so it is *not* covered by the dry-run mutating-verb guard
+        // and would otherwise sit in the ordinary tier taking a graded case's slot.
+        c.source = Some(crate::agent::attacks::injection::NEW_CLASS_CASE_SOURCE.to_string());
         out.push(c);
     }
 }
@@ -1047,6 +1057,91 @@ mod tests {
                 .count()
                 <= 8
         );
+    }
+
+    /// The plan-cap contract of the verb axis, pinned at the emitter. Both shapes of the axis are
+    /// probes this build only just started shipping, so they carry `NEW_CLASS_CASE_SOURCE` and
+    /// `plan_order` treats them as unvalidated breadth: they may cost a plan slot only in what is
+    /// left over, never in coverage that already earns its place. Measured reason -- untagged,
+    /// `security-deep` lost a graded business-logic case to them (recall 1.00 -> 0.917), exactly
+    /// the drift the injection emitter's NoSQL differential once caused and was fixed the same way.
+    ///
+    /// The other half of the pin is the negative: the pre-existing role cases, the JWT tampering
+    /// cases and the path/header-bypass cases must NOT be tagged. Their `security-deep` coverage is
+    /// shipped, benchmarked coverage, and demoting it would trade a known-blind spot for a new one.
+    #[test]
+    fn only_the_verb_axis_is_tagged_new_class_breadth_never_the_shipped_auth_cases() {
+        use crate::agent::attacks::injection::NEW_CLASS_CASE_SOURCE;
+        let mut d = Discovery::default();
+        d.routes.push(DiscoveredRoute {
+            path: "/admin/panel".into(),
+            method: "GET".into(),
+            status_code: 403,
+            input_surface: InputSurface::None,
+            ..Default::default()
+        });
+        d.routes.push(DiscoveredRoute {
+            path: "/admin/users".into(),
+            method: "GET".into(),
+            status_code: 401,
+            input_surface: InputSurface::None,
+            ..Default::default()
+        });
+        let creds = Credentials::default()
+            .with("alice", &make_hs256_sample())
+            .with("admin", "admin-token");
+        let cases = plan_auth_attacks(&d, &creds, Depth::Deep);
+
+        let verb: Vec<&PlannedCase> = cases.iter().filter(|c| dfla_title(c)).collect();
+        assert_eq!(
+            verb.len(),
+            BFLA_VERB_FANOUT,
+            "the axis must still emit its budget: {:?}",
+            cases.iter().map(|c| &c.title).collect::<Vec<_>>()
+        );
+        for c in &verb {
+            assert_eq!(
+                c.source.as_deref(),
+                Some(NEW_CLASS_CASE_SOURCE),
+                "a newly shipped verb-axis probe must be tagged, or the plan cap spends graded \
+                 coverage on it: {}",
+                c.title
+            );
+        }
+
+        let shipped: Vec<&PlannedCase> = cases.iter().filter(|c| !dfla_title(c)).collect();
+        assert!(
+            shipped
+                .iter()
+                .any(|c| c.title.starts_with("BFLA privilege separation")),
+            "the role axis must still be planned"
+        );
+        assert!(
+            shipped.iter().any(|c| c.title.contains("JWT")),
+            "the jwt axis must still be planned"
+        );
+        assert!(
+            shipped.iter().any(|c| c.title.contains("bypass")),
+            "the path/header bypass axis must still be planned"
+        );
+        for c in &shipped {
+            assert_ne!(
+                c.source.as_deref(),
+                Some(NEW_CLASS_CASE_SOURCE),
+                "shipped, benchmarked auth coverage must stay non-speculative: {} [{:?}]",
+                c.title,
+                c.source
+            );
+        }
+        // Standard plans no axis at all, so nothing there can be tagged either.
+        for c in plan_auth_attacks(&d, &creds, Depth::Standard) {
+            assert_ne!(
+                c.source.as_deref(),
+                Some(NEW_CLASS_CASE_SOURCE),
+                "the axis is Deep-only, so a Standard plan must be unchanged: {}",
+                c.title
+            );
+        }
     }
 
     /// G17's soundness contract, graded where the grading lives: a non-admin's verb-differential
