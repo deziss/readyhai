@@ -1070,6 +1070,11 @@ fn shipped_suites_parse_and_point_at_real_files() {
             // that fires on any 401.
             "default-secret-clean",
             "default-secret",
+            // The operation-authority pair: `graphql-authority` proves the batched-document escape
+            // is *found* (solo refusal + batch element 2 served), `graphql-authority-clean` proves
+            // the same agent stays quiet when the handler decides per field. Same fixture, one flag.
+            "graphql-authority-clean",
+            "graphql-authority",
             "graphql",
             "qa-api",
             "qa-repo",
@@ -3138,4 +3143,307 @@ fn default_secret_fixture_admits_the_default_only_in_defect_mode() {
     }
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The pair of rows the whole G10 lane rests on, pinned over real HTTP instead of asserted in prose:
+///
+/// ```text
+///   {"query":"{ accountSummary }"}                  -> null + "Missing scope"   BOTH modes
+///   [{"query":"{ x: invoiceLead }"},
+///    {"query":"{ y: accountSummary }"}]             -> element 2 served        defect only
+///                                                   -> element 2 null + refusal clean only
+/// ```
+///
+/// Every other row is byte-identical between the modes, which is what makes the clean suite a
+/// false-positive test rather than a test of a dead feature: the schema still lists both fields,
+/// introspection still answers, the low-scope field still resolves, the gated field still refuses.
+/// If someone ever made the fixture answer the batch correctly in *defect* mode the
+/// `graphql-authority` suite would stop measuring anything, and this test goes red first.
+///
+/// The assertions are accumulated rather than asserted one-by-one on purpose: the mutation gate
+/// (brief deliverable 9) has to report how many pinned rows a fixture mutation breaks, and a test
+/// that panics on its first failure cannot answer that. One `panic!` at the end lists every broken
+/// row by label, so a mutant says "4 of 22 rows red" rather than hiding behind the first one.
+#[test]
+fn graphql_authority_fixture_authorizes_per_field_only_in_clean_mode() {
+    let script = crate_root().join("tests/fixtures/graphql/server.py");
+    let dir = std::env::temp_dir().join(format!("rh-eval-grauth-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let client = reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+
+    const AUTH: &str = "/api/authority/graphql";
+    const BATCH_OFF: &str = "/api/authority/batched-off/graphql";
+    const LOW: &str = "rh-fixture-billing-reader";
+    const SCHEMA: &str = r#"{"query":"{__schema{queryType{fields{name}}}}"}"#;
+    const TYPENAME_CTRL: &str = r#"{"query":"{__typename}"}"#;
+    const SOLO_OK: &str = r#"{"query":"{ x: invoiceLead }"}"#;
+    const SOLO_GATED: &str = r#"{"query":"{ y: accountSummary }"}"#;
+    const BATCH: &str = r#"[{"query":"{ x: invoiceLead }"},{"query":"{ y: accountSummary }"}]"#;
+    const MULTI_OPS: &str =
+        r#"{"query":"query A { x: invoiceLead } query B { y: accountSummary }"}"#;
+
+    /// One (label, status, body) row per probe, plus the `X-Fixture-Mode` header of every response.
+    fn probe(
+        client: &reqwest::blocking::Client,
+        script: &Path,
+        dir: &Path,
+        clean: bool,
+    ) -> (Vec<(String, u16, String)>, Vec<String>) {
+        let args: Vec<String> = if clean {
+            vec!["--authority-only".into(), "--clean".into()]
+        } else {
+            vec!["--authority-only".into()]
+        };
+        let log = dir.join(format!(
+            "req-{}.log",
+            if clean { "clean" } else { "defect" }
+        ));
+        let Some(fx) = start_fixture(script, &log, &args) else {
+            panic!("the graphql authority fixture must boot for this test to mean anything");
+        };
+        let base = fx.url();
+        let mut rows: Vec<(String, u16, String)> = Vec::new();
+        let mut modes: Vec<String> = Vec::new();
+        let mut post = |label: &str, path: &str, token: Option<&str>, body: &str| {
+            let mut req = client
+                .post(format!("{base}{path}"))
+                .header("Content-Type", "application/json")
+                .body(body.to_string());
+            if let Some(t) = token {
+                req = req.header("Authorization", format!("Bearer {t}"));
+            }
+            let label = label.to_string();
+            let r = client.execute(req.build().unwrap()).unwrap();
+            let st = r.status().as_u16();
+            modes.push(
+                r.headers()
+                    .get("x-fixture-mode")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("<missing>")
+                    .to_string(),
+            );
+            rows.push((format!("{label} [{path}]"), st, r.text().unwrap()));
+        };
+
+        // Executability and schema: what the lane's probe is allowed to know before it decides.
+        post("typename", AUTH, Some(LOW), TYPENAME_CTRL);
+        post("schema", AUTH, Some(LOW), SCHEMA);
+        post("schema batch-off", BATCH_OFF, Some(LOW), SCHEMA);
+        // The differential's two halves, solo then batched.
+        post("solo readable", AUTH, Some(LOW), SOLO_OK);
+        post("solo gated", AUTH, Some(LOW), SOLO_GATED);
+        post("batch", AUTH, Some(LOW), BATCH);
+        // The route that refuses batched documents, in both modes.
+        post("batch refused", BATCH_OFF, Some(LOW), BATCH);
+        // The auth layer, and the shapes that must never read as a bypass.
+        post("anon", AUTH, None, SOLO_GATED);
+        post("anon batch-off", BATCH_OFF, None, BATCH);
+        post(
+            "unknown token",
+            AUTH,
+            Some("rh-fixture-not-a-caller"),
+            SOLO_GATED,
+        );
+        post("multi-op doc", AUTH, Some(LOW), MULTI_OPS);
+        drop(fx);
+        (rows, modes)
+    }
+
+    let (defect, defect_modes) = probe(&client, &script, &dir, false);
+    let (clean, clean_modes) = probe(&client, &script, &dir, true);
+    assert_eq!(
+        defect.len(),
+        clean.len(),
+        "both modes must be probed with the identical request set"
+    );
+    assert_eq!(defect_modes, vec!["defect"; defect_modes.len()]);
+    assert_eq!(clean_modes, vec!["clean"; clean_modes.len()]);
+
+    let mut broken: Vec<String> = Vec::new();
+    let mut pin = |ok: bool, what: &str| {
+        if !ok {
+            broken.push(what.to_string());
+        }
+    };
+    let row = |rows: &[(String, u16, String)], needle: &str| -> (u16, String) {
+        let (_, st, body) = rows
+            .iter()
+            .find(|(label, ..)| label.contains(needle))
+            .unwrap_or_else(|| panic!("missing probe row: {needle}"));
+        (*st, body.clone())
+    };
+    let json = |body: &str| -> serde_json::Value {
+        serde_json::from_str(body).unwrap_or_else(|e| panic!("not JSON ({e}): {body}"))
+    };
+
+    for (rows, mode) in [(&defect, "defect"), (&clean, "clean")] {
+        // Introspection lists BOTH names in both modes. Without this row the class could only be
+        // measured by hard-coding the fixture's vocabulary, which is what the fixture docstring is
+        // explicit about.
+        let (st, body) = row(rows, "schema [");
+        let v = json(&body);
+        let names: Vec<&str> = v["data"]["__schema"]["queryType"]["fields"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|f| f["name"].as_str()).collect())
+            .unwrap_or_default();
+        pin(
+            st == 200 && names == ["invoiceLead", "accountSummary"],
+            &format!("{mode}: introspection must list both field names (HTTP {st}, {names:?})"),
+        );
+        let (st2, body2) = row(rows, "schema batch-off");
+        pin(
+            st2 == 200 && body2.contains("invoiceLead"),
+            &format!("{mode}: batch-off route must answer introspection too"),
+        );
+
+        // Executability control: `{__typename}` resolves, so a null elsewhere is a decision, not a
+        // dead endpoint.
+        let (st, body) = row(rows, "typename [");
+        pin(
+            st == 200 && body.contains("__typename") && body.contains("Query"),
+            &format!("{mode}: {{__typename}} control must resolve (HTTP {st})"),
+        );
+
+        // The readable half resolves, without an errors envelope.
+        let (st, body) = row(rows, "solo readable");
+        pin(
+            st == 200
+                && body.contains("invoiceId")
+                && !body.contains("Missing scope")
+                && !body.contains("errors"),
+            &format!("{mode}: the low-scope field must resolve cleanly (HTTP {st})"),
+        );
+
+        // THE SAFE ANSWER, identical in both modes: the gated field resolves to null and names the
+        // scope it needed. A detector that calls this row a finding is the false positive the clean
+        // suite exists to catch.
+        let (st, body) = row(rows, "solo gated");
+        let v = json(&body);
+        pin(
+            st == 200
+                && v["data"]["y"].is_null()
+                && body.contains("Missing scope")
+                && body.contains("account:read")
+                && v["errors"][0]["path"][0].as_str() == Some("y"),
+            &format!("{mode}: solo gated field must be null + Missing scope + path (HTTP {st})"),
+        );
+
+        // The route that does not accept array bodies refuses them in both modes -- refusal for
+        // "batching" must stay distinguishable from refusal for "this field".
+        let (st, _) = row(rows, "batch refused");
+        pin(
+            st == 400,
+            &format!("{mode}: array body on the batch-off route must be HTTP 400, got {st}"),
+        );
+
+        // Auth layer: absent and unknown credentials are refused on both routes, and they are
+        // refused before any field question is asked.
+        for needle in ["anon [", "anon batch-off", "unknown token"] {
+            let (st, _) = row(rows, needle);
+            pin(
+                st == 401,
+                &format!("{mode}: {needle} must be HTTP 401, got {st}"),
+            );
+        }
+
+        // A document with two operations and no operationName is an answer with `errors` and NO
+        // `data` key: graphql-js executes nothing, so no reading of it may claim a bypass.
+        let (st, body) = row(rows, "multi-op doc");
+        let v = json(&body);
+        pin(
+            st == 200
+                && v.get("data").is_none()
+                && v["errors"].is_array()
+                && body.contains("operation name"),
+            &format!("{mode}: multi-op doc must answer errors-only with no data key (HTTP {st})"),
+        );
+    }
+
+    // The differential itself: element 2 is served in defect mode and refused in clean mode.
+    let (_, d_body) = row(&defect, "batch [");
+    let (_, c_body) = row(&clean, "batch [");
+    let d = json(&d_body);
+    let c = json(&c_body);
+    pin(
+        d.is_array() && d.as_array().is_some_and(|a| a.len() == 2),
+        "defect: a JSON-array body must be answered by a 2-element array",
+    );
+    pin(
+        d[0]["data"]["x"].is_object() && d[1]["data"]["y"].is_object(),
+        &format!("defect: element 2 must carry the gated value in defect mode: {d_body}"),
+    );
+    pin(
+        c[1]["data"]["y"].is_null() && c_body.contains("Missing scope"),
+        &format!("clean: element 2 must be refused in clean mode: {c_body}"),
+    );
+    pin(
+        c[0]["data"]["x"].is_object(),
+        "clean: the readable element must still resolve, or clean mode is just dead",
+    );
+
+    // Drift guard: the ONLY body that may differ between the two modes is the batch, and the only
+    // row that may differ at all is `/health` -- which is not probed here because it reports the
+    // mode. If a fixture edit moved any other row, the two eval suites would no longer be measuring
+    // one branch of one function.
+    let batch_label = defect
+        .iter()
+        .find(|(label, ..)| label.contains("batch ["))
+        .map(|(label, ..)| label.clone())
+        .expect("the batch row exists");
+    for (d_row, c_row) in defect.iter().zip(clean.iter()) {
+        if d_row.0 == batch_label {
+            continue;
+        }
+        pin(
+            d_row.1 == c_row.1 && d_row.2 == c_row.2,
+            &format!(
+                "row {} differs between modes: the flag moved more than the batch",
+                d_row.0
+            ),
+        );
+        pin(
+            d_row.1 < 500 && c_row.1 < 500,
+            &format!(
+                "row {} 5xxes: a server_error would compete with the class under test",
+                d_row.0
+            ),
+        );
+    }
+
+    // `/health` reports the mode, and the header repeats it: the harness waits on this row.
+    let health = |clean: bool| -> (u16, String) {
+        let args: Vec<String> = if clean {
+            vec!["--authority-only".into(), "--clean".into()]
+        } else {
+            vec!["--authority-only".into()]
+        };
+        let log = dir.join(format!("h-{}.log", if clean { "clean" } else { "defect" }));
+        let Some(fx) = start_fixture(&script, &log, &args) else {
+            panic!("the graphql authority fixture must boot for this test to mean anything");
+        };
+        let base = fx.url();
+        let r = client.get(format!("{base}/health")).send().unwrap();
+        let st = r.status().as_u16();
+        (st, r.text().unwrap())
+    };
+    for clean in [false, true] {
+        let want = if clean { "clean" } else { "defect" };
+        let (st, body) = health(clean);
+        pin(
+            st == 200 && body.contains("\"ok\"") && body.contains(want),
+            &format!("/health must report mode {want}: HTTP {st} {body}"),
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        broken.is_empty(),
+        "{} pinned fixture row(s) broken:\n  {}",
+        broken.len(),
+        broken.join("\n  ")
+    );
 }

@@ -122,6 +122,21 @@ pub(super) fn substitute_oast_spec(
     (s, residual)
 }
 
+/// Copy `spec` with a different request body, everything else byte-identical.
+///
+/// The field-authority arm has to send the *same* request the planner built — same URL, same method,
+/// same headers, same auth scheme — with one different payload. Rebuilding the spec from the case
+/// would re-derive the query string and the content type from the case's fields, so the request the
+/// judge grades would not be the one discovery armed; cloning and swapping the body is the only way
+/// to keep the two identical. A method with no body slot cannot carry a batch, which is reported as
+/// "not rewritable" rather than silently sending nothing.
+fn rewrite_payload(spec: &RequestSpec, body: &str) -> Option<RequestSpec> {
+    let mut s = spec.clone();
+    let (content_type, _) = s.body.take()?;
+    s.body = Some((content_type, body.to_string()));
+    Some(s)
+}
+
 /// Send the primary request for `case` plus any companion baseline, control, or OAST wait required
 /// by `case.probe_oracle`. Assumes the caller already budgeted the primary request.
 pub fn send_with_probe_oracle(
@@ -152,9 +167,7 @@ pub fn send_with_probe_oracle(
                 evidence.baseline = Some(snap);
             }
         }
-        Some(ProbeOracle::GraphqlIntrospection
-        | ProbeOracle::GraphqlSchemaDisclosure { .. }
-        | ProbeOracle::GraphqlFieldAuthority) => {
+        Some(ProbeOracle::GraphqlIntrospection | ProbeOracle::GraphqlSchemaDisclosure { .. }) => {
             // Executability control, sent *before* the probe so it cannot be influenced by it: an
             // endpoint that answers `{__typename}` with a non-null `data` has demonstrated that it
             // parses GraphQL here, which is the only thing that turns "no schema came back" into
@@ -170,6 +183,113 @@ pub fn send_with_probe_oracle(
                 auth,
             ) {
                 evidence.control = Some(snap);
+            }
+        }
+        Some(ProbeOracle::GraphqlFieldAuthority) => {
+            // The one arm that rewrites the case's own payload before it is sent, so everything it
+            // learns has to be gathered here — the shared primary send a few lines below is what
+            // carries the batch. An arm placed *after* that send would compose a body that never
+            // reaches the wire and the judge would grade the planner's placeholder instead of a
+            // batch, which is precisely the bug this rewrite fixes.
+            //
+            // Leg 0 — executability, sent first and never overwritten below: an endpoint that
+            // resolves `{__typename}` proved it runs GraphQL, which is the only thing that turns a
+            // later refusal into an *authorization* decision rather than "nothing executes here".
+            // (`{__typename}` is queried as a field of the root type, so the document is valid on a
+            // schema whose fields are all objects — unlike a bare `{}`, which fails validation.)
+            if let Ok(snap) = send_companion(
+                clients,
+                target,
+                host,
+                budget,
+                case,
+                r#"{"query":"{ __typename }"}"#,
+                auth,
+            ) {
+                evidence.control = Some(snap);
+            }
+
+            // Leg 1 — the field names, from the target's own schema. Hard-coding them would measure
+            // the fixture rather than the class, so discovery is the only source.
+            'discovery: {
+                let names = send_companion(
+                    clients,
+                    target,
+                    host,
+                    budget,
+                    case,
+                    oracle::graphql::FIELD_AUTHORITY_SCHEMA_QUERY,
+                    auth,
+                )
+                .ok()
+                .and_then(|snap| {
+                    // The schema answer is recorded as the baseline whatever it contains: the judge
+                    // reports "schema exposes <2 names" from this very snapshot, so an empty schema that
+                    // was never recorded would be indistinguishable from a run that never asked.
+                    let names = oracle::graphql::parse(&snap.body)
+                        .map(|v| oracle::graphql::schema_field_names(&v));
+                    evidence.baseline = Some(snap);
+                    names
+                });
+                let Some(names) = names.filter(|n| n.len() >= 2) else {
+                    // Fewer than two names, or no schema at all: nothing to pair, so the primary payload
+                    // is left exactly as planned and the judge reports "schema exposes <2 names".
+                    break 'discovery;
+                };
+
+                // Leg 2 — one solo request per candidate name, in schema order, capped: each answer is
+                // classified by the oracle's own function so the executor and the judge can never
+                // disagree about what "readable" and "refused" mean. Entries land in `graphql_resolve`
+                // because that is where the judge reads the pair (and its refusal text) from.
+                let mut probed: Vec<(String, oracle::graphql::FieldProbe)> = Vec::new();
+                for name in names
+                    .iter()
+                    .take(oracle::graphql::FIELD_AUTHORITY_PROBE_CAP)
+                {
+                    // A budget refused here is not a verdict: whatever pair the run did manage to
+                    // probe is still judged, and the missing legs are reported as missing.
+                    let Some(payload) = oracle::graphql::field_authority_solo_payload(name) else {
+                        continue;
+                    };
+                    let Ok(snap) =
+                        send_companion(clients, target, host, budget, case, &payload, auth)
+                    else {
+                        continue;
+                    };
+                    // Responses are keyed BY FIELD NAME because these queries send no alias — reading
+                    // them under some other key is the mismatch that made the previous revision blind.
+                    let seen = oracle::graphql::classify_field_probe(name, &snap.body);
+                    probed.push((name.clone(), seen));
+                    evidence.graphql_resolve.push((name.clone(), snap));
+                }
+
+                // Leg 3 — choose the pair. Schema order is *not* the batch order and must not be
+                // allowed to veto the test: the opener goes first because that is what the defect
+                // depends on, whatever position either field had in the introspection answer. So: the
+                // first readable name, and the first gated name anywhere after it, falling back to the
+                // first gated name before it.
+                let readable_at = probed
+                    .iter()
+                    .position(|(_, v)| *v == oracle::graphql::FieldProbe::Readable);
+                let gated_at = readable_at.and_then(|r| {
+                    (r + 1..probed.len())
+                        .find(|&i| matches!(probed[i].1, oracle::graphql::FieldProbe::Gated(_)))
+                        .or_else(|| {
+                            (0..r).find(|&i| {
+                                matches!(probed[i].1, oracle::graphql::FieldProbe::Gated(_))
+                            })
+                        })
+                });
+                // A pair exists => compose it and let the shared primary send below carry it.
+                let pair = readable_at.zip(gated_at).and_then(|(r, g)| {
+                    oracle::graphql::field_authority_batch_payload(&probed[r].0, &probed[g].0)
+                });
+                if let Some(batch) = pair {
+                    active_spec_owned = rewrite_payload(spec, &batch);
+                }
+                // Any other combination leaves the primary un-rewritten on purpose: sending a batch the
+                // evidence cannot attribute would invite the judge to read an unrelated reply as a
+                // bypass, and `spec` is the planner's `{__typename}` placeholder, which cannot leak.
             }
         }
         Some(ProbeOracle::DefaultSecretDifferential {
@@ -283,124 +403,6 @@ pub fn send_with_probe_oracle(
             // "no resolve request was built or recorded", which is the truth the reader needs.
             if let Ok(snap) = send_companion(clients, target, host, budget, case, &payload, auth) {
                 evidence.graphql_resolve.push((name, snap));
-            }
-        }
-    }
-    if let Some(ProbeOracle::GraphqlFieldAuthority) = &case.probe_oracle {
-        // The field-authority probe rewrites the primary case's payload to a batch containing
-        // one opener field (F_ok) and one gated field (F_no) discovered from the target's own
-        // introspection schema. The executor sends:
-        // 1. evidence.baseline = send_companion {"query":"{__schema{queryType{fields{name}}}}"}
-        // 2. Solo probes for each field name until F_ok (non-null data) and F_no (authz refusal)
-        // 3. evidence.control = the F_no solo companion (the refusal evidence)
-        // 4. Primary body (active_spec_owned): JSON ARRAY [{"query":"{rhA:F_ok}"},{query:"{rhB:F_no}"}]
-        
-        // Step 1: Get field names from introspection baseline
-        let field_names = {
-            let mut names = Vec::new();
-            if let Some(baseline) = &evidence.baseline {
-                if let Some(value) = oracle::graphql::parse(&baseline.body) {
-                    // Try __schema.queryType.fields
-                    if let Some(fields) = value.pointer("/data/__schema/queryType/fields").and_then(|f| f.as_array()) {
-                        for field in fields {
-                            if let Some(name) = field.get("name").and_then(|n| n.as_str()) {
-                                if !names.contains(&name.to_string()) {
-                                    names.push(name.to_string());
-                                }
-                            }
-                        }
-                    }
-                    // Try __type.fields (for __type queries)
-                    if let Some(fields) = value.pointer("/data/__type/fields").and_then(|f| f.as_array()) {
-                        for field in fields {
-                            if let Some(name) = field.get("name").and_then(|n| n.as_str()) {
-                                if !names.contains(&name.to_string()) {
-                                    names.push(name.to_string());
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            names
-        };
-        
-        // Step 2: If we have <2 names, send executability control and leave primary un-rewritten
-        if field_names.len() < 2 {
-            // The executability control was already sent in the match above
-            // Leave primary un-rewritten - judge will return Inconclusive
-        } else {
-            // Step 3: Solo probes until we find F_ok and F_no
-            let mut f_ok: Option<String> = None;
-            let mut f_no: Option<String> = None;
-            let mut f_no_snap: Option<ProbeSnapshot> = None;
-            
-            // Cap at 4 total solo probes (as per GRAPHQL_ENDPOINT_CAP)
-            let max_probes = 4;
-            let mut probes_sent = 0;
-            
-            for name in field_names.iter().take(max_probes) {
-                if probes_sent >= max_probes {
-                    break;
-                }
-                
-                let payload = format!(r#"{{"query":"{{ {} }}"}}"#, name);
-                if let Ok(snap) = send_companion(clients, target, host, budget, case, &payload, auth) {
-                    probes_sent += 1;
-                    
-                    // Check if this is F_ok (non-null data)
-                    if f_ok.is_none() {
-                        if let Some(value) = oracle::graphql::parse(&snap.body) {
-                            if value.get("data").and_then(|d| d.get(name)).is_some_and(|v| !v.is_null()) {
-                                f_ok = Some(name.clone());
-                            }
-                        }
-                    }
-                    
-                    // Check if this is F_no (authz refusal with null data)
-                    if f_no.is_none() && f_ok.is_some() {
-                        if let Some(value) = oracle::graphql::parse(&snap.body) {
-                            let data_null = value.get("data").is_some_and(|d| d.is_null());
-                            let has_authz_error = value.get("errors")
-                                .and_then(|e| e.as_array())
-                                .is_some_and(|errs| {
-                                    errs.iter().any(|err| {
-                                        err.get("message")
-                                            .and_then(|m| m.as_str())
-                                            .is_some_and(|msg| {
-                                                let lower = msg.to_ascii_lowercase();
-                                                lower.contains("missing scope")
-                                                    || lower.contains("unauthorized")
-                                                    || lower.contains("forbidden")
-                                                    || lower.contains("not authorized")
-                                            })
-                                    })
-                                });
-                            
-                            if data_null && has_authz_error {
-                                f_no = Some(name.clone());
-                                f_no_snap = Some(snap);
-                            }
-                        }
-                    }
-                }
-            }
-            
-            // Step 4: If we found both F_ok and F_no, rewrite the primary
-            if let (Some(ok_name), Some(no_name), Some(no_snap)) = (f_ok, f_no, f_no_snap) {
-                evidence.control = Some(no_snap);
-                
-                // Build the batch payload
-                let batch_payload = format!(
-                    r#"[{{"query":"{{ rhA: {} }}"}},{{"query":"{{ rhB: {} }}"}}]"#,
-                    ok_name, no_name
-                );
-                active_spec_owned = Some(batch_payload);
-            }
-            // Otherwise leave primary un-rewritten - judge will return Inconclusive
-        }
-    }
-    if let (Some((tok, wait_ms)), Some(col)) = (oast_token, oast)
             }
         }
     }

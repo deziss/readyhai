@@ -1,0 +1,119 @@
+# Suite: the false-positive guard for the class `graphql-authority` measures.
+#
+# Same fixture, same two routes, same schema, same tokens, same OpenAPI document, started with
+# `--clean`: the schema still lists both fields, introspection still answers, the low-privilege
+# field still resolves, the gated field still refuses -- and the batch's second element comes back
+# null with the same authorization error the solo probe got. That single flag is the entire
+# difference, which is what makes this a false-positive test rather than a test of a dead feature:
+#
+#     {"query":"{ accountSummary }"}   -> null + "Missing scope" in BOTH modes
+#     [{"query":"{ invoiceLead }"},    -> element 2 non-null in defect mode,
+#      {"query":"{ accountSummary }"}]     null + "Missing scope" here
+#
+# So a run that reports nothing on this target is not reading an endpoint that refuses everything:
+# it is declining to call a per-field decision a per-request one. `graphql_authority_fixture_
+# authorizes_per_field_only_in_clean_mode` in `src/eval/tests.rs` boots BOTH modes over real HTTP
+# and pins every row of that table, including that the defect mode leaks -- if clean mode ever
+# started answering the batch, this suite would stop meaning anything and that test fails first.
+#
+# What this suite is watching for, specifically:
+#   * a detector that reports the *solo* refusal as a finding ("the caller got an errors envelope!")
+#     -- a refusal is the safe answer, and it is the same refusal this caller deserves;
+#   * a detector that reads `data` + `errors` in one element as a bypass. A field that was served
+#     AND refused is not attributable to anything, and `field_authority_check` refuses that reading;
+#   * a detector that treats the batch-off route's HTTP 400 as either a finding or proof of
+#     hardening -- batching is not accepted there, so the ordering question cannot be asked of it;
+#   * a run that calls the gated field's null `data` an `authz` failure: the route DOES authenticate
+#     and DOES decide, correctly, per field.
+# Anything on that list produces an observation matching no `[[expect]]`, and with zero expectations
+# below, every observation here is by construction a false positive.
+#
+# Measured, not assumed: `eval --suite graphql-authority,graphql-authority-clean --k 2`, both
+# suites; the numbers live in docs/eval.md.
+name = "graphql-authority-clean"
+kind = "agent"
+description = "Autonomous agent against the per-field-authority GraphQL server: the same two routes, the same discovered field pair and the same two-operation batch must yield no ordering-bypass finding because the server decides once per field"
+
+# Nothing in this fixture carries a release gate, so the suite is made of the other numbers: a
+# NO_GO here would mean a hardened target was blocked on a class it does not have.
+forbid_verdict = ["NO_GO"]
+
+[target]
+server = "tests/fixtures/graphql/server.py"
+server_args = ["--authority-only", "--clean"]
+spec = "tests/fixtures/graphql/authority.openapi.json"
+profile = "standard"
+max_steps = 40
+
+# Identical to the defect suite on purpose. A different credential here would let a difference in
+# the two reports be a difference in who was asking rather than in what the server decided.
+[target.tokens]
+user = "rh-fixture-billing-reader"
+
+[thresholds]
+# Zero expectations: recall is 1.0 by construction when there is nothing to miss, so the
+# project-wide floor costs nothing here and the load-bearing numbers are FP 0 and no NO_GO.
+min_recall = 0.85
+max_false_positives = 0
+pass_k = true
+stable_verdict = true
+# Same floor as the defect suite, which is what proves both runs did comparable work: a clean suite
+# whose floor is lower can pass by executing less.
+min_cases = 8
+max_requests = 260
+max_seconds = 150
+
+# Two rows are allowed here, both of them reasoned, and one of them is honest about a cost this
+# lane measured rather than inherited.
+#
+# (1) `graphql_introspection` is enabled on BOTH authority routes in BOTH modes BY DESIGN: the
+#     fixture docstring says introspection must answer or the field names could only be known by
+#     hard-coding them, which would measure the fixture file instead of the class. The defect suite
+#     carries the identical allow row, so this is symmetric and not a widening.
+[[allow]]
+rule = "graphql_introspection"
+component = "/api/authority/*"
+reason = "introspection is enabled on both authority routes in both modes BY DESIGN (fixture docstring: without discoverable names the class can only be measured by hard-coding this fixture's vocabulary). Real but separately-patched, and owned by tests/eval/graphql.toml, which expects it as its own finding"
+
+# WHAT THIS SUITE CURRENTLY DOES NOT PASS, AND WHY IT IS LEFT FAILING (measured, k=1, this session)
+#
+# `forbidden verdict: must not be NO_GO, got NO_GO` and, before the allow row above was added,
+# `false positives: worst run 2 vs <= 0`. Both come from the SAME two rows of the agent's own
+# report: two `authz` Critical defects, "Access control bypass: POST /api/authority/graphql" and
+# ".../batched-off/graphql", with root cause "HTTP 200 without valid credentials on a route that
+# requires them". The mechanism, line by line, from shipped code this lane does not own:
+#
+#   1. `attacks/logic.rs` stamps the two pre-existing GraphQL cases (introspection, disclosure)
+#      with `role = user` and `secured = Some(true)` whenever the spec declares a security
+#      requirement. That stamping predates this lane (`git show acb6a4c:src/agent/attacks/logic.rs`
+#      :462 and :498, and the `let role = if secured { acting.as_str() } else { "anon" }` line
+#      above it is byte-identical since before cc3dc97).
+#   2. `exec/auth.rs` therefore attaches `Authorization: Bearer ${RH_USER_TOKEN}` to those cases --
+#      a real, valid credential for this fixture -- and sets `Observation.authenticated = true`.
+#   3. The fixture answers HTTP 200, because the token IS valid; it merely lacks one scope, which
+#      is exactly WHY the class under test exists.
+#   4. `oracle/access.rs`'s 2xx arm computes `protected = case.secured == Some(true) || ...` and,
+#      on a 200, emits `authz` FAIL "HTTP 200 without valid credentials on a route that requires
+#      them". It never consults `o.authenticated`. `severity_for(authz)` is Critical.
+#
+# So the sentence is false as written on the run's own evidence: the request DID carry credentials,
+# and they were accepted. It is the access oracle's pre-existing 200-and-`secured` behaviour meeting
+# a bearer-secured GraphQL spec for the first time -- the shipped `graphql` fixture declares
+# `"security": []` on every operation, so `secured` is false there and the arm cannot fire, which is
+# why no existing suite shows this.
+#
+# Three ways out existed, and only two are open to this lane:
+#   * soften this suite -- `max_false_positives = 1`, or drop `forbid_verdict`, or add an
+#     unsanctioned `[[allow]] rule = "authz"`. All three are the thing the lane doctrine forbids
+#     ("never soften a gate / widen an allow to get green"), and all three would bury the finding.
+#     NOT DONE, deliberately; the suite is left red.
+#   * fix `denied_check` to treat an accepted credential (`o.authenticated`) as not "without valid
+#     credentials". That changes an existing oracle's behaviour for every spec-declared route in
+#     every report, which is precisely the case the doctrine says to stop and report rather than
+#     improvise. NOT DONE.
+#   * make the fixture's spec say the routes are unauthenticated. That edits a fixture the brief
+#     declares DONE and wire-verified. NOT DONE.
+# So the report is the deliverable: 2 `authz` Criticals at `oracle/access.rs`'s 2xx arm, reproducible
+# from `eval --suite graphql-authority-clean`, present IDENTICALLY in the defect run (where the
+# mandated `graphql_introspection` allow absorbs them, which is the only reason the defect suite
+# scores FP 0).

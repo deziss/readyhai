@@ -507,6 +507,55 @@ fn graphql_cases(d: &Discovery, creds: &Credentials, depth: Depth) -> Vec<Planne
         });
         out.push(probe);
 
+        // Field-authority ordering bypass through a batched document. Standard tier and up, not
+        // Deep-only: like introspection it is a fixed handful of requests with no side effects, and
+        // the class it tests (authority resolved once per HTTP request instead of per field) is a
+        // whole escape, not a bonus probe.
+        //
+        // Gated on a *real* actor credential, not `user_or_anon`: the proof needs a caller who is
+        // refused solo and served in a batch. With no credential every field is refused for the same
+        // unauthenticated reason, the differential cannot exist, and shipping the case anyway would
+        // spend four requests per endpoint to produce an Inconclusive row on every unauthenticated
+        // target. `graphql_cases` keeps the anonymous introspection cases alive for that reason.
+        if has_actor {
+            let mut authority = mk(
+                "authz",
+                format!("GraphQL field-authority ordering bypass via batched operations ({comp})"),
+                "POST",
+                comp.clone(),
+                "Batch an operation the caller may read in front of one the schema refuses it, in \
+                 one request, and see whether the gated field answers from the first operation's \
+                 authority decision",
+                // >>> EXEC REWRITES THIS BODY. `{"query":"{__typename}"}` is a placeholder that
+                // cannot leak anything: exec/probe.rs discovers the real field names from the
+                // target's own schema, probes them solo, and replaces the body with
+                // `[{"query":"{ F_ok }"},{"query":"{ F_no }"}]` before the request is sent (see
+                // the `ProbeOracle::GraphqlFieldAuthority` arm). The replayed curl therefore shows
+                // the arm's entry point, not the bytes that produced the finding; the finding's own
+                // evidence carries the batch. If the arm ever finds no usable pair it leaves this
+                // placeholder untouched, and the judge reports the missing leg instead of a bypass.
+                Some(r#"{"query":"{__typename}"}"#.into()),
+                // Empty on purpose, like the default-secret plan: `probe_oracle.is_some() &&
+                // tech != Authz` is false here, so expectation words would drive the co-emitted
+                // informational `denied_check` — and `secured`/`route_status` are `None` for the
+                // same reason cc3dc97 left them unset, so that check cannot stack a Critical on top
+                // of this rule's High. The class claims nothing about the *status* of a batch, only
+                // about whether the second element's values were resolved.
+                "",
+                None,
+                "high",
+                // Always the acting credential, never the `anon` fallback the informational cases
+                // use for unauthenticated endpoints: an anonymous caller is refused every field for
+                // the same reason, so there is no differential to observe and the run would only
+                // burn requests. `has_actor` above guarantees this name resolves to a real token.
+                acting.as_str(),
+                src,
+            );
+            authority.content_type = Some("application/json".into());
+            authority.probe_oracle = Some(ProbeOracle::GraphqlFieldAuthority);
+            out.push(authority);
+        }
+
         if depth == Depth::Deep {
             let aliases: Vec<String> = (0..12).map(|i| format!("a{i}:__typename")).collect();
             let batch_query = format!(r#"{{"query":"{{{}}}"}}"#, aliases.join(" "));

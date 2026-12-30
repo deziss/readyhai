@@ -35,6 +35,16 @@ pub fn severity_for(code: &str, tech: Technique) -> Severity {
         // headroom the grade leaves before Critical would over-claim, consistent with the
         // evidence-class restraint that split `oast_xxe_oob` from `oast_callback` below.
         | "default_shared_secret_bypass"
+        // GraphQL field authority decided once per HTTP request instead of once per field, so a
+        // batch whose first operation the caller *may* run carries a second operation the caller may
+        // not. The values returned ARE the evidence — the caller's own credential was refused one
+        // solo request earlier, in this same run — which is exactly what separates this from the
+        // GraphQL name classes below (those prove only that names exist and are graded Low/Medium).
+        // High, not Critical: the escape is proven for one credential against one schema on one
+        // route, so the blast radius beyond that pair is measured only by the gated field itself,
+        // while `authz` (Critical) rides whatever the whole route holds. Same evidence-class
+        // restraint that keeps `default_shared_secret_bypass` and `oast_xxe_oob` at High.
+        | "graphql_field_authz_ordering_bypass"
         // Blind XXE proven only by an out-of-band callback. The judge sees the inbound callback
         // REQUEST (path + token) and can never see what the target read, so the evidence proves
         // "the parser resolved an external entity", not "internal content reached the caller" —
@@ -119,6 +129,7 @@ pub const FAILURE_CODES: &[&str] = &[
     "graphql_introspection",
     "graphql_schema_disclosure",
     "graphql_name_enumeration",
+    "graphql_field_authz_ordering_bypass",
     "cacheable_session_exposure",
     "control_differential",
     "expected_status",
@@ -266,6 +277,14 @@ cache cannot hold one user's body under another user's key.",
             "Business-logic or workflow validation bypass",
             "OWASP A04:2021 Insecure Design / API6:2023",
             "Enforce server-side state transitions, workflow prerequisites, and positive/bounded business quantities at the transactional domain layer.",
+        ),
+        "graphql_field_authz_ordering_bypass" => (
+            "Field authorization bypassed by batching operations in one request",
+            "OWASP API5:2023 Broken Function Level Authorization / API1:2023 (CWE-863 Incorrect Authorization)",
+            "Resolve authorization per operation and per field, not once per HTTP request: run the \
+             authority check for every element of a batch document (and every field of a \
+             multi-operation document) with the caller's own credential, and reject the whole \
+             batch if any element would be refused solo.",
         ),
         "graphql_introspection" => (
             "GraphQL schema introspection enabled",
