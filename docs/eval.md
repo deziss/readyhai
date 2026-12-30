@@ -145,6 +145,51 @@ applied for the measurement and reverted (`md5sum` confirmed afterwards):
   **not** satisfy the new id. The second expectation is therefore evidence of one specific request
   shape, not a second name for the first one.
 
+### Full-corpus re-measurement (2026-12-30, debug build, `--k 1`, all 26 suites)
+
+The whole shipped corpus (`tests/eval/*.toml`, 26 suites) was re-run in one session on the merged
+tree at `33d5425` (v3.14.2 + Ghostcat + the A1 oracle fix + GraphQL field-authority batching + the
+verb-axis eviction fix), debug binary, `--k 1`, ceiling 300 requests. **26/26 rc=0**, every suite at
+recall 1.00 with FP 0 except the two declared ceilings it was tuned to: `qa-api` at its limit of 2
+(precision 0.78, `worst run 2 vs <= 2`) and `agent-spa-clean` at its cap of 1. Summed requests
+**2,988**. `security-deep` is back to 12 of 12 (293 requests) on the first run after the drift was
+resolved. The rows below are from that run (this tree, debug); the 2026-12-28 table underneath stays
+as the published v3.14.2 release-build pair and is not restated here.
+
+| Suite | recall | FP | precision | requests | verdict (run) |
+|---|---|---|---|---|---|
+| `agent-api` | 1.00 | 0 | 1.00 | 188 | `NO_GO` |
+| `agent-diff` | 1.00 | 0 | 1.00 | 21 | `CONDITIONAL_GO` |
+| `agent-memory` | 1.00 | 0 | 1.00 | 386 | `NO_GO` |
+| `agent-spa` | 1.00 | 0 | 1.00 | 129 | `NO_GO` |
+| `agent-spa-clean` | 1.00 | 1 (cap) | – | 103 | `CONDITIONAL_GO`, `NO_GO` not reached |
+| `agent-spa-noauth` | 1.00 | 0 | 1.00 | 85 | `NOT_EVALUATED` |
+| `bfla-verb` | 1.00 | 0 | 1.00 | 89 | `NO_GO` |
+| `bfla-verb-clean` | 1.00 | 0 | 1.00 | 89 | `CONDITIONAL_GO` |
+| `cache` | 1.00 | 0 | 1.00 | 119 | `CONDITIONAL_GO` |
+| `cve-2021-43798` | 1.00 | 0 | 1.00 | 110 | `NO_GO` |
+| `cve-2021-43798-clean` | 1.00 | 0 | 1.00 | 94 | `CONDITIONAL_GO`, `NO_GO` not reached |
+| `default-secret` | 1.00 | 0 | 1.00 | 94 | `CONDITIONAL_GO` |
+| `default-secret-clean` | 1.00 | 0 | 1.00 | 70 | `CONDITIONAL_GO`, `NO_GO` not reached |
+| `ghostcat` | 1.00 | 0 | 1.00 | 108 | `CONDITIONAL_GO` |
+| `ghostcat-clean` | 1.00 | 0 | 1.00 | 100 | `CONDITIONAL_GO`, `NO_GO` not reached |
+| `graphql` | 1.00 | 0 | 1.00 | 190 | `CONDITIONAL_GO` |
+| `graphql-authority` | 1.00 | 0 | 1.00 | 98 | `CONDITIONAL_GO` |
+| `graphql-authority-clean` | 1.00 | 0 | 1.00 | 88 | `CONDITIONAL_GO`, `NO_GO` not reached |
+| `qa-api` | 1.00 | 2 (cap) | 0.78 | 186 | `NoGo/Fail` |
+| `qa-repo` | 1.00 | 0 | 1.00 | static | `Warn` |
+| `race` | 1.00 | 0 | 1.00 | 70 | `CONDITIONAL_GO` |
+| `race-clean` | 1.00 | 0 | 1.00 | 70 | `CONDITIONAL_GO`, `NO_GO` not reached |
+| `security-deep` | 1.00 | 0 | 1.00 | 293 | `NO_GO` |
+| `whitebox-exploit` | 1.00 | 0 | 1.00 | 78 | `NO_GO` |
+| `xxe` | 1.00 | 0 | 1.00 | 65 | `CONDITIONAL_GO` |
+| `xxe-clean` | 1.00 | 0 | 1.00 | 65 | `CONDITIONAL_GO`, `NO_GO` not reached |
+
+Unit gates on the same tree, same session: `cargo test --bins` **1,678 passed / 0 failed / 3
+ignored** (1,681 collected), `cargo fmt --check` clean, `cargo clippy --all-targets -- -D warnings`
+clean. This is the first single table that includes every suite shipped since v3.14.2 (`bfla-verb`,
+`default-secret*`, `ghostcat*`, `graphql-authority*`) measured on one tree.
+
 ### Measured results (2026-12-28)
 
 v3.14.2, `--k 2`, deterministic, no LLM, measured on a **release** build
