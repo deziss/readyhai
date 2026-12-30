@@ -370,7 +370,9 @@ pub fn plan_order(any_priority: bool) -> impl Fn(&PlannedCase) -> (u8, u8, u8, u
 
 /// Which kind of *unvalidated breadth* this case is, if any: `attack-data` payload-pack rows, or
 /// built-in probes of a class this build only just started shipping ([`PACK_CASE_SOURCE`] /
-/// [`NEW_CLASS_CASE_SOURCE`], which the injection emitter sets and nowhere else). `None` means the
+/// [`NEW_CLASS_CASE_SOURCE`], set at the emitter by the two emitters whose new probes were each
+/// measured evicting a graded case at the cap: the injection emitter (pack rows, the twin/NoSQL
+/// differentials) and the BFLA verb axis in `attacks/auth.rs`). `None` means the
 /// case is coverage this project has already benchmarked, so the case-cap cut may not be spent on
 /// it while unvalidated breadth remains.
 ///
