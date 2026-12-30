@@ -114,7 +114,7 @@ impl VerificationSummary {
         self.not_reproduced = n(VerifyVerdict::NotReproduced);
         self.unverified = n(VerifyVerdict::Unverified);
         self.replayed = self.confirmed + self.flaky + self.not_reproduced;
-        self.pass_k = (self.replayed > 0).then(|| self.confirmed as f64 / self.replayed as f64);
+        self.pass_k = (self.replayed > 0).then_some(self.confirmed as f64 / self.replayed as f64);
     }
 
     /// "75%" / "not evaluated".

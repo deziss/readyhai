@@ -372,8 +372,13 @@ enum Cmd {
         #[arg(long, default_value = "readyhai-dashboard")]
         out: PathBuf,
     },
-    /// MCP server over stdio (tools: scan, checks, run, findings) for agents like Claude Code
-    Mcp,
+    /// MCP server (tools: scan, checks, run, findings, agent runs) for agents like Claude Code.
+    /// Over stdio by default; `--http` serves POST /mcp instead, with READYHAI_MCP_TOKEN as bearer token.
+    Mcp {
+        /// Serve HTTP on this address (loopback by default when given without a value)
+        #[arg(long, num_args = 0..=1, default_missing_value = mcp::http::DEFAULT_BIND, value_name = "BIND")]
+        http: Option<String>,
+    },
     /// Health probe for the container HEALTHCHECK
     Ping {
         #[arg(long, default_value = "http://127.0.0.1:8080/health")]
@@ -1293,8 +1298,11 @@ fn run() -> anyhow::Result<u8> {
             eprintln!("dashboard: {}", p.display());
             Ok(0)
         }
-        Cmd::Mcp => {
-            mcp::serve_stdio()?;
+        Cmd::Mcp { http } => {
+            match http {
+                Some(bind) => mcp::http::serve_http(&bind)?,
+                None => mcp::serve_stdio()?,
+            }
             Ok(0)
         }
         Cmd::Ping { url } => {

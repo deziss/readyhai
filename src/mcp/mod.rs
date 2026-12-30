@@ -4,10 +4,13 @@
 //! check enumeration, run finding queries, and autonomous multi-agent security testing.
 
 pub mod agent_bridge;
+pub mod http;
 pub mod protocol;
 pub mod scanner;
 pub mod tools;
 
+#[cfg(test)]
+mod http_tests;
 #[cfg(test)]
 mod tests;
 
