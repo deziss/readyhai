@@ -363,8 +363,9 @@ pub fn executed_applicable(cases: &BTreeMap<String, usize>) -> usize {
 
 /// INCONCLUSIVE / `executed_applicable`. None when none ran.
 pub fn inconclusive_rate(cases: &BTreeMap<String, usize>) -> Option<f64> {
+    let inconclusive = cases.get("INCONCLUSIVE").copied().unwrap_or(0);
     let executed = executed_applicable(cases);
-    (executed > 0).then(|| cases.get("INCONCLUSIVE").copied().unwrap_or(0) as f64 / executed as f64)
+    (executed > 0).then_some(inconclusive as f64 / executed as f64)
 }
 
 impl RunScore {
