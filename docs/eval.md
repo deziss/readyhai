@@ -546,8 +546,9 @@ requests each — i.e. the axis's *own* suites still get the axis, which is what
 the demotion only bites when an unrelated plan is at its cap, and `bfla-verb`'s four-path fixture plan
 is nowhere near one), then five more (`agent-spa`, `graphql-authority`, `ghostcat`, `agent-api`,
 `qa-api`) at their baselines too, `qa-api` at recall 1.00 with its declared 2-FP ceiling. Gates on the
-final tree: `cargo test --bins` 1,681 passed / 0 failed (1,679 + the two here), `cargo fmt --check`
-clean, `cargo clippy --all-targets -- -D warnings` clean.
+final tree: `cargo test --bins` **1,678 passed / 0 failed / 3 ignored** — the baseline's 1,676
+passing plus the two here — `cargo fmt --check` clean, `cargo clippy --all-targets -- -D warnings`
+clean.
 
 What this fix does **not** do, stated because the section above spent two bullets refusing to do it:
 it does not touch `unvalidated_breadth`'s predicate, does not add a required-coverage pin, and does
