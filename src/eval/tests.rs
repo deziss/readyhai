@@ -2310,6 +2310,154 @@ fn xxe_fixture_grants_a_fetch_only_to_what_a_real_parser_must_resolve() {
     }
 }
 
+/// The upload intake must behave exactly like the in-band intake for the *bytes the probe actually
+/// sends*, and the callback must appear only in defect mode.
+///
+/// Why this exists next to the test above rather than inside it: the shapes there are hand-written
+/// strings posted to `/api/feed/import`, so nothing in them would change if the shipped frame in
+/// `exploit::probe::multipart_frame` drifted, or if `parse_xml` stopped unwrapping a container, or
+/// if the upload route grew its own parse path with its own flag. Here the bytes come from the same
+/// function `build_one` wraps the recipe in, they go to the route the probe targets, and the fetch
+/// decision is the fixture's. That is the whole chain the eval measures, minus the agent.
+#[test]
+fn xxe_upload_intake_fetches_from_the_shipped_frame_only_in_defect_mode() {
+    use crate::agent::exploit::probe;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap();
+    let (tx, rx) = mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        for stream in l.incoming().flatten() {
+            let mut buf = [0u8; 2048];
+            let mut stream = stream;
+            let mut text = String::new();
+            if let Ok(n) = stream.read(&mut buf) {
+                text = String::from_utf8_lossy(&buf[..n])
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
+            }
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+            let _ = tx.send(text);
+        }
+    });
+    let callback = format!("http://{addr}/readyhai-oob");
+
+    // The document exactly as the recipe ships it, then exactly as the probe frames it. Not a
+    // hand-written multipart string: that would test my idea of the frame instead of the frame.
+    let recipe = &probe::recipes_for("xxe-and-entity")[0];
+    let doc = recipe.payload.replace("{canary}", &callback);
+    let framed = probe::multipart_frame(&doc);
+    assert!(
+        framed.contains(&callback),
+        "the frame must carry the substituted callback URL; got {framed}"
+    );
+
+    let script = crate_root().join("tests/fixtures/xxe/server.py");
+    let dir = std::env::temp_dir().join(format!("rh-eval-xxe-mp-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let c = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+
+    for clean in [false, true] {
+        let args: Vec<String> = clean.then(|| "--clean".to_string()).into_iter().collect();
+        let Some(fx) = start_fixture(&script, &dir.join(format!("mp-{clean}.log")), &args) else {
+            return;
+        };
+        let want = !clean;
+
+        // (1) The upload intake takes the shipped frame. reqwest's `form` feature is off (Cargo.toml)
+        // for the same reason the probe cannot use it: the bytes must be literal.
+        let r = c
+            .post(format!("{}{}", fx.url(), "/api/feed/upload"))
+            .header("Content-Type", probe::MULTIPART_FRAME_CONTENT_TYPE)
+            .body(framed.clone())
+            .send()
+            .unwrap();
+        let status = r.status().as_u16();
+        assert!(
+            status < 500,
+            "the shipped frame made the {} fixture fail: HTTP {status}",
+            if clean { "clean" } else { "defect" }
+        );
+        assert!(
+            status == 200,
+            "the frame must be accepted by the upload intake, or the probe's request shape is \
+             wrong and the eval would only ever measure a 4xx: HTTP {status}"
+        );
+        let hit = match rx.recv_timeout(Duration::from_millis(if clean { 700 } else { 2500 })) {
+            Ok(line) => {
+                assert!(
+                    line.contains("/readyhai-oob"),
+                    "unexpected request line: {line}"
+                );
+                true
+            }
+            Err(_) => false,
+        };
+        assert_eq!(
+            hit,
+            want,
+            "shipped frame at the upload intake: expected {} a fetch from the {} parser",
+            if want { "exactly" } else { "no" },
+            if clean { "clean" } else { "defect" }
+        );
+
+        // (2) The frame's own plain-document row: a container is not an attack. Same wrapper, an
+        // inert document, still no fetch — so a clean-mode FP cannot come from framing alone.
+        let inert = probe::multipart_frame("<readyhai><item>1</item></readyhai>");
+        let r = c
+            .post(format!("{}{}", fx.url(), "/api/feed/upload"))
+            .header("Content-Type", probe::MULTIPART_FRAME_CONTENT_TYPE)
+            .body(inert)
+            .send()
+            .unwrap();
+        assert!(
+            r.status().as_u16() < 500,
+            "inert frame made the fixture fail"
+        );
+        assert!(
+            rx.recv_timeout(Duration::from_millis(700)).is_err(),
+            "a framed document with no external reference must not fetch in either mode"
+        );
+
+        // (3) The differential is still one thing: the same document in-band still fetches in the
+        // defect mode and not in the clean one, so the upload route was not wired to a second,
+        // differently-configured parser with its own flag.
+        let r = c
+            .post(format!("{}{}", fx.url(), "/api/feed/import"))
+            .header("Content-Type", "application/xml")
+            .body(doc.clone())
+            .send()
+            .unwrap();
+        assert!(
+            r.status().as_u16() < 500,
+            "in-band document made the fixture fail"
+        );
+        let in_band = match rx.recv_timeout(Duration::from_millis(if clean { 700 } else { 2500 })) {
+            Ok(line) => {
+                assert!(
+                    line.contains("/readyhai-oob"),
+                    "unexpected request line: {line}"
+                );
+                true
+            }
+            Err(_) => false,
+        };
+        assert_eq!(
+            in_band, want,
+            "the SAME document must be decided the same way through either container; the modes \
+             must differ only in parser configuration"
+        );
+    }
+}
+
 /// The `cve-2021-43798` pair's entire claim is that a traversal finding is graded from the
 /// escaped-to *content*, and that the clean twin differs from the defect twin **in that one thing
 /// and nothing else**. `EXPECTED.md` documented the whole shape table from a hand-run curl script,
