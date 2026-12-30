@@ -3803,3 +3803,93 @@ fn http_on_raw_port(port: u16) -> Vec<u8> {
     let _ = s.read_to_end(&mut buf);
     buf
 }
+
+/// Ceiling for any single tracked file. The largest legitimate tracked file measured today is
+/// `CHANGELOG.md` at ~300 KB; what this gate exists to stop is a build product entering the index.
+/// The incident that prompted it: a lane left 191 MB of `readyhai` binaries in `./.localbin/`
+/// inside its worktree during the 2026-12 campaign. They stayed untracked only because the agent
+/// staged explicit paths — one `git add -A` away from a permanently bloated checkout.
+const TRACKED_FILE_CEILING_BYTES: u64 = 1024 * 1024;
+
+/// Why a tracked path may not be committed, if it may not. Pure (bytes + size in, verdict out)
+/// so the gate itself can be pinned by small fixtures instead of a 2 MB test file.
+fn tracked_file_violation(head: &[u8], size: u64) -> Option<&'static str> {
+    if head.starts_with(b"\x7fELF") {
+        return Some("is a compiled binary (ELF magic)");
+    }
+    if size > TRACKED_FILE_CEILING_BYTES {
+        return Some("exceeds the 1 MiB tracked-file ceiling");
+    }
+    None
+}
+
+#[test]
+fn no_tracked_file_is_a_compiled_binary_or_oversized() {
+    if Command::new("git").arg("--version").output().is_err() {
+        eprintln!("skipping: no git");
+        return;
+    }
+    let root = crate_root();
+    let out = Command::new("git")
+        .current_dir(&root)
+        .args(["ls-files", "-z"])
+        .output()
+        .expect("`git ls-files` must run in a checkout");
+    assert!(out.status.success(), "`git ls-files -z` failed");
+    let mut checked = 0usize;
+    for raw in out.stdout.split(|b| *b == 0) {
+        if raw.is_empty() {
+            continue;
+        }
+        let rel = std::path::Path::new(std::str::from_utf8(raw).expect("ls-files paths are utf-8"));
+        let p = root.join(rel);
+        // A tracked-but-absent path is a dirty checkout, not a size or format violation.
+        let Ok(md) = std::fs::metadata(&p) else {
+            continue;
+        };
+        if !md.is_file() {
+            continue;
+        }
+        let mut f = std::fs::File::open(&p).unwrap();
+        let mut head = [0u8; 8];
+        let n = std::io::Read::read(&mut f, &mut head).unwrap_or(0);
+        if let Some(why) = tracked_file_violation(&head[..n], md.len()) {
+            panic!(
+                "tracked file `{}` {why}; build products and scratch must stay out of the index \
+                 (scratch belongs outside the worktree; commit explicit paths, never `git add -A`)",
+                rel.display()
+            );
+        }
+        checked += 1;
+    }
+    assert!(
+        checked > 500,
+        "sanity: expected the repo's ~1k tracked files, saw {checked}"
+    );
+}
+
+#[test]
+fn the_tracked_file_gate_flags_bins_and_bloat_but_not_ordinary_text() {
+    // an ELF header at any size is a violation, even a 4-byte one
+    assert_eq!(
+        tracked_file_violation(b"\x7fELF", 4),
+        Some("is a compiled binary (ELF magic)")
+    );
+    // a fat ELF is caught by the magic first, and the message names the binary reason
+    assert_eq!(
+        tracked_file_violation(b"\x7fELF\x02\x01\x01\x00", TRACKED_FILE_CEILING_BYTES * 40)
+            .unwrap(),
+        "is a compiled binary (ELF magic)"
+    );
+    // a plain text file one byte over the ceiling is the *size* violation
+    assert_eq!(
+        tracked_file_violation(b"# changelog", TRACKED_FILE_CEILING_BYTES + 1),
+        Some("exceeds the 1 MiB tracked-file ceiling")
+    );
+    // at the ceiling exactly it still fits, and ordinary files never trip
+    assert_eq!(tracked_file_violation(b"fn main() {}", 10), None);
+    assert_eq!(
+        tracked_file_violation(b"#!/bin/sh\n", TRACKED_FILE_CEILING_BYTES),
+        None
+    );
+}
