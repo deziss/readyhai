@@ -2881,3 +2881,386 @@ fn the_report_names_the_out_of_band_channel_that_is_live() {
         std::env::remove_var("READYHAI_OAST_SECRET");
     }
 }
+
+// ------------------------------------------------------------ BRIEF-SHARE measurement harness
+
+/// Offline, deterministic replication of everything the run does BEFORE `lead::run` (recon
+// charge, directives probe, `discover`, `harvest_ids`, the LLM-off plan and `order_and_trim`),
+/// followed by the exact wave-1 `Available`/reserve construction of `lead::run` and a direct call
+/// to [`super::super::lead::allocate`]. Prints the per-area grants so low-budget starvation
+/// (areas granted 0 steps) and eval-budget grants (the no-regression proof) can be measured
+/// before and after the allocation floor. Numbers are printed, never asserted, except the
+/// determinism re-run. Out of the default run: `cargo test -- --ignored`.
+#[test]
+#[ignore = "starts fixture servers on loopback ports; run under the eval lock"]
+fn measure_area_grants_under_eval_recipe() {
+    use super::super::discover::{discover, harvest_ids};
+    use super::super::lead::{Area, AreaNeed, Available, allocate, case_weight, request_demand};
+    use super::super::plan::{plan_cases_remembered_with_whitebox, plans_from_spec};
+    use crate::eval::fixture::{EnvGuard, Fixture, rel};
+    use std::collections::BTreeMap;
+    // The lead's private scheduling constants, read from src/agent/lead/area.rs (L15-21):
+    // they are pub(super) and this harness is outside `lead`, so the values are inlined here.
+    const WAVE1_WALL_PCT: f64 = 85.0;
+    const LLM_RESERVE: usize = 3;
+    const RESERVE_PCT: usize = 15;
+
+    // Same machine-wide serialization the eval runner takes for anything touching the
+    // environment or fixture ports.
+    let _machine = crate::eval::fixture::ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let work = std::env::temp_dir().join(format!("readyhai-share-{}", std::process::id()));
+    std::fs::create_dir_all(&work).expect("scratch dir");
+    let data = work.join("data");
+    std::fs::create_dir_all(&data).expect("data dir");
+    let scope = work.join("scope.toml");
+    std::fs::write(
+        &scope,
+        "# measurement lane: the fixture runs on loopback and may be attacked.\n\
+         [[hosts]]\nhost = \"127.0.0.1\"\nenv = \"nonprod\"\n\n\
+         [[hosts]]\nhost = \"localhost\"\nenv = \"nonprod\"\n",
+    )
+    .expect("scope file");
+
+    let mut env = EnvGuard::new();
+    env.set("READYHAI_DATA", &data);
+    env.set("READYHAI_SCOPE", &scope);
+    env.set("READYHAI_OFFLINE", "1");
+    for k in [
+        "READYHAI_LLM_PROVIDER",
+        "READYHAI_LLM_MODEL",
+        "READYHAI_LLM_MODELS",
+        "READYHAI_LLM_URL",
+        "READYHAI_LLM_API_KEY",
+        "READYHAI_LLM_ALLOW_CLOUD",
+        "READYHAI_VLLM_URL",
+        "READYHAI_PLUGINS",
+        "READYHAI_ROLES",
+        "READYHAI_ALLOWED_ROOTS",
+        "READYHAI_AGENT_MAX_STEPS",
+        "READYHAI_AGENT_MAX_REQUESTS",
+        "READYHAI_AGENT_MAX_SECONDS",
+        "READYHAI_AGENT_RATE_PER_HOST",
+        "READYHAI_AGENT_MAX_LLM_CALLS",
+        "READYHAI_AGENT_WORKERS",
+        "READYHAI_AGENT_MEMORY",
+    ] {
+        env.unset(k);
+    }
+
+    struct Cfg {
+        suite: &'static str,
+        tag: &'static str,
+        max_steps: usize,
+        max_requests: Option<usize>,
+        max_seconds: Option<u64>,
+        double_run: bool,
+    }
+    // ms* tags imitate `readyhai agent --max-steps N` (RunBudget defaults: 600 requests,
+    // 900 s wall); eval tags carry the suite file's own thresholds — the shipped recipe.
+    let cve = "cve-2021-43798";
+    let configs = [
+        Cfg {
+            suite: cve,
+            tag: "ms3",
+            max_steps: 3,
+            max_requests: None,
+            max_seconds: None,
+            double_run: false,
+        },
+        Cfg {
+            suite: cve,
+            tag: "ms5",
+            max_steps: 5,
+            max_requests: None,
+            max_seconds: None,
+            double_run: false,
+        },
+        Cfg {
+            suite: cve,
+            tag: "ms7",
+            max_steps: 7,
+            max_requests: None,
+            max_seconds: None,
+            double_run: false,
+        },
+        Cfg {
+            suite: cve,
+            tag: "ms10",
+            max_steps: 10,
+            max_requests: None,
+            max_seconds: None,
+            double_run: false,
+        },
+        Cfg {
+            suite: cve,
+            tag: "ms16",
+            max_steps: 16,
+            max_requests: None,
+            max_seconds: None,
+            double_run: true,
+        },
+        Cfg {
+            suite: cve,
+            tag: "ms17",
+            max_steps: 17,
+            max_requests: None,
+            max_seconds: None,
+            double_run: false,
+        },
+        Cfg {
+            suite: cve,
+            tag: "ms18",
+            max_steps: 18,
+            max_requests: None,
+            max_seconds: None,
+            double_run: false,
+        },
+        Cfg {
+            suite: cve,
+            tag: "ms20",
+            max_steps: 20,
+            max_requests: None,
+            max_seconds: None,
+            double_run: false,
+        },
+        Cfg {
+            suite: cve,
+            tag: "ms24",
+            max_steps: 24,
+            max_requests: None,
+            max_seconds: None,
+            double_run: false,
+        },
+        Cfg {
+            suite: cve,
+            tag: "eval",
+            max_steps: 40,
+            max_requests: Some(220),
+            max_seconds: Some(120),
+            double_run: true,
+        },
+        Cfg {
+            suite: "graphql",
+            tag: "eval",
+            max_steps: 60,
+            max_requests: Some(500),
+            max_seconds: Some(150),
+            double_run: false,
+        },
+        Cfg {
+            suite: "bfla-verb",
+            tag: "eval",
+            max_steps: 80,
+            max_requests: Some(400),
+            max_seconds: Some(180),
+            double_run: false,
+        },
+        Cfg {
+            suite: "security-deep",
+            tag: "eval",
+            max_steps: 120,
+            max_requests: Some(500),
+            max_seconds: Some(180),
+            double_run: true,
+        },
+    ];
+
+    for cfg in &configs {
+        let text = std::fs::read_to_string(rel(root, &format!("tests/eval/{}.toml", cfg.suite)))
+            .unwrap_or_else(|e| panic!("{} suite toml: {e}", cfg.suite));
+        let spec = crate::eval::parse_suite(&text, cfg.suite).expect("suite parses");
+        let server = spec
+            .target
+            .server
+            .clone()
+            .expect("an agent suite has a fixture server");
+        let spec_rel = spec
+            .target
+            .spec
+            .clone()
+            .expect("these suites ship an openapi spec");
+        let spec_path = rel(root, &spec_rel).display().to_string();
+        for (role, token) in &spec.target.tokens {
+            env.set(&crate::eval::fixture::role_env(role), token);
+        }
+
+        let mut first: Option<Vec<String>> = None;
+        for run_no in 1..=if cfg.double_run { 2 } else { 1 } {
+            let dir = work.join(format!("{}-{}-{run_no}", cfg.suite, cfg.tag));
+            std::fs::create_dir_all(&dir).expect("run dir");
+            let fixture = Fixture::start(
+                &rel(root, &server),
+                &dir.join("requests.log"),
+                &spec.target.server_args,
+            )
+            .unwrap_or_else(|e| panic!("start {}: {e}", cfg.suite));
+            let url = fixture.url();
+
+            // The eval's exact budget recipe (agent_run_once).
+            let mut budget = RunBudget::default().with_max_steps(cfg.max_steps);
+            if let Some(r) = cfg.max_requests {
+                budget = budget.with_max_requests(r);
+            }
+            if let Some(s) = cfg.max_seconds {
+                budget = budget.with_max_wall(std::time::Duration::from_secs(s));
+            }
+            let mut creds = super::super::exec::Credentials::none();
+            for (role, token) in &spec.target.tokens {
+                creds = creds.with(role, token);
+            }
+
+            // ---- everything before lead::run that consumes the request budget (stages.rs):
+            // recon's one rate-shaping charge,
+            let host = reqwest::Url::parse(&url)
+                .ok()
+                .map(|u| {
+                    format!(
+                        "{}:{}",
+                        u.host_str().unwrap_or(""),
+                        u.port_or_known_default().unwrap_or(0)
+                    )
+                })
+                .unwrap_or_default();
+            let _ = budget.take_request(&host);
+            // the directives' own read (recon_allowed → headers None → one unbilled GET),
+            let _directives = super::super::recon::synthesize_directives(
+                None,
+                &url,
+                Some(spec_path.as_str()),
+                None,
+            );
+            // discovery (root fetch, soft-404 calibration, same-host crawl, spec load; spec
+            // from the local file like the eval passes it),
+            let mut disc = discover(&url, Some(spec_path.as_str()), 20, &mut budget);
+            // and the harvested ids of the spec's collections (standard/deep plan from the spec).
+            if disc.spec.is_some() && plans_from_spec(&spec.target.profile) {
+                let (ids, _notes) = harvest_ids(
+                    disc.spec.as_ref().expect("just checked"),
+                    &url,
+                    &creds,
+                    std::time::Duration::from_secs(10),
+                    &mut budget,
+                );
+                disc.ids = ids;
+            }
+            // run_xhr_discovery is a no-op: none of these fixtures is a SPA.
+
+            // ---- the LLM-off plan with a fixed run id (seed only seeds the LLM prompt and
+            // the notes; with no LLM the case list cannot depend on it) and the pipeline's trim.
+            let seed =
+                super::super::plan::seed_from_run_id(&format!("share-{}-{}", cfg.suite, cfg.tag));
+            let plan = plan_cases_remembered_with_whitebox(
+                None,
+                &url,
+                &spec.target.profile,
+                &disc,
+                None,
+                &creds,
+                seed,
+                None,
+                None,
+                None,
+            );
+            let (kept, dropped) = order_and_trim(plan.cases, None, budget.max_steps());
+
+            // ---- wave-1 lead::run in miniature: partition, needs, Available, reserve, allocate.
+            let mut by_area: BTreeMap<Area, Vec<crate::agent::types::PlannedCase>> =
+                BTreeMap::new();
+            for c in &kept {
+                by_area.entry(Area::of(c)).or_default().push(c.clone());
+            }
+            let needs: Vec<AreaNeed> = by_area
+                .iter()
+                .filter(|(_, v)| !v.is_empty())
+                .map(|(a, v)| {
+                    let area_weight: u64 = v
+                        .iter()
+                        .map(|c| {
+                            let mult = if c.concurrency_burst.is_some_and(|n| n > 1)
+                                || c.stateful_steps.as_ref().is_some_and(|s| !s.is_empty())
+                            {
+                                3
+                            } else {
+                                1
+                            };
+                            case_weight(c) * mult
+                        })
+                        .sum();
+                    AreaNeed {
+                        area: *a,
+                        weight: area_weight,
+                        cases: v.len(),
+                        requests: v.iter().map(|c| request_demand(c, 2)).sum(),
+                    }
+                })
+                .collect();
+            let requests_left = budget.requests_left();
+            let avail = Available {
+                steps: budget.steps_left(),
+                requests: requests_left,
+                wall: budget.wall_left().mul_f64(WAVE1_WALL_PCT / 100.0),
+                llm_calls: budget
+                    .llm_calls_left()
+                    .min(crate::agent::budget::DEFAULT_MAX_LLM_CALLS)
+                    .saturating_sub(LLM_RESERVE),
+            };
+            let reserve = requests_left * RESERVE_PCT / 100;
+            let grants = allocate(&needs, &avail, reserve, 4);
+
+            let mut rows = vec![format!(
+                "MEASURE,config,{},{},steps_total={},requests_total={},req_used={},plan_total={},kept={},dropped={},avail_steps={},avail_requests={},avail_llm={},reserve={}",
+                cfg.suite,
+                cfg.tag,
+                cfg.max_steps,
+                budget.max_requests(),
+                cfg.max_requests.unwrap_or(600) - requests_left,
+                kept.len() + dropped.len(),
+                kept.len(),
+                dropped.len(),
+                avail.steps,
+                avail.requests,
+                avail.llm_calls,
+                reserve,
+            )];
+            for g in &grants {
+                let n = needs
+                    .iter()
+                    .find(|n| n.area == g.area)
+                    .expect("grant for a need");
+                rows.push(format!(
+                    "MEASURE,grant,{},{},area={},weight={},cases={},demand={},steps={},requests={},llm={}",
+                    cfg.suite,
+                    cfg.tag,
+                    g.area.as_str(),
+                    n.weight,
+                    n.cases,
+                    n.requests,
+                    g.steps,
+                    g.requests,
+                    g.llm_calls,
+                ));
+            }
+            for line in &rows {
+                eprintln!("{line}");
+            }
+            if cfg.double_run {
+                match &first {
+                    None => first = Some(rows),
+                    Some(prev) => assert_eq!(
+                        prev, &rows,
+                        "{} {} grants must be identical across identical runs",
+                        cfg.suite, cfg.tag
+                    ),
+                }
+            }
+        }
+        for (role, _) in &spec.target.tokens {
+            env.unset(&crate::eval::fixture::role_env(role));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&work);
+}
