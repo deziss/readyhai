@@ -3240,7 +3240,35 @@ fn ajp_probe(port: u16, serve: &str, attrs: Vec<(String, String)>) -> (u16, Vec<
                 let n = u16::from_be_bytes([d[1], d[2]]) as usize;
                 out.extend_from_slice(&d[3..3 + n]);
             }
-            0x04 => status = u16::from_be_bytes([d[1], d[2]]),
+            0x04 => {
+                status = u16::from_be_bytes([d[1], d[2]]);
+                // Parse the header block properly rather than skipping it. `exec::ajp`'s
+                // parser (the code the class ships) reads pairs until the 0xFF terminator and
+                // rejects everything else, so a fixture that wrote a *count* word here — the
+                // shape a forward *request* uses — would slip past a lenient reader and reach
+                // the agent as "malformed", i.e. a dead connector. It did exactly that once.
+                let mut q = 3usize;
+                let mut found = 0usize;
+                while q < d.len() && d[q] != 0xFF {
+                    let hl = u16::from_be_bytes([d[q], d[q + 1]]) as usize;
+                    q += 2 + hl + 1;
+                    let vl = u16::from_be_bytes([d[q], d[q + 1]]) as usize;
+                    q += 2 + vl + 1;
+                    found += 1;
+                    assert!(q <= d.len(), "header block runs past the message");
+                }
+                assert_eq!(
+                    d.get(q),
+                    Some(&0xFF),
+                    "the response header block must end on a single 0xFF terminator"
+                );
+                assert_eq!(found, 1, "the fixture sends exactly one header");
+                let text = String::from_utf8_lossy(&d[3..q]).into_owned();
+                assert!(
+                    text.contains("Content-Type"),
+                    "the header block must name its content type: {text:?}"
+                );
+            }
             0x05 => return (status, out),
             other => panic!("unexpected AJP message type {other}"),
         }
@@ -3253,7 +3281,10 @@ fn ajp_fixture_leaks_only_the_include_and_only_in_defect_mode() {
     let dir = std::env::temp_dir().join(format!("rh-eval-ajp-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let port = 8009u16;
-    let serve = "/index.jsp";
+    // The container's only 2xx route. The differential is served on it because an ordinary
+    // forward is answered by the app's own filter chain, so the baseline leg needs a path the
+    // container serves 2xx (see `attacks/ghostcat.rs::plan_probe`).
+    let serve = "/";
     let xml = "ajp-xml";
     let ru = "javax.servlet.include.request_uri";
     let pi = "javax.servlet.include.path_info";
@@ -3288,7 +3319,7 @@ fn ajp_fixture_leaks_only_the_include_and_only_in_defect_mode() {
         (st, body.text().unwrap().len())
     };
     // The HTTP half of the differential, in the mode where the AJP half works.
-    let (idx, _) = read("/index.jsp");
+    let (idx, _) = read("/");
     let (xml_http, xml_http_len) = read("/WEB-INF/web.xml");
     assert_eq!(idx, 200, "the served path is an ordinary 200 over HTTP");
     assert_eq!(

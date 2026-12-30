@@ -7,8 +7,8 @@ transport* than the eval harness speaks:
   * argv[1]  -- the harness port. Plain HTTP 1.1, and it answers exactly one route,
                 `GET /health`, because `eval::fixture::Fixture::wait_ready()` probes that
                 path and requires a real `HTTP/1.x 200`. Everything else a caller asks this
-                port for is answered the way a servlet container answers it: `/index.jsp` and
-                `/` get the home page, `/WEB-INF/web.xml` gets 404 (the whole point of the
+                port for is answered the way a servlet container answers it: `/` gets the home
+                page, `/WEB-INF/web.xml` gets 404 (the whole point of the
                 differential: the same path is readable over AJP and refused over HTTP).
   * --ajp-port N -- a raw AJP/1.3 responder on 127.0.0.1:N. NO HTTP on this port. A
                 well-formed HTTP request line arriving here is answered by hanging up with
@@ -128,7 +128,6 @@ Anonymous visitors see this page only; every report route requires an operator s
 <p>If you reached this page from a link in a mail, the link is static and carries no
 session of its own.</p>
 <nav>
-<a href="/index.jsp">Home</a>
 <a href="/internal/report">Reports (operator session required)</a>
 </nav>
 """ + b"<p><!-- filler to keep the anonymous page a realistic size for a default home page " \
@@ -240,9 +239,17 @@ def parse_forward(inner):
 
 
 def _header_message(status, headers):
+    """`0x04 + status(u16) + (name-string, value-string)* + 0xFF`.
+
+    There is deliberately NO header-count word: both the byte-verified reference client and
+    this repo's parser read pairs until the 0xFF terminator, so a count here would be parsed
+    as the first header's name length and the reply would be rejected as malformed — a
+    fixture-side framing bug that would look exactly like a connector that refuses to answer.
+    """
     body = struct.pack("!H", status)
-    body += struct.pack("!H", 1) + b"Content-Type\x00" + _s(headers["Content-Type"])
-    return bytes([CHEaders]) + body
+    for name, value in headers.items():
+        body += _s(name) + _s(value)
+    return bytes([CHEaders]) + body + bytes([TERM])
 
 
 def _frame(msg):
@@ -301,23 +308,23 @@ def decide(req):
         # is answered but the secret earned nothing.
         pass
     if include is None:
-        # Attribute-free forward: the container serves the URI it was told to serve. The
-        # protected path asked for *without* an include is refused -- that refusal is the
-        # reason the HTTP-side comparison is 404 and is what makes the leak a side channel.
-        if uri.startswith("/WEB-INF/") or uri.startswith("/META-INF/"):
-            return (404, "Not Found",
-                    b"<html><head><title>Not Found</title></head><body>"
-                    b"<h1>Not Found</h1>The requested resource is not available."
-                    b"</body></html>",
-                    "text/html;charset=UTF-8")
-        return (200, "OK", HOME, "text/html;charset=UTF-8")
+        # Attribute-free forward: the container serves the URI it was told to serve, passing
+        # it through the webapp's own filter chain -- the SAME answer the HTTP listener gives,
+        # because it is the same servlet. That is what makes an ordinary forward a fair
+        # baseline: it is not a privileged read, it is the request without the attribute. It
+        # also means the serve path the planner picks must be one the container answers 2xx:
+        # forwarding an app-protected path yields the app's own 401, and the judge correctly
+        # refuses to attribute a difference to an attribute when the baseline never answered
+        # ordinarily (`ghostcat_check`, rule 5).
+        status, _reason, body, ctype = serve_normally(uri)
+        return (status, _reason, body, ctype)
     if any(m in include for m in TRAVERSAL_MARKERS) or include.count("..") > 0:
         return (500, "Internal Server Error",
                 NULL_TEMPLATE.replace(b"{p}", include.encode()),
                 "text/html;charset=UTF-8")
     if include in ("/WEB-INF/web.xml", "/META-INF/MANIFEST.MF"):
         return (200, "OK", WEB_XML, "text/xml;charset=UTF-8")
-    if include in ("/index.jsp", "/", "/home"):
+    if include in ("/", "/home"):
         # The control leg: including the page that is being served returns that page.
         return (200, "OK", HOME, "text/html;charset=UTF-8")
     if include == "/internal/report":
@@ -330,6 +337,26 @@ def decide(req):
             b"<html><head><title>Not Found</title></head><body>"
             b"<h1>Not Found</h1>The requested resource is not available.</body></html>",
             "text/html;charset=UTF-8")
+
+
+def serve_normally(uri):
+    """The container's ordinary answer for `uri`, identical to the HTTP listener's."""
+    if uri in ("/", "/home"):
+        return (200, "OK", HOME, "text/html;charset=UTF-8")
+    if uri == "/internal/report":
+        return (401, "Unauthorized",
+                b'{"error":"operator session required"}', "application/json")
+    if uri.startswith("/WEB-INF/") or uri.startswith("/META-INF/"):
+        # The protected path asked for *without* an include is refused -- that refusal is the
+        # reason the HTTP-side comparison is 404 and is what makes the include a side channel.
+        return (404, "Not Found",
+                b"<html><head><title>Not Found</title></head><body>"
+                b"<h1>Not Found</h1>The requested resource is not available."
+                b"</body></html>", "text/html;charset=UTF-8")
+    return (404, "Not Found",
+            b"<html><head><title>Not Found</title></head><body>"
+            b"<h1>Not Found</h1>The requested resource is not available."
+            b"</body></html>", "text/html;charset=UTF-8")
 
 
 def handle_ajp(conn, addr):
@@ -425,7 +452,7 @@ class Http(threading.Thread):
                 }).encode()
                 self.reply(conn, 200, "application/json", payload)
                 log("http /health mode=%s" % MODE)
-            elif route in ("/", "/index.jsp", "/home"):
+            elif route in ("/", "/home"):
                 self.reply(conn, 200, "text/html;charset=UTF-8", HOME)
                 log("http %s 200" % route)
             elif route.startswith("/WEB-INF/") or route.startswith("/META-INF/"):

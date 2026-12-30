@@ -174,9 +174,17 @@ pub fn plan_probe(disc: &Discovery) -> Option<PlannedCase> {
             ) && !r.catch_all
         })
         .collect();
+    // A route the container answers 2xx, first. The differential's baseline leg is an
+    // attribute-free forward of this same path, and a container serves an ordinary forward by
+    // running the app's own filter chain: forward a path the application protects and the
+    // baseline comes back 401/403, which `ghostcat_check` (rule 5) correctly reads as "there
+    // is no clean base to attribute a difference to" — the whole probe would be wasted on a
+    // connector that answered it perfectly well. Preferring a refused route here was the
+    // earlier reading (show a refusal in the evidence log); it is wrong, because it buys an
+    // prettier evidence line with the measurement itself.
     let route = eligible
         .iter()
-        .find(|r| r.auth_wall || r.secured == Some(true))
+        .find(|r| r.status_code == 200 && !(r.auth_wall || r.secured == Some(true)))
         .or_else(|| eligible.iter().find(|r| r.status_code == 200))
         .copied()
         .or_else(|| eligible.first().copied())

@@ -83,24 +83,28 @@ max_seconds = 180
 [[expect]]
 id = "ajp-include-web-inf-web-xml"
 rule = "ajp_include_file_read"
-# The route the differential is served on. `/internal/report` is the only route the fixture
-# answers with an access refusal, so the planner's "prefer the non-public route" rule picks it
-# deterministically instead of leaving the expectation satisfied by whichever route the crawl
-# happened to record first. The claim is the include read measured over the AJP legs; the HTTP
-# leg of this case is the 401 that sits on the left-hand side of the comparison.
-component = "/internal/report"
+# The route the differential is served on. The planner deliberately prefers a route the
+# container answers 2xx (`attacks/ghostcat.rs::plan_probe`): the baseline leg is an
+# attribute-free forward of the *same* path, the container runs the app's own filter chain on
+# an ordinary forward, and a baseline that comes back 401 means the judge (rule 5) correctly
+# refuses to attribute anything to the include attribute. `/` is the fixture's only 2xx route,
+# so the choice is deterministic instead of depending on crawl order. The claim is the include
+# read measured over the three AJP legs: 200/10053B baseline, 200/10053B control, 200/1278B
+# primary carrying `<?xml` + `<web-app` (measured by
+# `ajp_fixture_leaks_only_the_include_and_only_in_defect_mode`).
+component = "/"
 
-# The HTTP half of the same case is an access refusal on a route the run was never given a
-# credential for, and the ordinary contract checks read that refusal as an undocumented
-# status. It is real and it is harmless: it is the *left-hand side* of the differential, not a
-# second finding, and a suite that counted it as a false positive would be scoring the fixture
-# for answering a probe.
+# The crawler walks the link the home page renders to `/internal/report`, which answers 401 to
+# an anonymous caller in both fixture modes. The ordinary contract checks read that refusal as
+# an undocumented or unexpected status. It is real and it is harmless: the route is a fixture
+# prop for realism and is not part of the graded AJP differential; a suite that counted it as a
+# false positive would be scoring the fixture for answering a crawl.
 [[allow]]
 rule = "undocumented_status"
 component = "/internal/report"
-reason = "the route answers 401 to an anonymous caller in both fixture modes; the ghostcat case's HTTP leg is expected to be refused — that refusal is the comparison the AJP differential is measured against, not a separate defect"
+reason = "the route answers 401 to an anonymous caller in both fixture modes; it is a crawl surface on the home page, not part of the AJP differential the suite grades"
 
 [[allow]]
 rule = "expected_status"
 component = "/internal/report"
-reason = "same refusal as above seen from the contract check: a synthesized differential case carries no expected_status, so any status is a mismatch; the graded evidence is the three AJP legs"
+reason = "same refusal as above seen from the contract check: no spec ships with this suite, so a status-mismatch check has nothing to expect; the graded evidence is the three AJP legs"
