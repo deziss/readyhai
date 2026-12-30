@@ -115,6 +115,167 @@ fn authz_golden_table() {
     assert!(r.reason().unwrap().contains("forged token accepted"));
 }
 
+/// The `authz` check of an outcome (there is exactly one whenever the case expects a denial).
+fn authz_check(r: &OracleOutcome) -> &OracleCheck {
+    r.checks
+        .iter()
+        .find(|c| c.code == "authz")
+        .expect("an authz/denied case always emits an authz check")
+}
+
+/// (a) A case whose request CARRIED a credential and got 2xx on a spec-protected route is not
+/// evidence of anything about the "callers without a credential are denied" property.
+/// `Observation::authenticated` means "a credential was attached", NOT "the target accepted it"
+/// (`exec::auth::resolve_auth` sets it for `Auth::Forged` too), so this response cannot honestly
+/// claim either "the credential was accepted" or "no valid credentials were sent".
+#[test]
+fn a_credentialed_2xx_on_a_protected_route_is_inconclusive_not_a_critical() {
+    let mut c = case("authz", "GET", "/api/invoices");
+    c.secured = Some(true);
+    c.expected_status = Some(401);
+    c.role = Some("billing".into());
+    let mut o = obs(200, "application/json", r#"{"invoiceLead":1}"#);
+    o.authenticated = true;
+    let r = judge(&c, &o);
+    assert_eq!(r.verdict, Verdict::Inconclusive, "{r:?}");
+    assert_eq!(r.max_fail_severity(), None);
+    let k = authz_check(&r);
+    assert_eq!(k.verdict, Verdict::Inconclusive);
+    assert_eq!(
+        k.severity, None,
+        "no severity may be minted from a non-answer"
+    );
+    assert!(
+        k.detail.contains("carried a credential"),
+        "the note must name the attached credential: {}",
+        k.detail
+    );
+    assert!(
+        !k.detail.contains("without valid credentials"),
+        "the false claim this fix removes must not come back: {}",
+        k.detail
+    );
+    for forbidden in ["accepted", "was valid", "credential works"] {
+        assert!(
+            !k.detail.contains(forbidden),
+            "one response cannot show that the credential was {forbidden}: {}",
+            k.detail
+        );
+    }
+    // and it never claims the bypass property was proven either way
+    assert!(k.detail.contains("neither a bypass nor a denial"));
+}
+
+/// (b) The true-positive path of the same arm: with NO credential attached, a 200 on a
+/// spec-protected route is still a Critical, with the historical sentence byte-pinned.
+#[test]
+fn an_uncredentialed_2xx_on_a_protected_route_still_fails_with_the_pinned_claim() {
+    let mut c = case("authz", "GET", "/admin/stats");
+    c.secured = Some(true);
+    c.expected_status = Some(401);
+    let r = judge(&c, &obs(200, "application/json", r#"{"orders": 3}"#));
+    assert_eq!(r.verdict, Verdict::Fail);
+    assert_eq!(r.max_fail_severity(), Some(Severity::Critical));
+    assert_eq!(
+        authz_check(&r).detail,
+        "HTTP 200 without valid credentials on a route that requires them",
+        "the claim for the no-credential case is unchanged and is pinned verbatim"
+    );
+}
+
+/// (c) `forged` must be judged BEFORE the authenticated arm: `resolve_auth` attaches the forged
+/// bearer and marks `authenticated = true` for `Auth::Forged` as well, so a forged case reaches the
+/// 2xx arm with a credential attached. A forged token answered with 2xx IS the finding.
+#[test]
+fn a_forged_credential_answered_with_2xx_still_fails_even_though_authenticated() {
+    let mut c = case("authz", "GET", "/me");
+    c.role = Some("forged".into());
+    c.route_status = Some(401);
+    c.expected_status = Some(401);
+    let mut o = obs(200, "application/json", r#"{"a":1}"#);
+    o.authenticated = true; // exactly what exec/auth.rs produces for Auth::Forged
+    let r = judge(&c, &o);
+    assert_eq!(r.verdict, Verdict::Fail, "{r:?}");
+    assert_eq!(r.max_fail_severity(), Some(Severity::Critical));
+    let k = authz_check(&r);
+    assert!(
+        k.detail.starts_with("forged token accepted: HTTP 200"),
+        "{}",
+        k.detail
+    );
+}
+
+/// (d) Protection known only from discovery (a 401 was seen earlier) is judged by the same rule as
+/// spec-marked protection: same arm, same reasoning as (a). Whether protection came from the spec
+/// or from an observed 401 says nothing about whether THIS response honours a credential, so
+/// treating the two differently would be arbitrary — both are "the route refuses some callers", and
+/// a credentialed 2xx answers neither the anonymous nor the forged property. The discovery leg that
+/// saw the 401 remains the evidence for the denial.
+#[test]
+fn a_credentialed_2xx_on_a_route_discovery_saw_as_401_is_inconclusive_too() {
+    let mut c = case("authz", "GET", "/api/invoices");
+    c.secured = None;
+    c.route_status = Some(401);
+    c.expected_status = Some(403);
+    c.role = Some("billing".into());
+    let mut o = obs(200, "application/json", r#"{"invoiceLead":1}"#);
+    o.authenticated = true;
+    let r = judge(&c, &o);
+    assert_eq!(r.verdict, Verdict::Inconclusive, "{r:?}");
+    let k = authz_check(&r);
+    assert_eq!(k.verdict, Verdict::Inconclusive);
+    assert!(
+        !k.detail.contains("without valid credentials"),
+        "{}",
+        k.detail
+    );
+    // a 403 (not just 401) from discovery behaves identically
+    c.route_status = Some(403);
+    assert_eq!(judge(&c, &o).verdict, Verdict::Inconclusive);
+    // and the same case with no credential attached still fails (403 pinned too)
+    let anon = obs(200, "application/json", r#"{"invoiceLead":1}"#);
+    let r2 = judge(&c, &anon);
+    assert_eq!(r2.verdict, Verdict::Fail);
+    assert_eq!(
+        authz_check(&r2).detail,
+        "HTTP 200 without valid credentials on a route that requires them"
+    );
+}
+
+/// The one credentialed-2xx population that must stay a Critical: function-level access control.
+/// `attacks::auth::bfla_cases` deliberately sends an under-privileged role at a route that
+/// `is_privileged_api_path` calls privileged, so there the attached credential is expected to be
+/// VALID and the failed boundary is the privilege check. Without this arm the BFLA findings of the
+/// `security-deep` and `bfla-verb` suites would go Inconclusive (recall loss on a real bug), so the
+/// ordering below is load-bearing and pinned here as well as in
+/// `attacks::auth::bfla_verb_axis_grading_2xx_fails_405_is_inconclusive`.
+#[test]
+fn a_credentialed_2xx_on_a_privileged_route_still_fails_as_bfla() {
+    let mut c = case("authz", "GET", "/api/admin/users");
+    c.secured = Some(true);
+    c.expected_status = Some(401);
+    c.role = Some("alice".into());
+    let mut o = obs(200, "application/json", r#"{"admin_users":[1]}"#);
+    o.authenticated = true;
+    let r = judge(&c, &o);
+    assert_eq!(r.verdict, Verdict::Fail, "{r:?}");
+    assert_eq!(r.max_fail_severity(), Some(Severity::Critical));
+    let k = authz_check(&r);
+    assert!(k.detail.contains("privileged route"), "{}", k.detail);
+    assert!(
+        !k.detail.contains("without valid credentials"),
+        "a BFLA request does carry a credential, so that sentence is false here too: {}",
+        k.detail
+    );
+    // the same route with NO credential attached keeps the "no valid credentials" claim: that case
+    // really did send none
+    let anon = obs(200, "application/json", r#"{"admin_users":[1]}"#);
+    assert_eq!(
+        authz_check(&judge(&c, &anon)).detail,
+        "HTTP 200 without valid credentials on a route that requires them"
+    );
+}
+
 #[test]
 fn sensitive_files() {
     let mut c = case("authz", "GET", "/.env");
