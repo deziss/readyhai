@@ -1621,6 +1621,29 @@ mod tests {
     }
 
     #[test]
+    fn a_null_second_element_with_no_error_at_all_is_still_not_a_leak() {
+        // The element-2-null arm must stand on its own. The honoured test above carries an authz
+        // error *and* a null, so the re-refused arm alone can answer it; a mutation that deletes
+        // the null check survives that fixture. Null with no error message anywhere is reachable
+        // for real (a field whose resolver simply returns null) and only the null arm can report
+        // it, so this pins the decision "null in the batch == the field is still gated".
+        let body = r#"[{"data":{"alphaLeaf":{"id":"ln-1"}}},{"data":{"secretLedger":null}}]"#;
+        let o = Obs {
+            body,
+            ev: pair(),
+            ..Obs::default()
+        };
+        let c = judge_authority(&o);
+        assert_eq!(c.verdict, Verdict::Inconclusive, "{}", c.detail);
+        assert!(c.detail.contains("ordering honoured"), "{}", c.detail);
+        assert!(
+            !c.detail.contains("re-refused"),
+            "must be the null arm, not the re-refusal arm: {}",
+            c.detail
+        );
+    }
+
+    #[test]
     fn a_batch_that_resolves_the_gated_field_but_also_refuses_it_proves_nothing() {
         // Both shapes at once: `data` non-null *and* an authz error. Some gateways fill in a
         // placeholder and still append the refusal; attributing that value to a bypass would be a
