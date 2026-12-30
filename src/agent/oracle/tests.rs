@@ -2110,10 +2110,18 @@ fn ghostcat_fails_only_on_the_measured_differential() {
     );
     // The detail must quote the *measured* numbers, not restated placeholders.
     for ph in ["{p}", "{s}", "{l}", "{b}", "{c}"] {
-        assert!(!k.detail.contains(ph), "unformatted placeholder {ph:?}: {}", k.detail);
+        assert!(
+            !k.detail.contains(ph),
+            "unformatted placeholder {ph:?}: {}",
+            k.detail
+        );
     }
     assert!(k.detail.contains("/WEB-INF/web.xml"), "{}", k.detail);
-    assert!(k.detail.contains("1227B") || k.detail.contains(&format!("{}B", AJP_XML.len())), "{}", k.detail);
+    assert!(
+        k.detail.contains("1227B") || k.detail.contains(&format!("{}B", AJP_XML.len())),
+        "{}",
+        k.detail
+    );
 }
 
 #[test]
@@ -2124,10 +2132,18 @@ fn ghostcat_passes_only_when_the_include_was_observably_performed() {
     let k = ghostcat_verdict(
         Some(ajp_leg(200, AJP_HTML, "sha-home")),
         Some(ajp_leg(200, AJP_HTML, "sha-home")),
-        Some(ajp_leg(200, "<!DOCTYPE html><html>served</html>", "sha-served")),
+        Some(ajp_leg(
+            200,
+            "<!DOCTYPE html><html>served</html>",
+            "sha-served",
+        )),
     );
     assert_eq!(k.verdict, Verdict::Pass, "{}", k.detail);
-    assert!(!k.detail.contains('{'), "unformatted placeholder: {}", k.detail);
+    assert!(
+        !k.detail.contains('{'),
+        "unformatted placeholder: {}",
+        k.detail
+    );
 }
 
 #[test]
@@ -2137,20 +2153,36 @@ fn a_missing_leg_is_never_a_clean_result() {
     for (name, legs) in [
         (
             "baseline absent",
-            (None, Some(ajp_leg(200, AJP_HTML, "h")), Some(ajp_leg(200, AJP_XML, "x"))),
+            (
+                None,
+                Some(ajp_leg(200, AJP_HTML, "h")),
+                Some(ajp_leg(200, AJP_XML, "x")),
+            ),
         ),
         (
             "control absent",
-            (Some(ajp_leg(200, AJP_HTML, "h")), None, Some(ajp_leg(200, AJP_XML, "x"))),
+            (
+                Some(ajp_leg(200, AJP_HTML, "h")),
+                None,
+                Some(ajp_leg(200, AJP_XML, "x")),
+            ),
         ),
         (
             "primary absent",
-            (Some(ajp_leg(200, AJP_HTML, "h")), Some(ajp_leg(200, AJP_HTML, "h")), None),
+            (
+                Some(ajp_leg(200, AJP_HTML, "h")),
+                Some(ajp_leg(200, AJP_HTML, "h")),
+                None,
+            ),
         ),
     ] {
         let k = ghostcat_verdict(legs.0, legs.1, legs.2);
         assert_eq!(k.verdict, Verdict::Inconclusive, "{name}: {}", k.detail);
-        assert!(k.detail.contains("not a clean result"), "{name}: {}", k.detail);
+        assert!(
+            k.detail.contains("not a clean result"),
+            "{name}: {}",
+            k.detail
+        );
     }
     // A leg that recorded a refusal note (not None) is also a missing leg: `transport` carries
     // why. `connect refused` is the closed-connector reading.
@@ -2158,7 +2190,11 @@ fn a_missing_leg_is_never_a_clean_result() {
         transport: Some("connect refused: Connection refused (os error 111)".into()),
         ..Default::default()
     };
-    let k = ghostcat_verdict(Some(ajp_leg(200, AJP_HTML, "h")), Some(refused.clone()), Some(refused));
+    let k = ghostcat_verdict(
+        Some(ajp_leg(200, AJP_HTML, "h")),
+        Some(refused.clone()),
+        Some(refused),
+    );
     assert_eq!(k.verdict, Verdict::Inconclusive, "{}", k.detail);
     assert!(k.detail.contains("did not answer"), "{}", k.detail);
 }
@@ -2201,7 +2237,11 @@ fn a_leaking_self_include_makes_the_delta_unattributable() {
         Some(ajp_leg(200, AJP_XML, "sha-webxml-2")),
     );
     assert_eq!(k.verdict, Verdict::Inconclusive, "{}", k.detail);
-    assert!(k.detail.contains("regardless of the include path"), "{}", k.detail);
+    assert!(
+        k.detail.contains("regardless of the include path"),
+        "{}",
+        k.detail
+    );
 }
 
 #[test]
@@ -2237,8 +2277,17 @@ fn an_error_on_the_include_leg_is_never_read_as_clean() {
                 "sha-null",
             )),
         );
-        assert_eq!(k.verdict, Verdict::Inconclusive, "HTTP {status}: {}", k.detail);
-        assert!(k.detail.contains("not a clean result"), "HTTP {status}: {}", k.detail);
+        assert_eq!(
+            k.verdict,
+            Verdict::Inconclusive,
+            "HTTP {status}: {}",
+            k.detail
+        );
+        assert!(
+            k.detail.contains("not a clean result"),
+            "HTTP {status}: {}",
+            k.detail
+        );
         assert!(!k.detail.contains("{s}"), "HTTP {status}: {}", k.detail);
     }
 }

@@ -74,9 +74,10 @@ min_recall = 1.0
 max_false_positives = 0
 pass_k = true
 stable_verdict = true
-# Filled from the measured goal-side report below, per the doctrine of the other agent suites:
-# fatal if the class disappears, loose enough that one budget-cut run is not fatal.
-min_cases = 5
+# Measured goal-side run (k=1, this tree): 21 cases concluded (FAIL 1, PASS 19,
+# INCONCLUSIVE 1, BLOCKED 1, SKIPPED 1), 108 requests, 11.7s. The floor is fatal if the
+# class disappears but loose enough that one budget-cut run is not fatal.
+min_cases = 10
 max_requests = 220
 max_seconds = 180
 

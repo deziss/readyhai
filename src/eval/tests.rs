@@ -3302,7 +3302,12 @@ fn ajp_fixture_leaks_only_the_include_and_only_in_defect_mode() {
     let Some(fx) = start_fixture(
         &script,
         &defect_log,
-        &["--mode".into(), "defect".into(), "--ajp-port".into(), "8009".into()],
+        &[
+            "--mode".into(),
+            "defect".into(),
+            "--ajp-port".into(),
+            "8009".into(),
+        ],
     ) else {
         return; // no usable python3: skipping is allowed, and only that
     };
@@ -3353,7 +3358,11 @@ fn ajp_fixture_leaks_only_the_include_and_only_in_defect_mode() {
     let (primary_status, primary) = ajp_probe(port, serve, inc("/WEB-INF/web.xml", serve));
     assert_eq!(primary_status, 200);
     let text = String::from_utf8_lossy(&primary).into_owned();
-    assert!(text.trim_start().starts_with("<?xml"), "{}", &text[..60.min(text.len())]);
+    assert!(
+        text.trim_start().starts_with("<?xml"),
+        "{}",
+        &text[..60.min(text.len())]
+    );
     assert!(text.contains("<web-app"), "the descriptor's root element");
     assert_ne!(primary, baseline, "the differential is the finding");
     // Loud, so this guard can never pass by returning early: the three measured numbers are
@@ -3407,7 +3416,12 @@ fn ajp_fixture_leaks_only_the_include_and_only_in_defect_mode() {
     let Some(fx) = start_fixture(
         &script,
         &clean_log,
-        &["--mode".into(), "clean".into(), "--ajp-port".into(), "8009".into()],
+        &[
+            "--mode".into(),
+            "clean".into(),
+            "--ajp-port".into(),
+            "8009".into(),
+        ],
     ) else {
         panic!("the clean mode must boot: the FP suite depends on it");
     };

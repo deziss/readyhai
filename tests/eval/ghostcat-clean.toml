@@ -60,9 +60,11 @@ min_recall = 0.85
 max_false_positives = 0
 pass_k = true
 stable_verdict = true
-# Same floor as the defect suite: with zero expectations, recall costs nothing, and the number
-# that matters is that the run still concluded its cases instead of dying at the connector.
-min_cases = 5
+# Measured clean-side run (k=1, this tree): 21 cases concluded (PASS 19, INCONCLUSIVE 2,
+# BLOCKED 1, SKIPPED 1), 100 requests, 11.0s. Same floor as the defect suite: with zero
+# expectations, recall costs nothing, and the number that matters is that the run still
+# concluded its cases instead of dying at the connector.
+min_cases = 10
 # Identical ceilings to the defect suite for the same reason as the goal text: a difference in
 # how far each run got must never be mistaken for a difference in what it found.
 max_requests = 220

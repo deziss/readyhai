@@ -255,9 +255,9 @@ pub fn plan_cases_remembered_with_whitebox(
         // plan, from a run that checked and found nothing. The hint is evaluated with the same
         // three sources the executor uses, so the plan cannot promise a probe the run then drops
         // (or hide one it plans). See `attacks::ghostcat`.
-        notes.push(super::attacks::ghostcat::plan_note(super::attacks::ghostcat::hinted(
-            d, instructions,
-        )));
+        notes.push(super::attacks::ghostcat::plan_note(
+            super::attacks::ghostcat::hinted(d, instructions),
+        ));
         if let Some(wb) = whitebox {
             cases.extend(super::whitebox::plan_whitebox_cases_noting(
                 wb, creds, depth, &mut notes,

@@ -558,8 +558,8 @@ fn ghostcat_check(
 /// 8. primary 2xx, byte-identical to baseline → Inconclusive: the attribute had no observable
 ///    effect, so "refused" and "served nothing" are indistinguishable from this transport;
 /// 9. the single `Pass` arm: primary 2xx, ordinary content, bytes *different* from the
-///     attribute-free baseline — the include was observably performed and returned nothing
-///     protected.
+///    attribute-free baseline — the include was observably performed and returned nothing
+///    protected.
 fn ghostcat_differential(
     case: &PlannedCase,
     ev: &crate::agent::exec::ajp::AjpEvidence,
@@ -594,14 +594,21 @@ fn ghostcat_differential(
                 method = case.method,
             )
         };
-        checks.push(chk("ajp_include_file_read", Verdict::Inconclusive, None, note));
+        checks.push(chk(
+            "ajp_include_file_read",
+            Verdict::Inconclusive,
+            None,
+            note,
+        ));
         return;
     }
     // Every leg is present — the loop above returned otherwise. The `let … else` restates
     // that as a *refusal to judge* rather than a panic in a shipped binary.
-    let (Some(baseline), Some(control), Some(primary)) =
-        (ev.baseline.as_ref(), ev.control.as_ref(), ev.primary.as_ref())
-    else {
+    let (Some(baseline), Some(control), Some(primary)) = (
+        ev.baseline.as_ref(),
+        ev.control.as_ref(),
+        ev.primary.as_ref(),
+    ) else {
         checks.push(chk(
             "ajp_include_file_read",
             Verdict::Inconclusive,

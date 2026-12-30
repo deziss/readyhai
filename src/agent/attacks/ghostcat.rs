@@ -478,8 +478,13 @@ mod tests {
         // The container name is not the connector. Treating "tomcat" as permission to open a
         // port would make the class a version-banner scanner, which is the exact claim doctrine
         // R1/R6 forbids.
-        assert!(!hinted_by_spec(&spec("Apache Tomcat/9.0.30 running the app")));
-        assert!(!hinted_by_discovery_signals(&["tomcat".into(), "apache".into()]));
+        assert!(!hinted_by_spec(&spec(
+            "Apache Tomcat/9.0.30 running the app"
+        )));
+        assert!(!hinted_by_discovery_signals(&[
+            "tomcat".into(),
+            "apache".into()
+        ]));
         assert!(!hinted_by_goal(Some("the target runs Tomcat 9.0.30")));
         // Naming the transport or its default port does.
         assert!(hinted_by_spec(&spec("served over AJP on 8009")));
@@ -511,7 +516,11 @@ mod tests {
         assert_eq!(case.component, "/index.jsp");
         assert_eq!(case.method, "GET", "a read-only verb");
         assert_eq!(case.technique, "authz");
-        assert_eq!(case.role.as_deref(), Some("anon"), "the baseline is anonymous");
+        assert_eq!(
+            case.role.as_deref(),
+            Some("anon"),
+            "the baseline is anonymous"
+        );
         let Some(ProbeOracle::GhostcatDifferential { probe_path, port }) = &case.probe_oracle
         else {
             panic!("the case must carry the ghostcat oracle");
@@ -536,7 +545,10 @@ mod tests {
         assert!(!connector_open("127.0.0.1", port));
         // An unparsable target or an unresolvable host is not open either.
         assert!(!connector_open("not a host", 8009));
-        assert_eq!(connector_host("http://127.0.0.1:8080/app"), Some("127.0.0.1".into()));
+        assert_eq!(
+            connector_host("http://127.0.0.1:8080/app"),
+            Some("127.0.0.1".into())
+        );
         assert_eq!(connector_host("127.0.0.1:8080"), None);
     }
 
