@@ -297,6 +297,22 @@ readyhai mcp
 
 Tools: `readyhai_scan`, `readyhai_checks`, `readyhai_run`, `readyhai_findings`, and the agent tools `readyhai_agent_swarm`, `readyhai_agent_status`, `readyhai_agent_cancel`, `readyhai_agent_discover`. There is deliberately no baseline, suppression or config tool. See [docs/api.md](docs/api.md#mcp-server).
 
+**Over HTTP (opt-in).** The same tools are served at `POST /mcp` with a bearer token from the environment:
+
+```bash
+export READYHAI_MCP_TOKEN="$(openssl rand -hex 24)"   # at least 16 printable characters
+readyhai mcp --http                                    # listens on 127.0.0.1:8790 by default
+readyhai mcp --http 127.0.0.1:9000                     # or pick another address
+```
+
+Without `READYHAI_MCP_TOKEN` (or with a short or known example value) the server does not start. Requests need `Authorization: Bearer <token>`; a request with an `Origin` header gets `403`; the body is limited to 1 MiB; more than four tool calls at once get `429`. Root confinement (`READYHAI_ALLOWED_ROOTS`), the scope file (`READYHAI_SCOPE`), the deep-profile switch (`READYHAI_MCP_ALLOW_DEEP`) and the write switch (`READYHAI_MCP_ALLOW_WRITES`) apply exactly as on stdio. Bind a non-loopback address only behind TLS, because the token is then the only protection. Check it with curl:
+
+```bash
+curl -s http://127.0.0.1:8790/mcp -H "Authorization: Bearer $READYHAI_MCP_TOKEN" \
+  -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+```
+
 ### Autonomous Agentic AI QA & Production Gate
 
 The agent runs a fixed pipeline: **Discovery -> Planner -> Explorer -> Verifier -> Cleanup -> Triager -> Readiness gate**. The Explorer stage is a lead agent that runs four area workers (`auth`, `contract`, `state`, `ui`). Verdicts are computed by deterministic code; an optional local reasoning model (vLLM / Ollama) only adds validated test cases and prose.

@@ -4,6 +4,14 @@ All notable changes to ReadyHai are recorded here. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+### Added
+
+- **MCP over HTTP, opt-in (`readyhai mcp --http [BIND]`).** The same tools as the stdio server are served at `POST /mcp` with `Authorization: Bearer <READYHAI_MCP_TOKEN>`. The server refuses to start without a usable token, binds `127.0.0.1:8790` by default, refuses requests with an `Origin` header, caps bodies at 1 MiB and limits concurrent tool calls to four. Dispatch, root confinement, the scope and SSRF guards and the write switch are the stdio code paths. Stdio (`readyhai mcp`) is unchanged apart from the protocol version below.
+
+### Changed
+
+- **MCP `initialize` also negotiates protocol version `2025-11-25`.** It is appended after the existing versions, so the fallback for unknown versions is still `2025-06-18`.
+
 ## [3.14.2] - 2026-12-23
 
 ### Fixed
