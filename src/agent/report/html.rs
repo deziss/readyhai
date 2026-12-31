@@ -108,6 +108,10 @@ pub fn generate_agent_html_report(rep: &AgentRunReport) -> String {
         h.push_str(&html_agents(a));
     }
 
+    // Multi-step cases before the single-request table: one row per case cannot show how a
+    // cross-identity or replay finding was actually reached.
+    h.push_str(&super::chains::chains_html(rep));
+
     h.push_str(&format!("<div class=\"card\"><h2>Executed cases ({})</h2><div class=\"wrap\"><table><thead><tr><th>Case</th><th>Request</th><th>Technique</th><th>Status</th></tr></thead><tbody>", rep.executed_results.len()));
     for c in &rep.executed_results {
         let checks = c

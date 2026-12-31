@@ -27,25 +27,73 @@ Since 0.9.0 the trust story got its own spine: the LLM juror is advisory-only (d
 | Supply chain (`tool.osv_reachability`, scorecard, spectral, oasdiff, mutation) | Built | OSV Go call-graph + AST import enrichment (`enrich_osv_with_ast`), unit on recorded outputs; ReadyHai's *own* tree is gated by `cargo deny` (advisories/licenses/bans/sources) in CI, actions SHA-pinned — the first live run caught RUSTSEC-2026-0592 (`url` stack-overflow DoS) before release | not exercised live against external GitHub API in CI |
 | Offline bundle | Built | **live round trip: core bundle 3.63 GB, export -> import into a fresh data dir** | `full` set not exported end to end; manifest unsigned |
 | Reports: HTML, MD, Jira/GitLab/TestRail/Xray, SARIF, JUnit, dashboard | Built | unit (shape, escaping, no secrets) | tracker imports not tried in real tools |
-| **Agent** (`readyhai agent`) | **Strong on fixtures** | **eval-gated across 10 suites (`security-deep` 12 loopholes, `whitebox-exploit` AST linkage, `agent-api` 7/7, `agent-diff`, `agent-memory`, `agent-spa*`)**; includes Playwright `BrowserSecurity`, in-process OAST collector, white-box AST bridge, and adaptive ReAct waves | opt-in `bench_owasp.{sh,ps1}` harness for live Juice Shop / VAmPI not run in CI |
+| **Agent** (`readyhai agent`) | **Strong on fixtures** | **eval-gated across 26 suites (was 18 at v3.14.2) (`security-deep` 12 loopholes, `whitebox-exploit` AST linkage, `agent-api` 7/7, `agent-diff`, `agent-memory`, `agent-spa*`, `xxe`/`xxe-clean` blind out-of-band XML intake, `graphql` three-config endpoint trio, `cache` six-shape cache discipline, `race`/`race-clean` concurrency-burst pair, `cve-2021-43798`/`-clean` unauthenticated local-file-read class with its containment control)**; includes Playwright `BrowserSecurity`, in-process OAST collector, white-box AST bridge, and adaptive ReAct waves | opt-in `bench_owasp.{sh,ps1}` harness for live Juice Shop / VAmPI not run in CI |
 | Agent verifier and cleanup | Built | unit + eval (pass^k, verdict stability, timing/OAST/redirect replay); cleanup reads every 2xx DELETE back | write-method failures on real records stay `unverified` by design |
 | Agent lead, change-aware planning, memory | Built | unit + eval; white-box `--repo` works with or without diff | context retriever advisory only, unrun in CI |
 | MCP | Built | scripted-session tests, stdio isolation subprocess test; async swarm | no live Claude Code session |
-| **Eval harness and CI gates** | **Done** | the `eval` job, fmt, clippy `-D warnings`, tests, frontend, Python, PR image builds | 10 suites gated on every CI run |
+| **Eval harness and CI gates** | **Done** | the `eval` job, fmt, clippy `-D warnings`, tests, frontend, Python, PR image builds | 26 suites gated on every CI run (CI runs `eval --suite all`, so a new suite is gated the moment it lands) |
 | Vulnerability record & exchange (vulndb, `vulns … vex`) | Built | cross-scan JSONL DB with triage statuses surviving re-scans; OpenVEX v0.2.0 export whose only `affected` claim is an exploit-template reproduction (`verified`), everything else `under_investigation` with notes, never `not_affected`/`fixed`; 9 honesty tests | no VEX *ingestion* yet; no CSAF |
 | Agent Studio | Built | vitest (**243 cases, 22 files**: run status, cancel, composer, ledger, verdict badge, network lab, stepper, API helpers, plus the dashboard derivation layer, the fleet-trends readers, the UI/UX rating tab, the localStorage cache contract and the prefs store); own design tokens, prefs (theme/density/accents/colour-blind palette), Dashboard that renders absent measurements as absent, Fleet trends tab, UI/UX tab with per-dimension score bars | no browser end-to-end test in CI |
 | Ops | One scan worker, file store, bearer token (+RBAC matrix), static dashboard; hardened image (non-root, read-only rootfs, 239 MB) | bounded 1-in-flight worker, bounded offload pool shedding `503`/`Retry-After` under pressure, mutate/fix API budgets — live-tested in the released container | no multi-user mode, no persisted queue |
 
-### Measured detection (2026-12-01, v3.9.0, `eval --k 2`, deterministic, no LLM)
+### Measured detection (2026-12-28, v3.14.2, `eval --k 2`, deterministic, no LLM, release build)
 
-10/10 suites pass their gates. Recall is 1.00 (mean and worst run) everywhere; pass^k and verdict
-stability hold in every suite. False positives, worst run of two: 0 in six of the ten suites
-(including both zero-FP gates `security-deep` — 12 loopholes in 259 requests, 34.1s of a 180s
-budget — and `whitebox-exploit` at recall 1.00 with `file:line` source linkage); 1 on the
-bug-free SPA ceiling (its cap is 1); 1 on `agent-spa` and 2 on `qa-api` (both at their declared
-ceilings). Full table with per-suite numbers: [eval.md](eval.md#measured-results-2026-12-01).
+**18/18 suites pass their gates**, in one release `eval --suite all --k 2` run over the whole corpus
+(4,318 requests summed over every run of every suite; debug and release agree field by field on all
+18 suites, and the `cve-2021-43798` / `-clean` pair enters at exactly the cost it measures when run
+alone (104 / 88 per run), perturbing nothing else graded; the earlier corpus-wide diff that admitted
+the pair saw one other move — `xxe`'s verdict `NO_GO` → `CONDITIONAL_GO`, the `oast_xxe_oob` severity
+split, documented in [eval.md](eval.md#measured-results-2026-12-28)).
+Recall is 1.00 (mean and worst run) in all eighteen: `security-deep` lost 1.00 on this tree briefly
+(0.917, measured and bisected) and was fixed the same day by tagging the Deep BFLA mutating-verb
+axis `new-class` breadth — it now measures 1.00 (12 of 12, nothing missed) at 293 requests, `--k 2`;
+see [eval.md](eval.md#security-deep-recall-drift-2026-12-30). pass^k and verdict stability hold
+everywhere. False positives, worst run of two: **0 in sixteen suites**,
+including all twelve gates that demand zero — `security-deep` (12 of 12 loopholes in 293 requests,
+39.8s as re-measured on this tree at `--k 2` after that fix, `min_recall = 0.85` with room to spare;
+the v3.14.2 run this paragraph was written against measured 12 of 12 in 284 requests, and the
+one-case drift, its measured cause and its fix are in
+[eval.md](eval.md#security-deep-recall-drift-2026-12-30)),
+`whitebox-exploit` (recall 1.00 with `file:line` source linkage), `agent-diff` / `agent-spa-noauth`,
+the `graphql` suite (187 requests, `min_recall = 1.0`), the `cache` suite (98 requests,
+`min_recall = 1.0`), the `race` / `race-clean` pair (64 requests each, `race` at
+`min_recall = 1.0` and `race-clean` graded on silence), the `xxe` / `xxe-clean` pair (59
+requests each: blind out-of-band XXE found on a `expat`-parsed intake, and *not* found on the same
+routes with resolution disabled) and the `cve-2021-43798` / `-clean` pair (104 / 88 requests:
+the unauthenticated local-file-read class found on both file surfaces of the joining reader —
+`path_traversal @ /` (query-carried) and the escaped plugin paths (path-carried) — and not found at
+all on the contained one, where those same request targets are answered with the fixed 400) — with the remaining two at their declared
+ceilings: 1 on the bug-free SPA (cap 1) and 2 on `qa-api` (cap 2). `agent-spa` measured 0
+here; the v3.9.0 run measured 1. Full table with per-suite numbers:
+[eval.md](eval.md#measured-results-2026-12-28).
 
-Verdict: a security and readiness scanner with a gate, a senior-QA layer whose API and UI paths are proven live, and a deep-security autonomous agent (AST white-box + OAST + Playwright browser checks + modular exploits) whose detection is measured across 10 eval suites gating CI. What is still unproven in CI: large real-world targets (outside opt-in `bench_owasp.*` runs) and the Windows SSH probe.
+The `xxe` pair was added to close a claim rather than to make one. The out-of-band XXE probe
+shipped a URL inside an XML namespace declaration, which no conforming parser retrieves, so the
+class had been answering "tested and clean" for every target in history; fixing the payload proved
+nothing until something could score it. On the *same fixture with the same gates*, the tree before
+the exploitation-loop fix scored recall **0.00** and the tree after scores **1.00**, and the gap is
+not the payload: it was three stacked defects in the loop that made any spec-declared POST body
+unreachable for exploitation. The pair carries a hardened sibling route that parses with resolution
+off and still accepts a `callback_url`, which is where a probe firing on any URL-accepting input
+would take its false positive.
+
+The `graphql` suite exists to refute a claim rather than to flatter one. Its three endpoints differ
+**only** in configuration — introspection on; introspection off with field suggestions still on;
+both off — and the suite fails unless the middle one is reported as leaking names while the third
+stays clean. Its FP gate is 0, and that zero's *vacuity* was tested: disabling the control's
+sanitization makes `graphql_name_enumeration` fire on it and the suite fail. An FP count that cannot
+rise is not evidence.
+
+The `cache` suite is built the same way and for the same reason: it seeds ONE defect (a per-user
+response whose `Cache-Control` invites a shared cache to store it) and five look-alikes that must
+stay silent because they are correct behaviour — `private` + `Vary: Cookie`, an immutable static
+asset, an `X-Cache-Hits: 0` counter that counts *misses*, six presence-only CDN headers beside
+`no-store`, and a 403 that still sets a cookie. Its non-vacuity is asserted twice: a Rust test pins
+every header shape in both fixture modes, and flipping the fixture (`RH_FIXTURE_CLEAN=1`) drops
+recall to 0.00 while FP stays 0. The claim graded there is deliberately weaker than "cache
+poisoning": confirming that needs writing through the cache, which this tool never does.
+
+Verdict: a security and readiness scanner with a gate, a senior-QA layer whose API and UI paths are proven live, and a deep-security autonomous agent (AST white-box + OAST + Playwright browser checks + modular exploits) whose detection is measured across 14 eval suites gating CI. What is still unproven in CI: large real-world targets (outside opt-in `bench_owasp.*` runs) and the Windows SSH probe.
 
 ## Competitor comparison
 

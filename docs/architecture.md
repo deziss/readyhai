@@ -10,7 +10,7 @@ The five grammars are optional cargo features (`grammar-python`, `grammar-javasc
 |---|---|---|
 | CLI | `src/main.rs` | clap derive. Subcommands `scan`, `qa`, `agent`, `agent-memory show\|accept\|forget`, `eval`, `bundle export\|import`, `doctor`, `baseline accept`, `checks`, `tools pull\|update`, `serve`, `dashboard`, `mcp`, `ping`. Maps verdicts to exit codes (scan 0/1/2, qa and agent 0/1/2, error 3). |
 | Engine | `src/engine.rs` | Parses target, takes snapshot, detects facts, loops over the check registry, dedups, applies suppressions and baseline, runs the gate, writes `run.json`. |
-| Check registry ("mods") | `src/checks.rs` | `Check { id, title, kinds, min_profile, tool, intrusive, run }`. `checks::all()` concatenates the 46 built-in checks (2 `[intrusive]`) plus optional plugins. |
+| Check registry ("mods") | `src/checks.rs` | `Check { id, title, kinds, min_profile, tool, intrusive, run }`. `checks::all()` concatenates the 71 built-in checks (3 `[intrusive]`) plus optional plugins. |
 | Native rules | `src/rules.rs` | `readiness.*` checks (Dockerfile, deps, compose, k8s, CI, repo hygiene) and fact detection. In-process, no containers. |
 | AST & taint auditor | `src/code_audit.rs` | `security.code_audit`: native Tree-sitter AST & cross-file (up to 3 hops) taint tracking (SQLi, CMDi, SSRF, path traversal, SSTI) and sibling auth middleware checks across Python, JS/TS, Go, and PHP; also powers OSV AST import enrichment and agent white-box linking. |
 | Tool runners and parsers | `src/tools.rs` | Docker sandbox runner, create-policy, lock file, gitleaks/grype/semgrep/opengrep/hadolint/checkov/dockle/image-inspect/JUnit/SARIF parsers, `tests.own`, plugins, `tools pull|update`. |
@@ -81,7 +81,7 @@ The pipeline orchestrator is structured according to four core engineering disci
    - Type-safe `StateGraph` state machine governing the 6-station lifecycle.
    - Conditional edge routing (`RoutingCondition::NormalProgression`, `AnomalyDetected`, `ReplayRequired`, `BudgetExhausted`).
    - Attack DAG dependency engine sorting complex multi-step exploits into topological execution chains.
-   - Guarded execution semantics (`execute_guarded`) preventing cascade false positives if prerequisites fail.
+   - Guarded execution semantics (`execute_guarded`) preventing cascade false positives if prerequisites fail: a node whose prerequisite did not succeed marks its entire downstream subtree `SKIPPED (prerequisite failed)`. This is the DAG's *compilation-time* contract — the runtime case executed for a DAG is the one case it lowers to (`to_planned_case`), and `to_stateful_steps` emits every step with `actor: "user"`, so multi-actor (Alice-creates / Bob-reads) chains arrive through the stateful engine and the deterministic `attacks/{bopla,logic}.rs` generators, not through the DAG. `execute_guarded` has no caller in the pipeline yet; see the Attack DAG bullet in the README for what is and is not wired.
    - Execution graph telemetry (`GraphTelemetry`) embedded into every run report.
 
 3. **Prompt Engineering (`src/agent/prompts/`)**
@@ -121,7 +121,7 @@ The pipeline orchestrator is structured according to four core engineering disci
 | `pipeline/` | Software Factory StateGraph (`graph.rs`), conditional routing, station entrance/exit Quality Gates (`gates.rs`), pipeline stages (`stages.rs`), release attestation (`gate.rs`), memory hooks, checkpoints |
 | `memory/` | Per-target memory, "Since last run", acceptance |
 | `remediation.rs` | Generic example guidance per defect class |
-| `report/` | HTML, Markdown, SARIF, JSON and JUnit renderings of a run |
+| `report/` | HTML, Markdown, SARIF, JSON and JUnit renderings of a run, including the **Attack chains** section (`report/chains.rs`): the per-step records of every multi-step case, printed as stored and joined to defects through `case_ids` -- a transcript, not a second judgement |
 | `store.rs` | Persistence under `<data>/agent-runs/`, per-run locks, sign-off, retest, delete |
 | `types/` | Shared types: request, report, planned case, result, defect, ledger, cleanup, verification, cancel token |
 

@@ -22,6 +22,39 @@ pub struct ProbeEvidence {
     /// The callback placeholder was still in the request that went out, so no token was
     /// ever armed: an absent callback here says nothing about the target.
     pub oast_placeholder_unsubstituted: bool,
+    /// The callback address we advertised cannot be reached *from the target*, so a callback
+    /// could not have arrived regardless of whether the defect exists. The text explains which
+    /// addresses were involved. Silence here is not evidence of absence.
+    pub oast_unreachable: Option<String>,
+    /// Header block of the CRLF probe's *baseline* response (same URL, no control bytes), as raw
+    /// name/value pairs; the baseline's status and body ride on [`ProbeEvidence::baseline`].
+    /// Without them the differential that separates a real header-block injection from ordinary
+    /// body reflection cannot be computed, and the answer must be inconclusive.
+    pub crlf_baseline_headers: Option<Vec<(String, String)>>,
+    /// Why the raw transport could or could not carry the probe (e.g. `https://` is unsupported,
+    /// a connect timeout, a scope refusal). Any text here makes the result inconclusive by
+    /// construction: a probe that never reached the target refutes nothing.
+    pub crlf_transport: Option<String>,
+    /// GraphQL field-suggestion resolve attempts: `(field name asked for, that request's response)`.
+    /// One entry per *suggested name*, not one combined query, because GraphQL validates the whole
+    /// document before executing any of it — a single unresolvable name in a multi-name query nulls
+    /// the entire proof. The oracle reports only names that came back non-null, so this is the list
+    /// of candidate-plus-evidence pairs the finding may be built from.
+    pub graphql_resolve: Vec<(String, ProbeSnapshot)>,
+    /// The three legs of a Ghostcat (CVE-2020-1938) AJP include differential, sent over a *raw
+    /// TCP socket*, not the HTTP transport this struct's snapshots were built for. Each leg stores
+    /// what the judge actually needs instead of the full transcript: status, body length, the
+    /// body's SHA-256 and a first-bytes tag for leg identity. Replay is exact by construction,
+    /// without the byte-fidelity problem the raw-HTTP classes have: the AJP forward encoder
+    /// (`exec::ajp::ForwardRequest::encode`) is a *pure* function of the variant's inputs
+    /// (port, probe path, the case URL's host), so re-encoding a recorded leg reproduces the
+    /// identical wire bytes and re-sends the identical request — the HTTP classes cannot promise
+    /// that because their companions ride a request builder that re-derives encoding. A `None`
+    /// leg is a leg that was not recorded: connection refused (port closed), a budget that ran
+    /// out, or an unparseable reply. The judge reads exactly those three legs and nothing else
+    /// from the AJP side channel; the HTTP response the case's primary leg received is the
+    /// target answering its own AJP probe request, and it is *not* part of this differential.
+    pub ghostcat: Option<crate::agent::exec::ajp::AjpEvidence>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

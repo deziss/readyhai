@@ -23,16 +23,78 @@ pub fn severity_for(code: &str, tech: Technique) -> Severity {
         | "injection_reflection"
         | "cors_credentialed"
         | "open_redirect"
-        | "excessive_data_exposure" => Severity::High,
+        | "crlf_header_injection"
+        | "excessive_data_exposure"
+        // Access control defeated by a credential the *vendor published*, proven by the full
+        // three-way differential (unauthenticated refusal / published default returns protected
+        // data / wrong value refused again). High, not Critical like `authz`, on purpose: the
+        // proof is about one advertised factory value on one route — remediation is a documented
+        // config change, and unlike `authz` (whose severity rides whatever data the tested route
+        // holds) it never inherits an owner-boundary breach on other routes. The wrong-value
+        // control already excludes the "route just ignores the header" reading, which is all the
+        // headroom the grade leaves before Critical would over-claim, consistent with the
+        // evidence-class restraint that split `oast_xxe_oob` from `oast_callback` below.
+        | "default_shared_secret_bypass"
+        // GraphQL field authority decided once per HTTP request instead of once per field, so a
+        // batch whose first operation the caller *may* run carries a second operation the caller may
+        // not. The values returned ARE the evidence — the caller's own credential was refused one
+        // solo request earlier, in this same run — which is exactly what separates this from the
+        // GraphQL name classes below (those prove only that names exist and are graded Low/Medium).
+        // High, not Critical: the escape is proven for one credential against one schema on one
+        // route, so the blast radius beyond that pair is measured only by the gated field itself,
+        // while `authz` (Critical) rides whatever the whole route holds. Same evidence-class
+        // restraint that keeps `default_shared_secret_bypass` and `oast_xxe_oob` at High.
+        | "graphql_field_authz_ordering_bypass"
+        // An unauthenticated AJP include leg returned a webapp-local protected descriptor
+        // (web.xml / META-INF / class) that the bare forward and the include-of-self control
+        // did not, proven by the full three-way differential over the side channel. High, not
+        // Critical on purpose: the leaked scope is the webapp's own descriptors and config,
+        // not the host's filesystem — on the stock default servlet the traversal normalizes
+        // to null (measured), which is exactly the boundary the finding holds at. The wrong
+        // control already excludes the "endpoint leaks regardless of the probe" reading,
+        // which is all the restraint between this grade and Critical.
+        | "ajp_include_file_read"
+        // Blind XXE proven only by an out-of-band callback. The judge sees the inbound callback
+        // REQUEST (path + token) and can never see what the target read, so the evidence proves
+        // "the parser resolved an external entity", not "internal content reached the caller" —
+        // and the shared `oast_callback` Critical rests on the latter, which SSRF exfil can show
+        // and this cannot. Primary research agrees the ceiling here is High: in a 100-advisory
+        // GHSA sample of CWE-611, severity is high=38 / medium=31 / unknown=16 / low=6 /
+        // critical=9 (high is modal, critical is the outlier); nuclei's blind-XXE template ships
+        // `severity: high`; Burp grades out-of-band resource load High while noting it "does not
+        // constitute a vulnerability in its own right". Grading exfiltration-with-content at
+        // Critical would be right, but is not gradeable from this evidence class today; see
+        // `oast_xxe_exfiltration` (not implemented: no observable content marker).
+        | "oast_xxe_oob" => Severity::High,
         "server_error" => match tech {
             Technique::Injection | Technique::Authz => Severity::High,
             _ => Severity::Medium,
         },
         // spec / hygiene deviations
         "expected_redirect" | "content_type" => Severity::Low,
-        "cors" | "expected_status" | "contract_fields" | "graphql_introspection" => {
-            Severity::Medium
-        }
+        // A shared cache *invited* to store a per-user response. Medium, on purpose, and it is
+        // worth being exact about why not High: the evidence in hand is a directive pair on one
+        // response — `Cache-Control` permitting shared storage while the same response hands out a
+        // cookie. The further step (somebody else's browser actually received it) needs a second
+        // identity to observe, which no header set can give us. Raising this to cache-poisoning
+        // severity would be claiming an observation we did not make, the exact error the audited
+        // WCVS/autopoisoner/toxicache checks make.
+        "cacheable_session_exposure" => Severity::Medium,
+        // Names proved to exist, values not proved readable. Deliberately one notch under
+        // `graphql_schema_disclosure`, which additionally holds a resolve request returning the
+        // field: without that half this is an aid to blind enumeration, not a demonstrated read.
+        // Listing it in the Low arm (instead of leaving it to the `_` default) is what keeps it
+        // below its stronger sibling rather than silently inheriting Medium.
+        "graphql_name_enumeration" => Severity::Low,
+        // Schema names reaching a caller who was not meant to have them. Medium rather than High/Critical
+        // on purpose: the proof we actually hold is "a private field name leaked and resolved to
+        // something", not "the value behind that field is sensitive". Inflating this to authz-grade
+        // severity would claim a judgement about the data that no GraphQL response gave us.
+        "cors"
+        | "expected_status"
+        | "contract_fields"
+        | "graphql_introspection"
+        | "graphql_schema_disclosure" => Severity::Medium,
         // the QA engine's own ratings (qa.api.slow_response P3, qa.api.undocumented_status P4)
         "slow_response" | "undocumented_status" => Severity::Low,
         // a DELETE that answers 2xx and leaves the resource in place: functional, not a security issue
@@ -40,6 +102,58 @@ pub fn severity_for(code: &str, tech: Technique) -> Severity {
         _ => Severity::Medium,
     }
 }
+
+/// Every failure code the agent can attach to a defect. This is a *closed, enumerable* list on
+/// purpose: `exploit::coverage` walks it to report which classes the exploitation loop can actually
+/// pursue, and a `class_meta` arm that is not listed here makes the drift test fail. Adding a code
+/// without adding it here (and saying how it is tested) is exactly the drift that lets a report
+/// imply coverage nobody implemented.
+pub const FAILURE_CODES: &[&str] = &[
+    "authz",
+    "sensitive_exposure",
+    "path_traversal",
+    "oast_callback",
+    "oast_xxe_oob",
+    "blind_boolean_injection",
+    "blind_time_injection",
+    "ssti",
+    "race_condition",
+    "mass_assignment",
+    "business_logic",
+    "error_disclosure",
+    "injection_reflection",
+    "cors",
+    "cors_credentialed",
+    "open_redirect",
+    "crlf_header_injection",
+    "default_shared_secret_bypass",
+    "ajp_include_file_read",
+    "excessive_data_exposure",
+    "server_error",
+    "dom_xss",
+    "stored_xss",
+    "client_secret_leak",
+    "sourcemap_exposure",
+    "clickjacking",
+    "cookie_hygiene",
+    "graphql_introspection",
+    "graphql_schema_disclosure",
+    "graphql_name_enumeration",
+    "graphql_field_authz_ordering_bypass",
+    "cacheable_session_exposure",
+    "control_differential",
+    "expected_status",
+    "expected_redirect",
+    "content_type",
+    "contract_fields",
+    "slow_response",
+    "undocumented_status",
+    "delete_not_effective",
+];
+
+/// The title `class_meta` returns for a code it does not know. Used by the drift test to prove
+/// every entry of [`FAILURE_CODES`] has a deliberate arm.
+pub(crate) const DEFAULT_CLASS_TITLE: &str = "Unexpected response status";
 
 pub(crate) fn class_meta(
     code: &str,
@@ -112,6 +226,13 @@ pub(crate) fn class_meta(
             "OWASP A05:2021 Security Misconfiguration",
             "Set Content-Security-Policy frame-ancestors 'none' (or explicit allow-listed origins) and X-Frame-Options.",
         ),
+        "cacheable_session_exposure" => (
+            "Per-user response marked cacheable by shared caches",
+            "OWASP A05:2021 Security Misconfiguration (CWE-525)",
+            "Send `Cache-Control: private, no-store` (or add a `Vary` covering every header and \
+cookie that changes the body) on any response that sets a cookie or renders a session, so a shared \
+cache cannot hold one user's body under another user's key.",
+        ),
         "cookie_hygiene" => (
             "Session cookie missing HttpOnly or Secure attributes",
             "OWASP A05:2021 Security Misconfiguration",
@@ -121,6 +242,11 @@ pub(crate) fn class_meta(
             "Out-of-band server-side callback (SSRF / blind RCE)",
             "OWASP A10:2021 Server-Side Request Forgery (SSRF) / API7:2023",
             "Validate user-supplied URLs/hosts against an explicit domain/IP allow-list, block loopback and link-local metadata ranges, and never invoke shell commands or external fetchers from untrusted input.",
+        ),
+        "oast_xxe_oob" => (
+            "Out-of-band XML external entity resolution",
+            "OWASP A03:2021 Injection / CWE-611 Improper Restriction of XML External Entity Reference",
+            "Disable external entity and DTD resolution in the XML parser (e.g. `XMLConstants.FEATURE_SECURE_PROCESSING` with `XMLConstants.FEATURE_LOAD_EXTERNAL_DTD` set to false, libxml2 `NoNetwork`/`Nonet`), and prefer a non-XML wire format for untrusted input.",
         ),
         "blind_boolean_injection" => (
             "Blind injection via boolean differential response",
@@ -142,6 +268,21 @@ pub(crate) fn class_meta(
             "OWASP A01:2021 Broken Access Control (CWE-601)",
             "Restrict redirect targets to relative paths starting with `/` (and not `//` or `/\\`) or an explicit allow-list of trusted hostnames.",
         ),
+        "crlf_header_injection" => (
+            "CRLF / HTTP header injection in a response header",
+            "OWASP A03:2021 Injection (CWE-93 Improper Neutralization of CRLF Sequences)",
+            "Strip or reject CR and LF (and their percent-encoded forms) in any value that reaches a response header, and prefer fixed header values over reflecting request data.",
+        ),
+        "default_shared_secret_bypass" => (
+            "Vendor-default shared-secret header accepted for protected data",
+            "OWASP API5:2023 Broken Function Level Authorization (CWE-1392 Use of Default Credentials / CWE-798 Use of Hard-coded Credentials)",
+            "Change the vendor's published default to a secret generated per deployment (or disable the trust-the-header feature entirely) and treat any request carrying the factory value as unauthenticated.",
+        ),
+        "ajp_include_file_read" => (
+            "Unauthenticated AJP include returned a webapp-local protected descriptor that the HTTP transport refuses",
+            "OWASP A05:2021 Security Misconfiguration (CVE-2020-1938 Ghostcat, CWE-94/CWE-732 family)",
+            "Bind the AJP connector to localhost (or set a non-default AjpSecret) and leave the default ordering/allowedRequestAttributesPattern in place — the default policy already refuses servlet *.include* attributes; do not open the connector to untrusted hosts.",
+        ),
         "excessive_data_exposure" => (
             "Sensitive credentials or PII exposed in API response",
             "OWASP API3:2023 Broken Object Property Level Authorization",
@@ -152,10 +293,33 @@ pub(crate) fn class_meta(
             "OWASP A04:2021 Insecure Design / API6:2023",
             "Enforce server-side state transitions, workflow prerequisites, and positive/bounded business quantities at the transactional domain layer.",
         ),
+        "graphql_field_authz_ordering_bypass" => (
+            "Field authorization bypassed by batching operations in one request",
+            "OWASP API5:2023 Broken Function Level Authorization / API1:2023 (CWE-863 Incorrect Authorization)",
+            "Resolve authorization per operation and per field, not once per HTTP request: run the \
+             authority check for every element of a batch document (and every field of a \
+             multi-operation document) with the caller's own credential, and reject the whole \
+             batch if any element would be refused solo.",
+        ),
         "graphql_introspection" => (
             "GraphQL schema introspection enabled",
             "OWASP API8:2023 Security Misconfiguration / API9:2023",
             "Disable GraphQL __schema and __type introspection queries in non-local/production deployments.",
+        ),
+        "graphql_name_enumeration" => (
+            "GraphQL error diagnostics enumerate existing field names",
+            "OWASP API8:2023 Security Misconfiguration / WSTG-APIT-08",
+            "Disable suggestions in GraphQL validation errors (`suggestions: false` in graphql-js, or \
+             an error formatter that drops them). The names are real schema fields — this is what \
+             makes blind field enumeration work — but this finding does not claim their values were \
+             readable.",
+        ),
+        "graphql_schema_disclosure" => (
+            "GraphQL error diagnostics disclose schema field names",
+            "OWASP API8:2023 Security Misconfiguration / WSTG-APIT-08 / WSTG-ERRT-01",
+            "Disable suggestions in error messages (`suggestions: false` on graphql-js, or an error \
+             formatter that drops them) behind authentication. Switching introspection off does not \
+             close this: the `Did you mean` hint runs on every validation error regardless.",
         ),
         "server_error" if technique == "injection" => (
             "Server error after injection-style input",
@@ -193,6 +357,15 @@ pub(crate) fn class_meta(
             "Confirm the path is meant to be reachable without authentication; if it is not, require \
              authorisation before it is served, and make unmatched paths answer with the same \
              generic response as everywhere else.",
+        ),
+        // Named explicitly rather than left to the catch-all below: this is the most common failure
+        // code the oracle emits, and the arm that follows must stay reserved for codes nobody has
+        // thought about yet (`exploit::coverage` asserts that distinction).
+        "expected_status" => (
+            "Unexpected response status",
+            "OWASP API9:2023 Improper Inventory Management",
+            "Align the endpoint's status codes with the documented/expected behaviour, or document \
+             the status the implementation really returns.",
         ),
         "delete_not_effective" => (
             "DELETE reports success but the resource remains",

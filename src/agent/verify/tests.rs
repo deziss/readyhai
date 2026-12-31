@@ -568,6 +568,120 @@ fn verification_off_or_nothing_failed_sends_nothing() {
     assert!(o2.summary.records.is_empty());
 }
 
+/// A GraphQL finding is a POST, and the write gate cannot tell a read-only document from a
+/// mutation by verb alone. Without the document check, every GraphQL finding a real integration
+/// produces is stamped `unverified-write: POST /graphql changes state…` — a claim that is simply
+/// false for a `query`, and which would also stop the finding ever being reproduced.
+#[test]
+fn a_read_only_graphql_document_is_replayed_rather_than_called_a_write() {
+    // Realistic hardened-with-suggestions endpoint: introspection refused, near-miss names
+    // suggested, resolve requests answered with null.
+    let srv = serve(|_, _, _| {
+        (
+            400,
+            "application/json",
+            r#"{"data":null,"errors":[{"message":"Cannot query field 'usr' on type 'Query'. Did you mean 'userr'?"}]}"#.into(),
+        )
+    });
+    let mut c = case("TC-GQL", "authz", "POST", "/graphql");
+    c.payload = Some(r#"{"query":"{ usr }"}"#.into());
+    c.content_type = Some("application/json".into());
+    c.probe_oracle = Some(ProbeOracle::GraphqlSchemaDisclosure {
+        probe_names: vec!["usr".into()],
+        resolve_template: r#"{"query":"{__READYHAI_FIELDS__}"}"#.into(),
+    });
+    let (results, o) = run(&srv, std::slice::from_ref(&c), 2, &mut budget(50));
+    let rec = o
+        .summary
+        .record("TC-GQL")
+        .expect("a failing case is a candidate");
+    assert_eq!(results[0].status, "FAIL");
+    assert_eq!(
+        rec.verdict,
+        VerifyVerdict::Confirmed,
+        "a read-only GraphQL document must be reproducible, not skipped: {:?}",
+        rec.note
+    );
+    assert!(
+        !rec.note
+            .as_deref()
+            .unwrap_or_default()
+            .contains("unverified-write"),
+        "{:?}",
+        rec.note
+    );
+    // The primary plus two replays, and each round really sends its companions (executability
+    // control, probe, one resolve request) rather than replaying only the outer request.
+    assert_eq!(rec.replays.len(), 2);
+    assert_eq!(srv.count("POST", "/graphql"), 9);
+}
+
+/// The exemption is keyed on the document, not the path or the oracle: a payload naming a
+/// `mutation` still obeys the write gate, because that POST genuinely could change state.
+#[test]
+fn a_graphql_mutation_payload_still_honours_the_write_gate() {
+    let srv = serve(|_, _, _| {
+        (
+            500,
+            "application/json",
+            "{\"errors\":[{\"message\":\"boom\"}]}".into(),
+        )
+    });
+    let mut c = case("TC-GQLM", "authz", "POST", "/graphql");
+    c.payload = Some(r#"{"query":"mutation { deleteEverything }"}"#.into());
+    c.content_type = Some("application/json".into());
+    let (_, o) = run(&srv, std::slice::from_ref(&c), 2, &mut budget(50));
+    let rec = o.summary.record("TC-GQLM").expect("candidate");
+    assert_eq!(rec.verdict, VerifyVerdict::Unverified, "{:?}", rec.note);
+    assert!(
+        rec.note.as_deref().unwrap().starts_with("unverified-write"),
+        "{:?}",
+        rec.note
+    );
+    assert_eq!(
+        srv.count("POST", "/graphql"),
+        1,
+        "the mutation is never repeated"
+    );
+}
+
+/// The classifier itself: what counts as a mutation, including the two shapes that would otherwise
+/// be misread — a field *named* `mutation` inside a string, and a document sent without a JSON
+/// envelope.
+#[test]
+fn only_a_document_that_declares_no_mutation_counts_as_read_only() {
+    let read_only = [
+        r#"{"query":"{__schema{types{name}}}"}"#,
+        r#"{ __typename }"#,
+        r#"{"query":"query { a(b: \"mutation\") }"}"#,
+        r#"{"query":"{ a } # mutation in a comment\n"}"#,
+        r#"{"operationName":"A","query":"query A { x }","variables":{}}"#,
+        r#"{"variables":{}}"#,
+    ];
+    for p in read_only {
+        assert!(
+            graphql_document_is_read_only(Some(p)),
+            "{p} looks read-only"
+        );
+    }
+    let mutating = [
+        r#"{"query":"mutation { doIt }"}"#,
+        r#"{"query":"mutation{doIt}"}"#,
+        r#"{"query":"{ ...F } mutation F on Query { x }"}"#,
+        "mutation { doIt }",
+        r#"{"query":"mutation"}"#,
+    ];
+    for p in mutating {
+        assert!(
+            !graphql_document_is_read_only(Some(p)),
+            "{p} must count as a write"
+        );
+    }
+    // An unreadable or absent body proves nothing about intent, so it stays a write.
+    assert!(!graphql_document_is_read_only(None));
+    assert!(!graphql_document_is_read_only(Some("")));
+}
+
 #[test]
 fn a_write_fail_is_replayed_only_when_the_case_made_its_own_resource_or_uses_a_throwaway_id() {
     // POST /made answers 201 with an id but is judged a FAIL by an expected status; the
@@ -715,6 +829,55 @@ fn a_burst_result_is_not_replayed_and_stays_a_failure() {
     assert!(rec.note.as_deref().unwrap().contains("concurrency burst"));
     assert_eq!(res[0].status, "FAIL");
     assert_eq!(srv.total(), 0);
+}
+
+#[test]
+fn a_raw_header_probe_failure_is_not_replayed_through_the_normal_transport() {
+    // The CR/LF bytes travel in the request line the raw sender wrote; nothing stored on the case
+    // carries them. A request rebuilt by the verifier is therefore a *different* request, and a
+    // different request that answers differently would vote "not reproduced" and demote a real
+    // header split. Nothing may be sent for these.
+    let mut r = crate::agent::types::fixtures::result("TC-010", "injection", "FAIL");
+    r.component = "/api/redirect".into();
+    let mut c = planned("TC-010", "injection", "GET", "/api/redirect");
+    c.probe_oracle = Some(crate::agent::types::ProbeOracle::CrlfHeaderInjection {
+        marker: "rh8f2k1m".into(),
+        position: "query value".into(),
+        encoding: "percent-encoded (%0d%0a)".into(),
+    });
+    let srv = serve(|_, _, _| {
+        (
+            200,
+            "text/plain",
+            "an answer the plain transport could return".into(),
+        )
+    });
+    let creds = Credentials::none();
+    let mut res = vec![r];
+    let o = verify_failures(
+        &mut res,
+        &[c],
+        &srv.base,
+        &vopts(&creds, 2),
+        &mut budget(50),
+    );
+    let rec = o.summary.record("TC-010").unwrap();
+    assert_eq!(
+        srv.total(),
+        0,
+        "the verifier rebuilt the case through the normal transport: a request that does not carry \
+         the control bytes was sent and judged as if it were the probe"
+    );
+    assert_eq!(rec.verdict, VerifyVerdict::Unverified);
+    assert!(
+        rec.note.as_deref().unwrap().contains("raw header probe"),
+        "{:?}",
+        rec.note
+    );
+    assert_eq!(
+        res[0].status, "FAIL",
+        "not replayed is not the same as not a bug"
+    );
 }
 
 #[test]
@@ -1265,6 +1428,7 @@ fn verify_replays_blind_timing_open_redirect_and_oast_k_times() {
     c_oast.probe_oracle = Some(crate::agent::types::ProbeOracle::OastCallback {
         placeholder: "__OAST_URL__".into(),
         wait_ms: 500,
+        skill: None,
     });
 
     let mut c_clean = case("TC-TD-SAFE", "injection", "GET", "/delay");

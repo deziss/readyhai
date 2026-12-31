@@ -1,0 +1,90 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Concurrency race fixture",
+    "version": "1.0.0",
+    "description": "Agent API for the race eval suite. One quota-consuming operation, burst-tested: check-then-act in the default mode, atomic in --clean."
+  },
+  "paths": {
+    "/": {
+      "get": {
+        "summary": "Service banner",
+        "responses": {
+          "200": {
+            "description": "banner"
+          }
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "summary": "Liveness probe",
+        "responses": {
+          "200": {
+            "description": "ok"
+          }
+        }
+      }
+    },
+    "/api/a-quota/consume": {
+      "get": {
+        "summary": "Read the remaining quota",
+        "description": "The read-back a concurrency burst compares against.",
+        "responses": {
+          "200": {
+            "description": "current quota",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "remaining": {
+                      "type": "integer"
+                    },
+                    "clean": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Consume one unit of quota",
+        "description": "Takes no fields. Answers 409 when the quota is spent, so a refusal is always a documented refusal and never the undefined half of a race judgement.",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "quota consumed"
+          },
+          "400": {
+            "description": "body was not an empty JSON object"
+          },
+          "409": {
+            "description": "quota exhausted, nothing consumed",
+            "headers": {
+              "Retry-After": {
+                "description": "retrying cannot help; the quota is spent",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -230,7 +230,10 @@ fn test_server() -> (tokio::runtime::Runtime, String) {
 fn client() -> reqwest::blocking::Client {
     reqwest::blocking::Client::builder()
         .no_proxy()
-        .timeout(Duration::from_secs(10))
+        // Widened with machine contention (see `crate::timebound`); 10s idle. `fix_route_...`
+        // was measured failing with `source: TimedOut` on a contended box, where the local
+        // 2-worker runtime needs longer to answer, not less correctness.
+        .timeout(crate::timebound::bound(Duration::from_secs(10)))
         .build()
         .unwrap()
 }
@@ -455,9 +458,51 @@ fn health_is_public_and_a_valid_token_gets_through() {
     }
 }
 
+/// Isolates the synthesizer from *whatever* `READYHAI_LLM_*` the invoking shell happens to
+/// carry, and restores them afterwards (Drop, so a panic cannot leak the removal into other
+/// tests). Without it this test is not hermetic: the endpoint builds its LLM config from the
+/// process environment, so a shell exporting a slow or unresponsive `READYHAI_LLM_URL` makes
+/// the handler burn its whole `Budget::new(3, 30s)` while this file's client times out at 10s.
+/// That, not "needs a live LLM", was the real cause of the historic reds -- reproduced
+/// byte-for-byte (`source: TimedOut`) against a black-hole listener on 2026-12-28.
+struct LlmEnvCleared(Vec<(&'static str, Option<String>)>);
+
+impl LlmEnvCleared {
+    fn new() -> Self {
+        let names = [
+            "READYHAI_LLM_URL",
+            "READYHAI_LLM_MODEL",
+            "READYHAI_LLM_MODELS",
+            "READYHAI_LLM_API_KEY",
+            "READYHAI_LLM_PROVIDER",
+            "READYHAI_VLLM_URL",
+        ];
+        let saved = names.iter().map(|k| (*k, std::env::var(k).ok())).collect();
+        for k in names {
+            unsafe { std::env::remove_var(k) };
+        }
+        Self(saved)
+    }
+}
+
+impl Drop for LlmEnvCleared {
+    fn drop(&mut self) {
+        for (k, v) in self.0.drain(..) {
+            match v {
+                Some(val) => unsafe { std::env::set_var(k, val) },
+                None => unsafe { std::env::remove_var(k) },
+            }
+        }
+    }
+}
+
 #[test]
 fn test_agent_directives_synthesize_endpoint() {
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // With no LLM configured, this exercises the documented deterministic fallback, which
+    // is what runs offline and in CI; it must answer with a well-formed directive set in
+    // milliseconds, not wait on any upstream.
+    let _llm = LlmEnvCleared::new();
     let (_rt, base) = test_server();
     let c = client();
     let auth = format!("Bearer {TOKEN}");

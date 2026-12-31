@@ -96,6 +96,14 @@ pub fn share_capped(total: usize, weights: &[u64], caps: &[usize]) -> Vec<usize>
 /// (and `reserve_requests` of them are held back), wall clock is the area's weighted share of the
 /// window times the worker count (so a lone worker gets its fair share and parallel ones may each
 /// use most of the window), never below [`MIN_AREA_WALL`] and never above the window.
+///
+/// A weighted split of a small budget leaves the weakest areas 0 steps, and an area with 0 steps
+/// cannot run even the one case that would answer for it (measured: `--max-steps 3` on
+/// `tests/fixtures/cve-2021-43798` starves auth and state, see its EXPECTED.md). The last pass
+/// therefore lifts every starved area to a floor of one step / one request — see
+/// [`lift_zero_grants`] — so a plan with cases in an area always gets that area running while the
+/// run can pay for it. Rich budgets, where the split already gives every area at least one, are
+/// returned exactly as the weighted split computed them.
 pub fn allocate(
     needs: &[AreaNeed],
     avail: &Available,
@@ -103,16 +111,18 @@ pub fn allocate(
     workers: usize,
 ) -> Vec<Grant> {
     let weights: Vec<u64> = needs.iter().map(|n| n.weight).collect();
-    let steps = share_capped(
+    let mut steps = share_capped(
         avail.steps,
         &weights,
         &needs.iter().map(|n| n.cases).collect::<Vec<_>>(),
     );
-    let requests = share_capped(
+    let mut requests = share_capped(
         avail.requests.saturating_sub(reserve_requests),
         &weights,
         &needs.iter().map(|n| n.requests).collect::<Vec<_>>(),
     );
+    lift_zero_grants(&mut steps, needs, &|n| n.cases > 0);
+    lift_zero_grants(&mut requests, needs, &|n| n.requests > 0);
     let llm = share_capped(
         avail.llm_calls,
         &weights,
@@ -141,7 +151,44 @@ pub fn allocate(
         .collect()
 }
 
-/// A case that may change the target: a write method, a chain with a write step, a burst.
+/// Lift starved areas to a floor of one unit. An area whose weighted share came out 0 but which
+/// has work for this resource (`could_use`) takes one unit from the areas that have several: the
+/// heaviest starved area is served first, and units come off the richest donor first, never below
+/// one, so donors keep their own quota. Areas with a unit to spare are left alone; where the budget
+/// cannot lift every starved area, the heavier ones are lifted and the rest stay at 0, and the
+/// total of all grants is unchanged, so it is still within what was available. The same inputs
+/// always give the same answer, and a split with no starvation is not touched at all.
+fn lift_zero_grants<F>(grants: &mut [usize], needs: &[AreaNeed], could_use: &F)
+where
+    F: Fn(&AreaNeed) -> bool,
+{
+    let mut want: Vec<usize> = (0..needs.len())
+        .filter(|&i| grants[i] == 0 && could_use(&needs[i]))
+        .collect();
+    if want.is_empty() {
+        return;
+    }
+    let mut have: Vec<usize> = (0..needs.len()).filter(|&i| grants[i] > 1).collect();
+    let by_weight = |a: &usize, b: &usize| needs[*b].weight.cmp(&needs[*a].weight).then(a.cmp(b));
+    want.sort_by(by_weight);
+    have.sort_by(by_weight);
+    let spare: usize = have.iter().map(|&i| grants[i] - 1).sum();
+    let give = want.len().min(spare);
+    for &i in &want[..give] {
+        grants[i] = 1;
+    }
+    let mut to_take = give;
+    for &d in &have {
+        if to_take == 0 {
+            break;
+        }
+        let cut = (grants[d] - 1).min(to_take);
+        grants[d] -= cut;
+        to_take -= cut;
+    }
+}
+
+/// A case that may change the target: a write method, a write step in a chain, or a burst.
 pub fn is_write(c: &PlannedCase) -> bool {
     is_mutating(&c.method)
         || c.concurrency_burst.is_some_and(|n| n > 1)

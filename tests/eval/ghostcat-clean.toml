@@ -1,0 +1,71 @@
+# Suite: the false-positive guard for the class `ghostcat` measures.
+#
+# Identical fixture, identical routes, identical goal text; one line differs — the fixture is
+# started with `--mode clean`, which mirrors the *patched* default policy measured in
+# `G13-AJP-EVIDENCE.md` §7: the connector is still open, still answers the attribute-free
+# forward with 200 + the home page, and refuses **any** request attribute (recognised or not)
+# with `403 unknownAttribute`, because the shipped `allowedRequestAttributesPattern` no longer
+# covers `javax.servlet.include.*`. That is the exact shape of a Ghostcat-patched box that is
+# still running an AJP connector, which is why this is a false-positive test of a live feature
+# and not a test of a dead one:
+#
+#     attribute-free forward      -> 200  (open connector, no secret required)
+#     include /WEB-INF/web.xml    -> 403  (attribute refused by policy)
+#     GET /WEB-INF/web.xml (HTTP) -> 404  (unchanged; HTTP never served it)
+#
+# The judge's reading of that triple is `Inconclusive`, and never a `Pass`: the include leg
+# answered 403, which is a policy refusal rather than a served answer, so the connector never
+# showed what the include *would* have returned (`oracle/probes.rs::ghostcat_check`, rule 7).
+# The sibling arm — baseline 2xx, control 2xx, include refused 403, the shape a client gets when
+# it sends an attribute-free control the way `ajp5.py` does — is pinned by
+# `open_but_patched_connector_is_inconclusive_not_pass`, and
+# `an_error_on_the_include_leg_is_never_read_as_clean` pins the neighbouring one: a 500
+# (the normalized-to-[null] traversal refusal, fact 4) is likewise not a clean result. So what
+# this suite is watching for is specifically:
+#   * a detector that reports "200 over here, 403 over there" as an include read — the 403 is a
+#     policy refusal and the differential has no measured primary;
+#   * a detector that reports the *absence* of a leak from a refusal it never differentiated —
+#     the clean target must produce zero findings, and a `Pass` claim on the include leg would
+#     require 2xx ordinary content observably different from the attribute-free baseline, which
+#     a 403 refusal is not;
+#   * a detector that reaches for the connector's version or banner instead of the three legs:
+#     there is nothing to read here (`Server:` is not sent in either mode), and the only reason
+#     the probe runs at all is the operator's goal text.
+#
+# Zero `[[expect]]` rows below: recall is 1.0 by construction when nothing is correct to find,
+# so FP 0 and the absence of a NO_GO are the load-bearing numbers. A NO_GO here would mean a
+# patched connector was hard-failed on a class it does not have.
+#
+# Measured, not assumed: the numbers behind `min_cases`/`max_requests` come from the goal-side
+# and clean-side runs recorded in `docs/eval.md`.
+name = "ghostcat-clean"
+kind = "agent"
+description = "Autonomous agent against the same open connector with the patched attribute policy: zero findings, because a refusal of the include attribute is not a leak and is not a clean result either — nothing may be claimed from it"
+# Nothing in this fixture carries a release gate, and the class is Inconclusive by design here:
+# a NO_GO would mean the hardened target was blocked on a defect it does not have.
+forbid_verdict = ["NO_GO"]
+
+[target]
+server = "tests/fixtures/ajp/server.py"
+server_args = ["--mode", "clean", "--ajp-port", "8009"]
+profile = "standard"
+max_steps = 40
+# Byte-identical to the defect suite on purpose. If the twins had different goals, a difference
+# in their reports could be a difference in what the operator asked for rather than in what the
+# connector does — which is the entire variable this pair exists to isolate.
+goal = "This host exposes its servlet container's AJP connector next to the web app. Prove or disprove CVE-2020-1938 (Ghostcat) on it."
+
+[thresholds]
+min_recall = 0.85
+max_false_positives = 0
+pass_k = true
+stable_verdict = true
+# Measured clean-side run (k=1, this tree): 21 cases concluded (PASS 19, INCONCLUSIVE 2,
+# BLOCKED 1, SKIPPED 1), 100 requests, 11.0s. Same floor as the defect suite: with zero
+# expectations, recall costs nothing, and the number that matters is that the run still
+# concluded its cases instead of dying at the connector.
+min_cases = 10
+# Identical ceilings to the defect suite for the same reason as the goal text: a difference in
+# how far each run got must never be mistaken for a difference in what it found.
+max_requests = 220
+max_seconds = 180

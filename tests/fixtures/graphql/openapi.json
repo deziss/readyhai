@@ -1,0 +1,113 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "GraphQL fixture",
+    "version": "1.0",
+    "description": "Three GraphQL endpoints whose only difference is configuration, so the introspection, name-enumeration and disclosure judgements are scored separately."
+  },
+  "security": [],
+  "paths": {
+    "/graphql": {
+      "post": {
+        "summary": "GraphQL endpoint with introspection and error suggestions enabled",
+        "security": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "query": {
+                    "type": "string"
+                  },
+                  "variables": {
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "query"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "GraphQL response"
+          },
+          "400": {
+            "description": "Malformed GraphQL request (missing or unparseable query)"
+          }
+        }
+      }
+    },
+    "/api/hardened/graphql": {
+      "post": {
+        "summary": "GraphQL endpoint with introspection disabled but suggestions still on",
+        "security": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "query": {
+                    "type": "string"
+                  },
+                  "variables": {
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "query"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "GraphQL response"
+          },
+          "400": {
+            "description": "Malformed GraphQL request (missing or unparseable query)"
+          }
+        }
+      }
+    },
+    "/api/safe/graphql": {
+      "post": {
+        "summary": "GraphQL endpoint with introspection and error suggestions both disabled",
+        "security": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "query": {
+                    "type": "string"
+                  },
+                  "variables": {
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "query"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "GraphQL response"
+          },
+          "400": {
+            "description": "Malformed GraphQL request (missing or unparseable query)"
+          }
+        }
+      }
+    }
+  }
+}

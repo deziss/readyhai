@@ -2,7 +2,7 @@
 id: information-disclosure
 name: Information disclosure
 description: Prove a response actually leaks secret-bearing content rather than merely looking interesting.
-rule_prefixes: http.disclosure, http.secret, info., disclosure., secrets-
+rule_prefixes: http.disclosure, http.secret, info., disclosure., secrets-, sensitive-exposure, sensitive-exposure., info.exposure
 tags: disclosure, secrets, git, env, debug, actuator, stack, headers
 phase_hint: prove
 risk: safe

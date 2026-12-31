@@ -775,3 +775,672 @@ fn a_query_payload_replaces_the_observed_value_for_the_same_parameter() {
     assert_eq!(got[0].1, "1");
     assert_eq!(got.len(), 2, "{}", free.url);
 }
+
+#[test]
+fn an_operator_key_reaches_a_parameter_instead_of_becoming_q() {
+    // Measured wire behaviour, which the planner has to match. A NoSQL operator key is only a
+    // parameter if the form detector accepts `key[$op]`; before the fix in `form_key_re` the
+    // whole payload was treated as free text and sent as `?q=filter%5B%24ne%5D%3Dreadyhai-x`, so
+    // the operator was the *value of an unrelated parameter*. The probe then measured nothing
+    // while still reporting the endpoint as tested and clean.
+    let get = build_request(
+        &case("GET", "/api/search", Some("filter[$ne]=readyhai-x")),
+        "http://h",
+    )
+    .unwrap();
+    assert!(
+        get.url.contains("filter%5B%24ne%5D=readyhai-x"),
+        "bracket key must arrive percent-encoded: {}",
+        get.url
+    );
+    assert!(
+        !get.url.contains("q=filter"),
+        "the payload was demoted to a free-text `q=` value: {}",
+        get.url
+    );
+
+    // The falsifying sibling differs only in the operator, on the same key.
+    let fals = build_request(
+        &case("GET", "/api/search", Some("filter[$eq]=readyhai-x")),
+        "http://h",
+    )
+    .unwrap();
+    assert!(
+        fals.url.contains("filter%5B%24eq%5D=readyhai-x"),
+        "{}",
+        fals.url
+    );
+
+    // A leading `$` is still not a parameter name, so free text keeps its own branch.
+    let free = build_request(&case("GET", "/s?z=1", Some("$where=1")), "http://h").unwrap();
+    println!("FREEURL {}", free.url);
+
+    // JSON bodies carry the operator as a *document*, not as a quoted string.
+    let post = build_request(
+        &case(
+            "POST",
+            "/api/search",
+            Some(r#"{"filter":{"$ne":"readyhai-x"}}"#),
+        ),
+        "http://h",
+    )
+    .unwrap();
+    let (ctype, body) = post.body.expect("POST must carry a body");
+    assert_eq!(ctype, "application/json");
+    let doc: serde_json::Value = serde_json::from_str(&body).expect("valid JSON body");
+    assert_eq!(
+        doc["filter"],
+        serde_json::json!({ "$ne": "readyhai-x" }),
+        "the operator must be a nested document; a quoted string is a literal-string compare: {body}"
+    );
+}
+
+// ---------------------------------------------------------------- GraphQL companions on the wire
+
+/// A tiny GraphQL-shaped server that replies according to the *body* it receives and records every
+/// query it was sent. Needed because the GraphQL soundness rules depend entirely on companion
+/// requests existing: a control that is never sent makes every row inconclusive, and a resolve
+/// request that is never sent makes every disclosure unprovable. Neither failure is visible in the
+/// oracle's unit tests, which only ever see an `evidence` struct someone handed it.
+fn graphql_server(
+    reply: impl Fn(&str) -> (u16, String) + Send + Sync + 'static,
+) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    graphql_server_logging(
+        |raw| {
+            serde_json::from_str::<serde_json::Value>(raw)
+                .ok()
+                .and_then(|v| v.get("query")?.as_str().map(str::to_string))
+                .unwrap_or_default()
+        },
+        reply,
+    )
+}
+
+/// The same server, but the recorded value per request is whatever `extract` says.
+///
+/// The default above records the parsed `query` field, which is the *right* thing for classes that
+/// send one document per request — and the wrong thing for a class that sends a JSON **array**: an
+/// array body has no `query` key, so it is logged as the empty string and a test cannot tell the
+/// batch from a request that carried nothing. Recording the raw body is what lets a test prove a
+/// composed body actually left this process.
+fn graphql_server_logging(
+    extract: impl Fn(&str) -> String + Send + Sync + 'static,
+    reply: impl Fn(&str) -> (u16, String) + Send + Sync + 'static,
+) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    let log: Arc<Mutex<Vec<String>>> = Arc::default();
+    let reply = std::sync::Arc::new(reply);
+    let extract = std::sync::Arc::new(extract);
+    {
+        let (lg, reply, extract) = (log.clone(), reply.clone(), extract.clone());
+        std::thread::spawn(move || {
+            for s in l.incoming().flatten() {
+                let (lg, reply, extract) = (lg.clone(), reply.clone(), extract.clone());
+                std::thread::spawn(move || {
+                    let mut s = s;
+                    let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 4096];
+                    let head_end = loop {
+                        let n = s.read(&mut tmp).unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break p + 4;
+                        }
+                    };
+                    let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+                    let len: usize = head
+                        .lines()
+                        .find_map(|x| {
+                            x.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .and_then(|v| v.trim().parse().ok())
+                        })
+                        .unwrap_or(0);
+                    while buf.len() < head_end + len {
+                        let n = s.read(&mut tmp).unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                    }
+                    let body = String::from_utf8_lossy(&buf[head_end..head_end + len]).to_string();
+                    let key = extract(&body);
+                    lg.lock().unwrap().push(key.clone());
+                    let (status, payload) = reply(&key);
+                    let _ = write!(
+                        s,
+                        "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        payload.len(),
+                        payload
+                    );
+                    let _ = s.flush();
+                });
+            }
+        });
+    }
+    (base, log)
+}
+
+fn gql_case(oracle: ProbeOracle, payload: &str) -> PlannedCase {
+    let mut c = case("POST", "/graphql", Some(payload));
+    c.technique = "authz".into();
+    c.content_type = Some("application/json".into());
+    c.probe_oracle = Some(oracle);
+    c
+}
+
+fn gql_spec(base: &str, payload: &str) -> RequestSpec {
+    spec(
+        &format!("{base}/graphql"),
+        Some(payload),
+        vec![("Content-Type".into(), "application/json".into())],
+    )
+}
+
+/// Judge an executed probe end to end and return the GraphQL class's own check.
+///
+/// The *aggregate* verdict is deliberately not asserted: a GraphQL case carries technique `authz`,
+/// so the generic authz check also speaks on the same row and (pre-existing, unrelated to this
+/// class) reports INCONCLUSIVE when nothing in discovery says the route is protected. Asserting the
+/// aggregate here would be asserting that other module's behaviour, and hiding a real GraphQL
+/// verdict behind it is exactly the kind of confusion these tests exist to prevent.
+fn gql_verdict(c: &PlannedCase, out: &ProbeOutcome) -> (crate::agent::oracle::Verdict, String) {
+    let judged = crate::agent::oracle::judge(
+        c,
+        &crate::agent::oracle::Observation {
+            status: out.seen.status,
+            content_type: "application/json",
+            headers: &[],
+            body: &out.seen.body,
+            sent_values: &[],
+            is_spa_shell: false,
+            authenticated: false,
+            https: false,
+            request_body: None,
+            origin: None,
+            latency_ms: 1,
+            probe: Some(&out.evidence),
+        },
+    );
+    judged
+        .checks
+        .iter()
+        .find(|k| k.code.starts_with("graphql_"))
+        .map(|k| (k.verdict, k.detail.clone()))
+        .unwrap_or_else(|| panic!("no graphql_ check in the judgement: {:?}", judged.checks))
+}
+
+const CONTROL_OK: &str = r#"{"data":{"__typename":"Query"}}"#;
+const NO_SCHEMA: &str = r#"{"data":{"__schema":null}}"#;
+
+/// The executability control must actually leave this process. Everything the GraphQL class claims
+/// about a *refusal* rests on it, so a planner that attaches the oracle while the executor stays
+/// silent would make every hardened endpoint read as inconclusive — a regression that would look
+/// like improved caution and never be noticed.
+#[test]
+fn the_graphql_introspection_probe_actually_sends_its_executability_control() {
+    let (base, log) = graphql_server(|q| {
+        if q.contains("__typename") && !q.contains("__schema") {
+            (200, CONTROL_OK.into())
+        } else {
+            (200, NO_SCHEMA.into())
+        }
+    });
+    let c = gql_case(
+        ProbeOracle::GraphqlIntrospection,
+        r#"{"query":"{__schema{types{name}}}"}"#,
+    );
+    let cl = clients_for(&base);
+    let auth = resolve_auth(&Auth::None, &Credentials::none());
+    let mut b = RunBudget::new(100, 50, Duration::from_secs(60), 0.0);
+    let out = send_with_probe_oracle(
+        &cl,
+        &base,
+        "127.0.0.1:0",
+        &mut b,
+        &c,
+        &gql_spec(&base, r#"{"query":"{__schema{types{name}}}"}"#),
+        &auth,
+        false,
+        None,
+    )
+    .unwrap();
+    let sent = log.lock().unwrap().clone();
+    assert_eq!(
+        sent.len(),
+        2,
+        "expected the introspection query and the {{__typename}} control, got {sent:?}"
+    );
+    let control = out
+        .evidence
+        .control
+        .as_ref()
+        .expect("control evidence recorded");
+    assert_eq!(control.status, 200);
+    assert!(control.body.contains("__typename"), "{}", control.body);
+    // And the control goes out *before* the verdict is computed from it, on the same case body:
+    // a different path or payload would make it a control for something else.
+    let (verdict, detail) = gql_verdict(&c, &out);
+    assert_eq!(
+        verdict,
+        crate::agent::oracle::Verdict::Pass,
+        "a gated refusal should PASS: {detail}"
+    );
+    assert!(
+        detail.contains("resolves"),
+        "must cite the control: {detail}"
+    );
+}
+
+// ---- field-authority ordering bypass: what the executor actually puts on the wire ----
+//
+// These are the only tests that can catch the bug this lane exists to fix. The oracle's unit tests
+// are handed an evidence struct someone assembled, so a composed batch that never leaves the
+// process looks exactly like a batch that was sent and refused. Only a listening socket knows.
+
+mod field_authority {
+    use super::*;
+
+    const SCHEMA: &str = r#"{"data":{"__schema":{"queryType":{"name":"Query","fields":[{"name":"alphaLeaf"},{"name":"secretLedger"}]}}}}"#;
+    /// Schema order reversed relative to the one above: the gated field is listed *first*.
+    const SCHEMA_GATE_FIRST: &str = r#"{"data":{"__schema":{"queryType":{"fields":[{"name":"secretLedger"},{"name":"alphaLeaf"}]}}}}"#;
+    const LEAK: &str =
+        r#"[{"data":{"alphaLeaf":{"id":"ln-1"}}},{"data":{"secretLedger":{"total":42}}}]"#;
+    const HONOURED: &str = r#"[{"data":{"alphaLeaf":{"id":"ln-1"}}},{"data":{"secretLedger":null},"errors":[{"message":"Forbidden: missing scope ledger:read"}]}]"#;
+    const BATCH: &str = r#"[{"query":"{ alphaLeaf }"},{"query":"{ secretLedger }"}]"#;
+
+    /// One server, shaped like the class: it keys its answers off the **raw** body, because the
+    /// default harness parses `query` and therefore cannot see an array body at all.
+    fn server(
+        schema: &'static str,
+        batch_reply: &'static str,
+    ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        graphql_server_logging(
+            |raw| raw.to_string(),
+            move |raw| {
+                if raw.starts_with('[') {
+                    (200, batch_reply.to_string())
+                } else if raw.contains("__schema") {
+                    (200, schema.to_string())
+                } else if raw.contains("secretLedger") {
+                    (200, r#"{"data":{"secretLedger":null},"errors":[{"message":"Forbidden: missing scope ledger:read for field 'secretLedger' on type 'Query'."}]}"#.to_string())
+                } else if raw.contains("alphaLeaf") {
+                    (200, r#"{"data":{"alphaLeaf":{"id":"ln-1"}}}"#.to_string())
+                } else {
+                    (200, CONTROL_OK.to_string())
+                }
+            },
+        )
+    }
+
+    fn run(base: &str, placeholder: &str) -> super::ProbeOutcome {
+        let c = gql_case(ProbeOracle::GraphqlFieldAuthority, placeholder);
+        let cl = clients_for(base);
+        let auth = resolve_auth(&Auth::None, &Credentials::none());
+        let mut b = RunBudget::new(100, 50, Duration::from_secs(60), 0.0);
+        // POST, like the planner builds for a GraphQL endpoint: the class rewrites a body, and a
+        // bodyless method must not be able to reach the arm at all.
+        let mut spec = gql_spec(base, placeholder);
+        spec.method = "POST";
+        send_with_probe_oracle(
+            &cl,
+            base,
+            "127.0.0.1:0",
+            &mut b,
+            &c,
+            &spec,
+            &auth,
+            false,
+            None,
+        )
+        .unwrap()
+    }
+
+    const PLACEHOLDER: &str = r#"{"query":"{__typename}"}"#;
+
+    /// B3, the fatal one: the composed batch must be the request whose response is judged. An arm
+    /// placed after the primary send composes a body nobody ever transmits, the judge grades the
+    /// `{__typename}` placeholder, and every endpoint in the world reads as "not batchable" — a
+    /// class that reports nothing while its tests stay green.
+    #[test]
+    fn the_composed_batch_is_the_request_that_reaches_the_wire() {
+        let (base, log) = server(SCHEMA, LEAK);
+        let out = run(&base, PLACEHOLDER);
+        let sent = log.lock().unwrap().clone();
+
+        // Discovery first, batch last: the batch is the PRIMARY, so it is the final request, and it
+        // is byte-identical to what the oracle's own builder produces.
+        assert_eq!(
+            sent.last().map(String::as_str),
+            Some(BATCH),
+            "the batch body must be what left this process, got {sent:?}"
+        );
+        assert_eq!(
+            sent.len(),
+            5,
+            "control + schema + 2 solos + batch, got {sent:?}"
+        );
+        assert_eq!(
+            sent.first().map(String::as_str),
+            Some(r#"{"query":"{ __typename }"}"#),
+            "leg 0 must be the executability control, got {:?}",
+            sent.first()
+        );
+        // And the response the judge graded IS the batch reply.
+        assert!(
+            out.seen.body.contains("total"),
+            "the judged response must be the batch answer, got {}",
+            out.seen.body
+        );
+
+        let (verdict, detail) = super::gql_verdict(
+            &gql_case(ProbeOracle::GraphqlFieldAuthority, PLACEHOLDER),
+            &out,
+        );
+        assert_eq!(
+            verdict,
+            crate::agent::oracle::Verdict::Fail,
+            "a served gated field in element 2 is the finding: {detail}"
+        );
+        assert!(detail.contains("secretLedger"), "{detail}");
+    }
+
+    /// B1: the arm must record its OWN `{ __typename }` control. If it inherited the introspection
+    /// arm's behaviour, `gate()` reads the wrong snapshot (or none) and every defect becomes
+    /// inconclusive — a regression that reads as caution.
+    #[test]
+    fn the_control_and_schema_legs_are_recorded_separately() {
+        let (base, _log) = server(SCHEMA, LEAK);
+        let out = run(&base, PLACEHOLDER);
+        let control = out
+            .evidence
+            .control
+            .as_ref()
+            .expect("executability control recorded");
+        assert!(
+            control.body.contains("\"__typename\":\"Query\""),
+            "control must be the resolved `__typename` reply, got {}",
+            control.body
+        );
+        let baseline = out
+            .evidence
+            .baseline
+            .as_ref()
+            .expect("schema baseline recorded");
+        assert!(
+            baseline.body.contains("secretLedger"),
+            "baseline must be the schema answer the names came from, got {}",
+            baseline.body
+        );
+        assert_eq!(
+            out.evidence.graphql_resolve.len(),
+            2,
+            "one solo probe per discovered name"
+        );
+    }
+
+    /// B5: schema order must not veto the test. Here the gated field is listed FIRST, so any
+    /// discovery loop that requires the opener before the gated field finds "no pair" and silently
+    /// stops testing this class on exactly the schemas where the bug is most likely.
+    #[test]
+    fn a_gated_field_listed_first_still_produces_a_batch_in_the_right_order() {
+        let (base, log) = server(SCHEMA_GATE_FIRST, LEAK);
+        let out = run(&base, PLACEHOLDER);
+        let sent = log.lock().unwrap().clone();
+        assert_eq!(
+            sent.last().map(String::as_str),
+            Some(BATCH),
+            "readable field first, gated field second, whatever the schema order: {sent:?}"
+        );
+        let (verdict, detail) = super::gql_verdict(
+            &gql_case(ProbeOracle::GraphqlFieldAuthority, PLACEHOLDER),
+            &out,
+        );
+        assert_eq!(verdict, crate::agent::oracle::Verdict::Fail, "{detail}");
+    }
+
+    /// The clean side, same wire sequence: the second element comes back null, and that is a
+    /// non-finding. Pinned here (not just in the oracle's unit tests) because it is the *pair* of
+    /// requests that decides it — if the solos were never sent there is no refusal to contradict.
+    #[test]
+    fn a_server_that_refuses_the_second_element_leaves_inconclusive() {
+        let (base, log) = server(SCHEMA, HONOURED);
+        let out = run(&base, PLACEHOLDER);
+        assert_eq!(log.lock().unwrap().len(), 5);
+        let (verdict, detail) = super::gql_verdict(
+            &gql_case(ProbeOracle::GraphqlFieldAuthority, PLACEHOLDER),
+            &out,
+        );
+        assert_eq!(
+            verdict,
+            crate::agent::oracle::Verdict::Inconclusive,
+            "a refused second element is the safe answer, not a finding: {detail}"
+        );
+        assert!(detail.contains("ordering honoured"), "{detail}");
+    }
+
+    /// An endpoint that does not accept arrays at all (HTTP 400 + one error object) must be reported
+    /// as "batching refused", and the primary body must still be the batch: without the rewrite the
+    /// 400 would be describing the placeholder, which would be a lie about the target.
+    #[test]
+    fn an_endpoint_that_rejects_batches_is_described_as_rejecting_batches() {
+        let (base, log) = graphql_server_logging(
+            |raw| raw.to_string(),
+            |raw| {
+                if raw.starts_with('[') {
+                    (
+                        400,
+                        r#"{"errors":[{"message":"Batch operations are disabled"}]}"#.to_string(),
+                    )
+                } else if raw.contains("__schema") {
+                    (200, SCHEMA.to_string())
+                } else if raw.contains("secretLedger") {
+                    (200, r#"{"data":{"secretLedger":null},"errors":[{"message":"Forbidden: missing scope ledger:read"}]}"#.to_string())
+                } else if raw.contains("alphaLeaf") {
+                    (200, r#"{"data":{"alphaLeaf":{"id":"ln-1"}}}"#.to_string())
+                } else {
+                    (200, CONTROL_OK.to_string())
+                }
+            },
+        );
+        let out = run(&base, PLACEHOLDER);
+        let sent = log.lock().unwrap().clone();
+        assert_eq!(sent.last().map(String::as_str), Some(BATCH), "{sent:?}");
+        let (verdict, detail) = super::gql_verdict(
+            &gql_case(ProbeOracle::GraphqlFieldAuthority, PLACEHOLDER),
+            &out,
+        );
+        assert_eq!(
+            verdict,
+            crate::agent::oracle::Verdict::Inconclusive,
+            "{detail}"
+        );
+        assert!(detail.contains("batching refused"), "{detail}");
+    }
+
+    /// Nothing to pair (a one-field schema) must leave the planned placeholder untouched on the
+    /// wire — a batch composed from names the schema never listed would be a finding about a
+    /// request that never tested anything.
+    #[test]
+    fn a_schema_with_one_field_sends_no_batch() {
+        let (base, log) = graphql_server_logging(
+            |raw| raw.to_string(),
+            |raw| {
+                if raw.contains("__schema") {
+                    (
+                        200,
+                        r#"{"data":{"__schema":{"queryType":{"fields":[{"name":"alphaLeaf"}]}}}}"#
+                            .to_string(),
+                    )
+                } else {
+                    (200, CONTROL_OK.to_string())
+                }
+            },
+        );
+        let out = run(&base, PLACEHOLDER);
+        let sent = log.lock().unwrap().clone();
+        assert!(
+            !sent.iter().any(|b| b.starts_with('[')),
+            "no batch may be composed from one name: {sent:?}"
+        );
+        assert_eq!(
+            sent.last().map(String::as_str),
+            Some(PLACEHOLDER),
+            "the primary must stay as planned: {sent:?}"
+        );
+        let (verdict, detail) = super::gql_verdict(
+            &gql_case(ProbeOracle::GraphqlFieldAuthority, PLACEHOLDER),
+            &out,
+        );
+        assert_eq!(
+            verdict,
+            crate::agent::oracle::Verdict::Inconclusive,
+            "{detail}"
+        );
+        assert!(detail.contains("<2 names"), "{detail}");
+    }
+}
+
+/// The disclosure class needs a request that can only be built *after* the response arrives, which
+/// is the one shape in this executor that reads the body mid-flight. If it silently never fires,
+/// every suggestion stays inconclusive forever and the class reports nothing while looking correct.
+#[test]
+fn the_suggestion_probe_sends_one_resolve_request_per_leaked_name() {
+    let (base, log) = graphql_server(|q| {
+        if q.contains("__typename") && !q.contains("rh0") {
+            return (200, CONTROL_OK.into());
+        }
+        if q.contains("rh0") {
+            // Only `user` resolves; `users` is an object field needing a sub-selection, which is the
+            // real reason names are resolved one at a time.
+            return if q.contains("rh0: user}") {
+                (200, r#"{"data":{"rh0":{"id":"7"}}}"#.into())
+            } else {
+                (
+                    200,
+                    r#"{"errors":[{"message":"Field 'users' of type '[User]' must have a selection"}]}"#
+                        .into(),
+                )
+            };
+        }
+        (
+            200,
+            r#"{"errors":[{"message":"Cannot query field 'usr' on type 'Query'. Did you mean 'user' or 'users'?"}]}"#
+                .into(),
+        )
+    });
+    let payload = r#"{"query":"{ usr secrts profil }"}"#;
+    let c = gql_case(
+        ProbeOracle::GraphqlSchemaDisclosure {
+            probe_names: vec!["usr".into(), "secrts".into(), "profil".into()],
+            resolve_template: r#"{"query":"{__READYHAI_FIELDS__}"}"#.into(),
+        },
+        payload,
+    );
+    let cl = clients_for(&base);
+    let auth = resolve_auth(&Auth::None, &Credentials::none());
+    let mut b = RunBudget::new(100, 50, Duration::from_secs(60), 0.0);
+    let out = send_with_probe_oracle(
+        &cl,
+        &base,
+        "127.0.0.1:0",
+        &mut b,
+        &c,
+        &gql_spec(&base, payload),
+        &auth,
+        false,
+        None,
+    )
+    .unwrap();
+    let sent = log.lock().unwrap().clone();
+    let resolves: Vec<&String> = sent.iter().filter(|q| q.contains("rh0")).collect();
+    assert_eq!(
+        resolves.len(),
+        2,
+        "one request per suggested name, not one combined query: {sent:?}"
+    );
+    assert_eq!(
+        out.evidence.graphql_resolve.len(),
+        2,
+        "both attempts recorded, including the one that failed validation"
+    );
+    // End to end: the pair-proof completes, which the oracle alone cannot demonstrate.
+    let (verdict, detail) = gql_verdict(&c, &out);
+    assert_eq!(
+        verdict,
+        crate::agent::oracle::Verdict::Fail,
+        "leaked name + resolving field = finding: {detail}"
+    );
+    assert!(
+        detail.contains("`user`"),
+        "names the resolved field: {detail}"
+    );
+}
+
+/// A budget that runs out mid-pair must not fabricate evidence and must not crash: the row has to
+/// report that nothing was resolved rather than imply a resolve attempt that never happened.
+#[test]
+fn a_budget_out_graphql_probe_reports_that_nothing_was_resolved() {
+    let (base, log) = graphql_server(|q| {
+        if q.contains("rh0") {
+            return (200, r#"{"data":{"rh0":"secret"}}"#.into());
+        }
+        (
+            200,
+            r#"{"errors":[{"message":"Did you mean 'secrets'?"}]}"#.into(),
+        )
+    });
+    let payload = r#"{"query":"{ secrts }"}"#;
+    let c = gql_case(
+        ProbeOracle::GraphqlSchemaDisclosure {
+            probe_names: vec!["secrts".into()],
+            resolve_template: r#"{"query":"{__READYHAI_FIELDS__}"}"#.into(),
+        },
+        payload,
+    );
+    let cl = clients_for(&base);
+    let auth = resolve_auth(&Auth::None, &Credentials::none());
+    // One request for the primary, none left for anything else.
+    let mut b = RunBudget::new(100, 1, Duration::from_secs(60), 0.0);
+    let out = send_with_probe_oracle(
+        &cl,
+        &base,
+        "127.0.0.1:0",
+        &mut b,
+        &c,
+        &gql_spec(&base, payload),
+        &auth,
+        false,
+        None,
+    )
+    .unwrap();
+    assert!(
+        out.evidence.graphql_resolve.is_empty(),
+        "no budget, no resolve evidence"
+    );
+    let (verdict, detail) = gql_verdict(&c, &out);
+    // The names still came from the target's schema, so exhausting the budget does not erase the
+    // enumeration claim — but the row must say the read was never attempted, rather than letting a
+    // reader assume a resolve request ran and failed.
+    assert_eq!(verdict, crate::agent::oracle::Verdict::Fail, "{detail}");
+    assert!(
+        detail.contains("no resolve request was built or recorded"),
+        "must not imply an attempt: {detail}"
+    );
+    assert!(
+        detail.contains("not proven readable"),
+        "an un-attempted resolve must not read as a disclosed value: {detail}"
+    );
+    assert!(
+        !log.lock().unwrap().iter().any(|q| q.contains("rh0")),
+        "an exhausted budget must not send the request anyway"
+    );
+}

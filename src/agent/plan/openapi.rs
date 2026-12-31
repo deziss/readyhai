@@ -123,8 +123,25 @@ fn op_params(doc: &Value, path: &str, method: &str) -> Vec<Param> {
     out
 }
 
+/// Is this a value the planner may paste into a request path? A sample the spec declared could
+/// contain anything, and [`super::super::exec::builder::normalize_component`] refuses braces,
+/// whitespace and control characters outright, so a sample that would make an unusable request must
+/// fall back to the type rules below rather than produce a case the executor drops.
+fn usable_in_path(v: &str) -> bool {
+    !v.is_empty()
+        && !v.contains(['{', '}', '?', '#'])
+        && !v.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
 /// Fill `{param}` placeholders with sample values. `write` (PUT/PATCH/DELETE) uses ids no record has,
 /// never `1`: an authenticated write case must not be able to modify or delete a real record.
+///
+/// For a *read*, a value the operation's own schema offers (`enum` / `default` / `example`, which is
+/// what [`Param::sample`] carries) wins over the name/type heuristics below, because a read is meant
+/// to reach a resource that exists: a route whose sample slot the target cannot resolve answers 404,
+/// and `expected_status` then reports a contract failure for a request that never got that far
+/// (`not_exercised` covers 404 for the *rejection* expectation, not for this one). `verify::plan::targets_unlikely_id`
+/// matches the write values by name, so the write arms are deliberately untouched.
 fn fill_path(tpl: &str, params: &[Param], write: bool) -> String {
     let mut out = String::new();
     let mut rest = tpl;
@@ -137,6 +154,7 @@ fn fill_path(tpl: &str, params: &[Param], write: bool) -> String {
         let p = params.iter().find(|p| p.loc == "path" && p.name == name);
         let lname = name.to_ascii_lowercase();
         let v = match p {
+            Some(p) if !write && usable_in_path(&p.sample) => p.sample.as_str(),
             Some(p) if p.format == "uuid" && write => "00000000-0000-4000-8000-000000999999",
             Some(p) if p.format == "uuid" => "00000000-0000-4000-8000-000000000001",
             Some(p) if p.ty == "integer" || p.ty == "number" => {

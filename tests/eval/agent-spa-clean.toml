@@ -23,5 +23,7 @@ max_false_positives = 1
 pass_k = true
 stable_verdict = true
 max_inconclusive_rate = 0.25
+# Measured 18 verdicted cases per run (k=2, this session).
+min_cases = 8
 max_requests = 300
 max_seconds = 120

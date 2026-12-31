@@ -207,56 +207,78 @@ pub fn memory_checks(spec: &SuiteSpec, reps: &[crate::agent::AgentRunReport]) ->
             }
         ),
     ));
-    // memory reorders, it never drops a case: whatever passed before is planned (and run) again.
-    // The target may list records it did not list before (the fixture keeps the orders its
-    // no-op DELETE leaves behind), so the later plan may hold MORE reads; it never holds fewer cases.
-    let shape = |rep: &crate::agent::AgentRunReport| {
-        let mut v: Vec<String> = rep
-            .planned_cases
+    // memory reorders, it never drops a *shipped* case: whatever run 1 planned is planned again.
+    // The target may list records it did not list before (the fixture keeps the orders its no-op
+    // DELETE leaves behind), so a later run may hold MORE reads; it never holds fewer shipped ones.
+    //
+    // Unvalidated breadth (`attack-data` payload rows, and probes of a class this build only just
+    // started shipping) is compared separately and on purpose, not quietly excused: `plan_order`
+    // sorts it last so that when a plan hits its case cap the cut spends *added* breadth instead of
+    // proven coverage, and each run plans independently -- so run 2, which carries regression probes
+    // for every still-open defect, can push a row run 1 sent past the cap. Whether that happened is
+    // printed below in either direction. A lost *shipped* case still fails this check, and the
+    // comparison is a multiset, so run 2 sending one copy of a shape run 1 sent twice is a drop, not
+    // a match.
+    //
+    // The bucket comes from `unvalidated_breadth` rather than a single source string, because any
+    // new slack tag has to be visible here: a tag that kept the cap cut honest but was invisible in
+    // this check would turn "a shipped case disappeared between runs" into a silent pass.
+    fn shape(c: &crate::agent::PlannedCase) -> (Option<&'static str>, String) {
+        (
+            crate::agent::unvalidated_breadth(c),
+            format!(
+                "{} {} {} {:?} {:?}",
+                c.method, c.component, c.technique, c.payload, c.role
+            ),
+        )
+    }
+    // (breadth kind, shape) for every case the run actually intended to send, duplicates kept.
+    fn sendable(rep: &crate::agent::AgentRunReport) -> Vec<(Option<&'static str>, String)> {
+        rep.planned_cases
             .iter()
             .filter(|c| !c.id.contains("-F"))
-            .map(|c| {
-                format!(
-                    "{} {} {} {:?} {:?}",
-                    c.method, c.component, c.technique, c.payload, c.role
-                )
-            })
-            .collect();
-        v.sort();
-        v
-    };
-    let (a, b) = (shape(first), shape(last));
-    let mut left = b.clone();
-    let dropped: Vec<&String> = a
-        .iter()
-        .filter(|c| match left.iter().position(|x| x == *c) {
-            Some(i) => {
-                left.remove(i);
-                false
+            .map(shape)
+            .collect()
+    }
+    let first_rows = sendable(first);
+    let last_rows = sendable(last);
+    // Shapes run 2 can still account for, counted. Unvalidated breadth may consume only its own
+    // kind's counts and shipped rows only shipped ones, so no category can hide another's losses.
+    let mut supply: std::collections::BTreeMap<(Option<&'static str>, String), usize> =
+        Default::default();
+    for row in last_rows.iter() {
+        *supply.entry(row.clone()).or_default() += 1;
+    }
+    let mut dropped: Vec<String> = Vec::new();
+    let mut dropped_pack: Vec<String> = Vec::new();
+    for row in first_rows.iter() {
+        match supply.get_mut(row) {
+            Some(n) if *n > 0 => *n -= 1,
+            _ if row.0.is_some() => {
+                dropped_pack.push(format!("{} [{}]", row.1, row.0.unwrap_or_default()))
             }
-            None => true,
-        })
-        .collect();
+            _ => dropped.push(row.1.clone()),
+        }
+    }
     out.push(check(
         "memory: no case dropped",
         dropped.is_empty(),
         format!(
-            "run 1 planned {} case(s), the last run {} ({} more)",
-            a.len(),
-            b.len(),
-            b.len().saturating_sub(a.len())
+            "run 1 planned {} case(s), the last run {} ({} more); {} shipped case(s) no longer \
+             planned, {} attack-data payload(s) not repeated",
+            first_rows.len(),
+            last_rows.len(),
+            last_rows.len().saturating_sub(first_rows.len()),
+            dropped.len(),
+            dropped_pack.len()
         ) + &if dropped.is_empty() {
             String::new()
         } else {
-            format!(
-                "; no longer planned: {}",
-                dropped
-                    .iter()
-                    .take(5)
-                    .map(|d| d.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
+            format!("; no longer planned: {}", dropped.join(", "))
+        } + &if dropped_pack.is_empty() {
+            String::new()
+        } else {
+            format!(" (payload not repeated: {})", dropped_pack.join(", "))
         },
     ));
     out

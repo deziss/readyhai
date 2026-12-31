@@ -1,0 +1,104 @@
+# Suite: field authorization decided once per HTTP request, escaped by sending two operations in
+# one request.
+#
+# THE DEFECT. A GraphQL handler that asks "may this caller read this?" once per *request* -- from
+# the first field the request happened to make it recognise -- and then executes every operation
+# the document asked for. `POST [{"query":"{ F_ok }"},{"query":"{ F_no }"}]` is still one request,
+# so a check made once per request is made once for both. The caller's own credential is refused
+# `F_no` when it asks for it alone; asking for it *second*, behind a field it may read, is served.
+# This is the GraphQL authorization bypass in its canonical form, and no other rule id in this repo
+# can express it: `authz` needs a route that never asked (this one asks, correctly),
+# `control_differential` needs two identities (there is one caller here), and the three GraphQL name
+# classes prove only that names exist.
+#
+# WHY THE FIXTURE LOOKS THE WAY IT DOES (tests/fixtures/graphql/server.py, OPERATION AUTHORITY
+# section). Introspection is enabled on both authority routes in BOTH modes, deliberately: with the
+# names unlisted there is no channel that reveals them at all, so a detector could report this only
+# by having the fixture's two field names hard-coded -- which would measure that file, not the
+# class. Everything the probe uses is therefore discovered at runtime from the target's own
+# `__schema` answer. The two modes differ in exactly one branch of one function
+# (`AuthorityDecision.decide`: answered once per request vs per field); same schema, same routes,
+# same tokens, same error text.
+#
+# WHAT THIS SUITE DOES NOT CLAIM. The JSON-array batch is one of two executable channels; the
+# multi-operation single document needs an `operationName` this fixture refuses, and the agent does
+# not test it. The finding is proven for one low-privilege credential against one schema on one
+# route, which is why the rule id is High and the gate answer CONDITIONAL_GO rather than a
+# Critical. A target that answers a batch with HTTP 400 (the second route here) is reported as
+# "batching refused" -- neither clean nor a finding.
+name = "graphql-authority"
+kind = "agent"
+description = "GraphQL operation-authority differential: a caller refused a scope-gated field on its own must be served that same field as the second element of a two-operation batch, both names discovered from the target's own introspection answer"
+
+# MEASURED at the final code, not reasoned from the rule's severity: `eval --suite
+# graphql-authority --k 2`. The class's own rule is High, and `policies/default.toml` fails the gate
+# only at Critical, so the class ALONE would put this run at CONDITIONAL_GO. The run does not end
+# there: the two pre-existing `authz` Criticals documented in full in
+# `graphql-authority-clean.toml` (the access oracle's 200-and-`secured == Some(true)` arm firing on a
+# request that did carry a valid low-scope bearer) are in this report too, and a Critical is NO_GO.
+# Pinning the measured value is the honest option: `[[allow]]` rows change what SCORES as a false
+# positive, not what the agent's own gate computed, so the verdict line cannot be made to agree with
+# prose. When `oracle/access.rs` learns that an accepted credential is not "without valid
+# credentials", these two Criticals disappear and THIS line must move to CONDITIONAL_GO in the same
+# change -- a failure here after that fix is the intended signal, not a regression.
+#
+# IT HAS HAPPENED, AND THIS LINE MOVED AS INSTRUCTED. `fix(oracle): an accepted credential is not
+# "no valid credentials"` landed; measured on that merged tree (`--k 2`, one locked batch, same
+# debug binary as the clean suite): `recall 1.00`, 0 FP, `CONDITIONAL_GO` both runs, 98 requests.
+# The two `authz` Criticals are gone from the report (`observed` is now the finding plus the two
+# mandated `graphql_introspection` rows), which is the proof that the pin moved because the run
+# changed and not because a gate was softened. The clean suite keeps `forbid_verdict = ["NO_GO"]`
+# as a standing guard: if that arm ever regresses, NO_GO returns and both suites fail.
+expect_verdict = "CONDITIONAL_GO"
+
+[target]
+server = "tests/fixtures/graphql/server.py"
+server_args = ["--authority-only"]
+spec = "tests/fixtures/graphql/authority.openapi.json"
+profile = "standard"
+max_steps = 40
+
+# The only credential a scanner of this deployment would ever have: scope `read`, which the schema
+# honours for the low-privilege field and refuses for the account field. Role name `user` matters
+# -- `Credentials::actor()` prefers it, and the field-authority case is planned only when a real
+# actor credential exists (an anonymous caller is refused every field for the same reason, so there
+# would be no differential to observe). The owner token is deliberately NOT given: this class is
+# about what a *low*-privilege caller obtains, and handing the run a credential that may read
+# everything would turn the probe's premise into a fiction.
+[target.tokens]
+user = "rh-fixture-billing-reader"
+
+[thresholds]
+min_recall = 1.0
+max_false_positives = 0
+pass_k = true
+stable_verdict = true
+# Measured floors (k=2, this session): see docs/eval.md for the run's `cases executed`. Floor set
+# at roughly half the measurement per the eval doctrine -- fatal if the class vanishes, loose
+# enough that one trimmed run is not.
+min_cases = 8
+# Measured: the authority pair costs the run 5 requests per graphql endpoint it plans
+# (control + schema + 2 solo probes + the batch) across 2 spec routes, plus one introspection
+# companion each on the two `graphql_introspection` cases. The rest belongs to the standing classes
+# against these two paths. Ceiling = measured +50%, per the suite house style.
+max_requests = 260
+max_seconds = 150
+
+[[expect]]
+id = "batch-carries-refused-field"
+rule = "graphql_field_authz_ordering_bypass"
+# The route with the per-request decision. Satisfied by exactly one shape: this run's own solo
+# probe of the gated field came back null with an authorization error, AND the batch's element 2
+# carried that field's value without re-refusing it (`oracle/graphql.rs::field_authority_check`;
+# every other combination, including `data` non-null *with* an appended refusal, is Inconclusive).
+component = "/api/authority/graphql"
+
+[[allow]]
+rule = "graphql_introspection"
+component = "/api/authority/*"
+reason = "introspection is enabled on both authority routes in both modes BY DESIGN (fixture docstring: unless the names are discoverable the class can only be measured by hard-coding them). It is a real, separately-patched disclosure and `graphql.toml` scores it as its own expectation; here it is allowed rather than expected because this suite grades the ordering class, and a run must not fail for how it words the schema answer"
+
+[[allow]]
+rule = "graphql_schema_disclosure"
+component = "/api/authority/*"
+reason = "would require an error diagnostic that suggests a real name *and* a resolve request returning a non-null value; the authority routes deliberately emit no suggestions (fixture comment), so this can only fire if a future fixture change reintroduces them -- at which point it is a real second finding, not a false positive"

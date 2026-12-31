@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use tree_sitter::Node;
 
 use super::ast::{is_dynamic_expr, looks_like_guard_name, node_text, unquote, walk_nodes};
-use super::classify::classify_sink;
+use super::classify::{classify_sink, classify_sink_node};
 use super::types::{FunctionInfo, RawEndpoint, SinkHit};
 
 pub fn python_root_pkg(name: &str) -> String {
@@ -293,6 +293,17 @@ pub fn inspect_python_fn(node: Node<'_>, src: &[u8], rel: &str) -> Option<Functi
                     via_fn: name.clone(),
                 });
             }
+        }
+        // Assignment-, echo- and write-shaped sinks have no callee name to match on, so
+        // every node the walker visits gets this second look.
+        if let Some((kind, callee_txt)) = classify_sink_node(n, src, &dynamic_vars) {
+            sinks.push(SinkHit {
+                kind,
+                file: rel.to_string(),
+                line: n.start_position().row as u32 + 1,
+                callee: callee_txt,
+                via_fn: name.clone(),
+            });
         }
         true
     });

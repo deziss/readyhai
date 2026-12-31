@@ -1775,6 +1775,146 @@ fn a_binary_the_kernel_cannot_execute_is_found_but_cannot_spawn() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[cfg(unix)]
+const ETXTBSY: i32 = 26; // "Text file busy": exec refused while a writer holds the file
+
+#[cfg(unix)]
+#[test]
+fn a_tool_busy_on_another_writer_is_never_reported_as_started() {
+    // Real `execve`: a script this process still holds open for writing cannot be executed,
+    // so the kernel refuses it with ETXTBSY. Nothing was started, and reporting that a
+    // version query "was started and failed" would be a statement about a process that
+    // never existed.
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("ready-etxtbsy");
+    let name = uniq_tool("busy");
+    let p = dir.join(&name);
+    std::fs::write(&p, "#!/bin/sh\necho v1.2.3\n").unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // The writer stays open for the whole probe: this is the persistent shape, which the
+    // retry cannot rescue and must therefore report honestly instead of retrying forever.
+    let writer = std::fs::OpenOptions::new().write(true).open(&p).unwrap();
+    let env = iso_env_with(&dir, &[&name]);
+    let st = readiness::probe_spec(&name, &exec_spec(&name), &env);
+    drop(writer);
+    assert_eq!(
+        st.readiness,
+        Readiness::FoundButCannotSpawn,
+        "the kernel refused to run it; it was never started"
+    );
+    assert!(
+        st.found,
+        "the file is there; being busy is not being missing"
+    );
+    let r = st.probe_reason.clone().unwrap();
+    assert!(r.contains("could not be started"), "{r}");
+    assert!(
+        !r.contains("was started and failed"),
+        "the reason must not claim a process that never ran: {r}"
+    );
+    assert!(r.contains("busy"), "the reason must name the refusal: {r}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_tool_that_is_busy_once_is_probed_again_rather_than_given_up_on() {
+    // The transient shape, which is what the intermittently-red probe hit: one refusal
+    // because a writer still held the file, cleared microseconds later. A single attempt
+    // reports the tool unusable; a second attempt finds it ready.
+    let dir = scratch("ready-etxtbsy2");
+    let name = uniq_tool("busy2");
+    fake_tool(&dir, &name, "echo faketool 9.9.9");
+    let env = iso_env_with(&dir, &[&name]);
+    let mut calls = 0usize;
+    let st = readiness::probe_spec_with(&name, &exec_spec(&name), &env, &mut |_, _, _| {
+        calls += 1;
+        if calls == 1 {
+            return Err(std::io::Error::from_raw_os_error(ETXTBSY));
+        }
+        Ok(Captured {
+            status: Some(exit_status(true)),
+            stdout: b"faketool 9.9.9\n".to_vec(),
+            stdout_tail: b"faketool 9.9.9\n".to_vec(),
+            stderr: Vec::new(),
+            truncated: false,
+            timed_out: false,
+        })
+    });
+    assert_eq!(calls, 2, "one refusal must be retried, not reported");
+    assert_eq!(st.readiness, Readiness::Ready, "{:?}", st.probe_reason);
+    assert_eq!(st.version.as_deref(), Some("9.9.9"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_tool_busy_forever_is_retried_a_bounded_number_of_times_then_reported() {
+    // The other half of the bargain: the retry is bounded, so a genuinely wedged file costs
+    // one probe window and is then reported, rather than keeping the probe spinning.
+    let dir = scratch("ready-etxtbsy4");
+    let name = uniq_tool("busy4");
+    fake_tool(&dir, &name, "echo faketool 9.9.9");
+    let env = iso_env_with(&dir, &[&name]);
+    let mut calls = 0usize;
+    let t0 = Instant::now();
+    let st = readiness::probe_spec_with(&name, &exec_spec(&name), &env, &mut |_, _, _| {
+        calls += 1;
+        Err(std::io::Error::from_raw_os_error(ETXTBSY))
+    });
+    let elapsed = t0.elapsed();
+    // Asserted against literals, not against the retry constant, so this test can actually
+    // fail: an unbounded loop trips the ceiling, and no waiting at all trips the floor.
+    assert!(calls > 1, "a busy file must be attempted more than once");
+    assert!(
+        calls <= 20,
+        "the retry must be bounded, saw {calls} attempts"
+    );
+    assert!(
+        elapsed >= Duration::from_millis(50),
+        "the retries must space themselves out, not spin: {elapsed:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "a wedged file must cost one short window, not a long stall: {elapsed:?}"
+    );
+    assert_eq!(
+        st.readiness,
+        Readiness::FoundButCannotSpawn,
+        "after the window the refusal is reported, not retried forever"
+    );
+    assert!(
+        st.probe_reason
+            .as_deref()
+            .is_some_and(|r| r.contains("could not be started") && r.contains("busy")),
+        "{:?}",
+        st.probe_reason
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_tool_refused_for_another_reason_is_not_retried() {
+    // Only "busy" is transient. A refusal that will not lift (no exec bit, a bad format)
+    // must be reported after one attempt: retrying it would just stall every probe.
+    let dir = scratch("ready-etxtbsy3");
+    let name = uniq_tool("refused");
+    fake_tool(&dir, &name, "echo faketool 9.9.9");
+    let env = iso_env_with(&dir, &[&name]);
+    let mut calls = 0usize;
+    let st = readiness::probe_spec_with(&name, &exec_spec(&name), &env, &mut |_, _, _| {
+        calls += 1;
+        Err(std::io::Error::from_raw_os_error(13)) // EACCES
+    });
+    assert_eq!(
+        calls, 1,
+        "EACCES will not lift; do not spend the retry window on it"
+    );
+    assert_eq!(st.readiness, Readiness::FoundButCannotSpawn);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn version_parsing_is_strict_and_prefix_checked() {
     let p = readiness::parse_version;

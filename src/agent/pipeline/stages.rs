@@ -56,6 +56,62 @@ use crate::llm::{call_params, clamp_thinking_budget};
 /// never tried. `host.docker.internal` is deliberately *not* treated as local: from
 /// inside a container that name reaches the host's stack, while the collector binds
 /// the container's, so callbacks would be lost.
+/// Say out loud what a `quick` run did not look at.
+///
+/// At `quick` depth the injection, auth/JWT/BFLA, BOPLA and business-logic generators each return
+/// nothing, the adaptive ReAct waves and the exploitation loop do not run, and `--repo` white-box
+/// analysis is skipped. The defects those angles find are therefore absent from the report *as
+/// though they had been tested and were not found* — the same "silence read as absence" failure this
+/// codebase keeps having to remove, one layer up: not a probe judging the unobservable, a whole
+/// profile. Reachable via `--profile quick` (`scan`, `qa`) and `"profile": "quick"` (REST agent run,
+/// `readyhai_agent_swarm`); the CLI `agent` command hardcodes `standard` and cannot reach it.
+///
+/// This cannot make quick run deeper, and it should not: quick exists to be fast and cheap. What it
+/// must not be is quiet. Names the skipped angles and the flag that turns them on, so a reader of
+/// `report.json` or the terminal sees the boundary of the test rather than inferring a clean pass.
+pub(crate) fn quick_depth_disclosure(depth: Depth) -> Option<String> {
+    (depth == Depth::Quick).then(|| {
+        "profile=quick: the injection, auth/JWT/BFLA, BOPLA and business-logic attack generators are \
+         all skipped, as are adaptive ReAct follow-up waves, the agentic exploitation loop and \
+         --repo white-box analysis. Absence of those findings here means they were never looked for, \
+         not that they are absent — use --profile standard or --profile deep to test them."
+            .to_string()
+    })
+}
+
+/// Which out-of-band channel a run believes it has, for the report. The distinction matters now
+/// that there is more than one: a poll channel (`READYHAI_OAST_URL` *and* `READYHAI_OAST_SECRET`,
+/// i.e. `readyhai oast serve` on an address the target can dial) is the only mode where the scan
+/// can *prove* it read a callback back. URL alone means callbacks are advertised somewhere this
+/// process may never read -- the mode that exists for a listener the operator runs themselves --
+/// and a reader who cannot tell the two apart may again mistake silence for a negative result.
+pub(crate) fn oob_channel_description() -> Option<String> {
+    let url = std::env::var("READYHAI_OAST_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let secret = std::env::var("READYHAI_OAST_SECRET")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    match (url, secret) {
+        (Some(u), Some(_)) => Some(format!(
+            "out-of-band channel: poll collector at {} (hits are read back by this run)",
+            u.trim_end_matches('/')
+        )),
+        (Some(u), None) => Some(format!(
+            "out-of-band channel: callbacks advertised at {} but not read back by this run -- a \
+             callback proving anything requires READYHAI_OAST_SECRET (run `readyhai oast \
+             serve`); out-of-band results here are not evidence of absence",
+            u.trim_end_matches('/')
+        )),
+        (None, Some(_)) => Some(
+            "out-of-band channel: loopback listener (READYHAI_OAST_SECRET set with no URL, so it \
+             is unused); only a target on this machine can call back"
+                .to_string(),
+        ),
+        (None, None) => None,
+    }
+}
+
 pub(crate) fn oob_channel_reachable(target: &str) -> bool {
     if std::env::var("READYHAI_OAST_URL")
         .ok()
@@ -381,6 +437,9 @@ pub(crate) fn agent_stages(
     let change_ops = change.as_ref().is_some_and(|a| !a.set.is_empty());
     // 1b-wb. white-box AST bridge when `--repo` is supplied (works even without `--diff-base` or `--spec`)
     let depth = Depth::from_profile(&req.profile);
+    if let Some(note) = quick_depth_disclosure(depth) {
+        rep.notes.push(note);
+    }
     let whitebox = req.repo.as_deref().and_then(|repo| {
         if depth == Depth::Quick {
             return None;
@@ -401,6 +460,11 @@ pub(crate) fn agent_stages(
                         "completed",
                         Some("deterministic"),
                     );
+                }
+                // The analysis discloses what its own caps and grammar gaps cost; those notes have
+                // to reach the report or a cut-off hypothesis reads as "checked and clean".
+                for n in &wb.notes {
+                    rep.notes.push(n.clone());
                 }
                 Some(wb)
             }
@@ -933,6 +997,167 @@ pub(crate) fn agent_stages(
         }
         rep.notes.extend(bout.notes);
     }
+    // CRLF / HTTP header injection: the one class the ordinary transport cannot carry (its request
+    // builder refuses control characters inside a URL component, on purpose). This raw sender
+    // re-applies the same scope guard, refuses off-origin targets, sends no credential, follows no
+    // redirect, and reports everything it could not carry as SKIPPED — see `attacks::crlf`.
+    if !req.dry_run && depth != Depth::Quick && !budget.is_cancelled() && !all_non_probe_walled {
+        let mut cout = super::super::attacks::crlf::run_crlf_probes(
+            &req.target,
+            &disc,
+            depth,
+            run_scope.as_ref(),
+            &mut budget,
+        );
+        let carried = cout.carried;
+        let planned = cout.planned;
+        if !cout.results.is_empty() {
+            // Cases and results are added together and renumbered together, continuing the run's
+            // TC sequence. Adding results alone — which is what this stage did first — breaks three
+            // promises the report makes: every planned case has exactly one result (a pipeline test
+            // asserts the two vectors stay the same length), the results come out in case-id order,
+            // and budget accounting can attribute every refused case to a budget. Pairing like
+            // `browser_security` does, and keeping the ids in the one sequence the report is sorted
+            // by, is what keeps those true. The pairing is positional: `cases[i]` produced
+            // `results[i]`.
+            let first_new_id = plan
+                .cases
+                .len()
+                .max(rep.planned_cases.len() - dropped.len())
+                + 1;
+            let cases = std::mem::take(&mut cout.cases);
+            for (i, mut case) in cases.into_iter().enumerate() {
+                let id = format!("TC-{:03}", first_new_id + i);
+                cout.results[i].case_id.clone_from(&id);
+                case.id.clone_from(&id);
+                plan.cases.push(case.clone());
+                rep.planned_cases.push(case);
+            }
+            executed.extend(cout.results);
+            if let Some(a) = rep.agents.as_mut() {
+                super::super::lead::recount(a, &executed, &[]);
+            }
+        }
+        rep.stage_sources
+            .insert("crlf_injection".into(), "deterministic".into());
+        log(
+            &mut rep.steps,
+            "CRLF",
+            "Raw-transport header injection",
+            &format!("{carried} of {planned} raw probe(s) carried and compared against a baseline"),
+            "completed",
+            Some("deterministic"),
+        );
+        rep.notes.push(cout.note);
+    }
+    // Vendor-default shared-secret headers: unlike CRLF this class rides the ordinary transport
+    // (the credential fits in `PlannedCase::headers`, which the request builder sanitizes and the
+    // replay rebuilds byte-identically). Its probe needs three coordinated requests, which the
+    // probe-oracle companions provide, so — like the CRLF stage — it synthesizes cases and
+    // results here, after the main execution. Pairing and TC renumbering follow the CRLF block
+    // exactly; a batch the scope or budget refused produces no rows at all (CRLF's rule: rows only
+    // for probes actually attempted) and is disclosed NOT EVALUATED in the note instead.
+    if !req.dry_run && depth != Depth::Quick && !budget.is_cancelled() && !all_non_probe_walled {
+        let mut dout = super::super::attacks::defaultsecret::run_default_secret_probes(
+            &req.target,
+            &disc,
+            depth,
+            run_scope.as_ref(),
+            &exec_opts,
+            &mut budget,
+        );
+        let carried = dout.carried;
+        let planned = dout.planned;
+        if !dout.results.is_empty() {
+            // Same three promises as the CRLF and browser_security blocks: plan/result
+            // isomorphism, case-id order, per-budget accounting of refused rows. Positional
+            // pairing: `cases[i]` produced `results[i]`.
+            let first_new_id = plan
+                .cases
+                .len()
+                .max(rep.planned_cases.len() - dropped.len())
+                + 1;
+            let cases = dout.cases;
+            for (i, mut case) in cases.into_iter().enumerate() {
+                let id = format!("TC-{:03}", first_new_id + i);
+                // `evidence_file` keeps pointing at the file the transport wrote under the
+                // case's pre-renumbering id — exactly what the CRLF block does for the ids its
+                // raw sender wrote; rewriting the path here would break the pointer.
+                case.id.clone_from(&id);
+                dout.results[i].case_id.clone_from(&id);
+                plan.cases.push(case.clone());
+                rep.planned_cases.push(case);
+            }
+            executed.extend(dout.results);
+            if let Some(a) = rep.agents.as_mut() {
+                super::super::lead::recount(a, &executed, &[]);
+            }
+        }
+        rep.stage_sources
+            .insert("default_secret".into(), "deterministic".into());
+        log(
+            &mut rep.steps,
+            "DefaultSecret",
+            "Vendor-default shared-secret headers",
+            &format!(
+                "{carried} of {planned} candidate probe(s) ran the three-request \
+                 differential"
+            ),
+            "completed",
+            Some("deterministic"),
+        );
+        rep.notes.push(dout.note);
+    }
+    // Ghostcat (CVE-2020-1938) AJP include differential: hinted (the operator spec, a discovery
+    // signal, or the operator's own instructions name the AJP side channel — the connector is a
+    // different port, and port enumeration is out of doctrine), egress-gated (intrusive=true over
+    // the target's origin before a single socket is opened) and preconditioned on a prior
+    // connection attempt confirming the port OPEN. Like the default-secret stage above it, the
+    // stage synthesizes one case (cap 1) and splices the result into the plan positionally.
+    if !req.dry_run && depth != Depth::Quick && !budget.is_cancelled() && !all_non_probe_walled {
+        let gout = super::super::attacks::ghostcat::run_ghostcat_probes(
+            &req.target,
+            &disc,
+            depth,
+            run_scope.as_ref(),
+            req.custom_instructions.as_deref(),
+            &exec_opts,
+            &mut budget,
+        );
+        if !gout.results.is_empty() {
+            let first_new_id = plan
+                .cases
+                .len()
+                .max(rep.planned_cases.len() - dropped.len())
+                + 1;
+            let mut gout_results = gout.results;
+            for (i, mut case) in gout.cases.into_iter().enumerate() {
+                let id = format!("TC-{:03}", first_new_id + i);
+                case.id.clone_from(&id);
+                gout_results[i].case_id.clone_from(&id);
+                plan.cases.push(case.clone());
+                rep.planned_cases.push(case);
+            }
+            executed.extend(gout_results);
+            if let Some(a) = rep.agents.as_mut() {
+                super::super::lead::recount(a, &executed, &[]);
+            }
+        }
+        rep.stage_sources
+            .insert("ghostcat".into(), "deterministic".into());
+        log(
+            &mut rep.steps,
+            "Ghostcat",
+            "AJP include differential (hint-gated)",
+            &format!(
+                "{} of {} planned AJP probe(s) ran the three-leg differential",
+                gout.carried, gout.planned
+            ),
+            "completed",
+            Some("deterministic"),
+        );
+        rep.notes.push(gout.note);
+    }
     let drop_reason = format!(
         "dropped: the plan was truncated to {} case(s) by {limit_why}; not sent",
         limit.unwrap_or(0)
@@ -1213,7 +1438,33 @@ pub(crate) fn agent_stages(
 
         let pack = SkillPack::load(None);
         rep.loaded_skills = pack.ids();
+        // Self-disclosure: which reported classes this pack can actually pursue. A gap is not a
+        // failure of this run and must not be reported as one — it says the loop has no doctrine or
+        // probe for a class the deterministic phase can still report, so the reader knows the run
+        // could not escalate or prove it. Never derived from the target.
+        for w in super::super::exploit::coverage::audit(&pack)
+            .warnings()
+            .into_iter()
+            .take(4)
+        {
+            rep.notes.push(format!("exploit coverage: {w}"));
+        }
+        // Payload pack disclosure, for the same reason as the line above and from the same kind of
+        // fact: how many payloads shipped, from where, and how many of them can only ever be class
+        // evidence. A pack that failed to load must be in the report, because the alternative is a
+        // run that silently sent fewer probes than the operator configured and still reads as clean.
+        // The planner already discloses a refused pack (and quick depth does not plan injections at
+        // all, so the planner says nothing there), hence "if absent" rather than an unconditional
+        // push: the same fact stated twice reads like two facts.
+        let pack_note =
+            super::super::attacks::packs::description(&super::super::attacks::packs::load());
+        if !rep.notes.iter().any(|n| n.starts_with("attack-data pack")) {
+            rep.notes.push(pack_note);
+        }
         let oob_available = oob_channel_reachable(&req.target);
+        if let Some(note) = oob_channel_description() {
+            rep.notes.push(note);
+        }
         let gates = Gates::from_run(
             &req.target,
             req.dry_run,
@@ -1255,6 +1506,7 @@ pub(crate) fn agent_stages(
                 },
             ),
             created: created.clone(),
+            known_routes: &disc.routes,
             tried_skills,
             max_iterations: if depth == Depth::Deep { 4 } else { 2 },
         };
@@ -1463,19 +1715,19 @@ pub(crate) fn agent_stages(
     );
     if juror_audit.eliminated > 0 {
         rep.notes.push(format!(
-            "juror: eliminated {0} candidate defect(s) judged false positives; none of them had              reproduced, so nothing measured was discarded",
+            "juror: eliminated {0} candidate defect(s) judged false positives; none of them had reproduced, so nothing measured was discarded",
             juror_audit.eliminated
         ));
     }
     if juror_audit.disagreed > 0 {
         rep.notes.push(format!(
-            "juror: {0} reproduced defect(s) were judged likely false positives by the taint juror.              They are kept — a reproduced failure is a measurement, an opinion is not — and              each carries the disagreement in `juror_opinion`.",
+            "juror: {0} reproduced defect(s) were judged likely false positives by the taint juror. They are kept — a reproduced failure is a measurement, an opinion is not — and each carries the disagreement in `juror_opinion`.",
             juror_audit.disagreed
         ));
     }
     if juror_audit.not_evaluated > 0 {
         rep.notes.push(format!(
-            "juror: {0} defect(s) were not adjudicated (no matching case result, or insufficient              evidence); they remain as reported",
+            "juror: {0} defect(s) were not adjudicated (no matching case result, or insufficient evidence); they remain as reported",
             juror_audit.not_evaluated
         ));
     }

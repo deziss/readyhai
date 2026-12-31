@@ -2,7 +2,7 @@
 id: broken-flow-authorization
 name: Broken function-level flow
 description: Prove a multi-step business flow accepts an out-of-order or skipped step — mutating, nonprod only, fixture-only.
-rule_prefixes: flow., business., broken-flow, workflow.
+rule_prefixes: flow., business., broken-flow, workflow., business-logic
 tags: flow, state, state-machine, skip-step, race, idempotency
 phase_hint: probe
 risk: mutating

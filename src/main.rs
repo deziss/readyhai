@@ -12,6 +12,7 @@
 // Declared first so the `regex_cached!` macro it exports is in scope for every module below.
 #[macro_use]
 mod regex_cache;
+
 mod agent;
 mod android;
 mod attack;
@@ -37,6 +38,9 @@ mod mutate;
 pub mod network;
 mod policy;
 mod qa;
+/// Test-only: wall-clock bounds that widen when the machine is contended.
+#[cfg(test)]
+mod timebound;
 
 mod report;
 mod rules;
@@ -245,6 +249,14 @@ enum Cmd {
         #[command(subcommand)]
         cmd: Option<ExploitsCmd>,
     },
+    /// Run the out-of-band callback collector as a standalone service, on an address the *target*
+    /// can reach blind SSRF / XXE / RCE probes. Prints the URL and the poll secret; point a scan at
+    /// them with READYHAI_OAST_URL / READYHAI_OAST_SECRET. Records hits for tokens it is shown and
+    /// reports them only to a caller holding the secret.
+    Oast {
+        #[command(subcommand)]
+        cmd: Option<OastCmd>,
+    },
     /// Third-party tool toolbox: curated open-source pentest tool repositories with
     /// safe installs (clone only — ReadyHai never builds or runs an installed tool).
     /// Blocked until `[toolbox] enabled = true` (on by default).
@@ -433,6 +445,22 @@ enum VulnsCmd {
 }
 
 #[derive(Subcommand)]
+enum OastCmd {
+    /// Serve the collector until Ctrl-C. The bind address is required and has no default: this
+    /// process answers requests from the target under test, so opening an interface on its own is a
+    /// decision the operator makes, not something guessed.
+    Serve {
+        /// Address:port to bind, e.g. 10.0.0.5:9999, or 0.0.0.0:9999 for every interface
+        #[arg(long, value_name = "ADDR:PORT")]
+        bind: String,
+        /// Public URL to advertise in callback URLs when the collector sits behind a proxy or NAT
+        /// (e.g. https://oob.internal). Defaults to the bound address.
+        #[arg(long)]
+        url: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
 enum ExploitsCmd {
     /// Show the verification catalogue (id, family, title, description). No requests are sent
     List,
@@ -443,6 +471,14 @@ enum ExploitsCmd {
         /// Fingerprint from `readyhai vulns` (a unique prefix of 6+ characters is enough)
         #[arg(value_name = "FINGERPRINT")]
         fingerprints: Vec<String>,
+        /// Machine-readable output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Which failure classes the agent can actually pursue in its exploitation loop, and which it
+    /// only tests once or merely observes. Catalogue only: a static audit of the loaded skill pack
+    /// and probe recipes, no requests sent and no settings read.
+    Coverage {
         /// Machine-readable output
         #[arg(long)]
         json: bool,
@@ -826,12 +862,97 @@ fn run() -> anyhow::Result<u8> {
             print_vulns(&rows, status.as_deref(), &path);
             Ok(0)
         }
+        Cmd::Oast { cmd } => match cmd {
+            // Bare `readyhai oast` prints usage instead of opening a listener: the whole reason the
+            // last release lied about blind results was a listener nobody chose to open.
+            None => {
+                println!("usage: readyhai oast serve --bind <ADDR:PORT> [--url <public-url>]");
+                println!();
+                println!(
+                    "Runs the out-of-band callback collector as a standalone service so a target"
+                );
+                println!(
+                    "that cannot reach your machine can still be tested for blind SSRF, XXE and"
+                );
+                println!(
+                    "RCE. Pick an address the target can dial -- there is no default, because"
+                );
+                println!("the collector is answered by the system under test.");
+                Ok(0)
+            }
+            Some(OastCmd::Serve { bind, url }) => {
+                if let Some(u) = url.as_deref() {
+                    // The scan side refuses a schemeless URL; refusing here too stops the pair of
+                    // tools agreeing on a value that only fails once a live probe is in flight.
+                    let t = u.trim();
+                    if !(t.starts_with("http://") || t.starts_with("https://")) {
+                        anyhow::bail!(
+                            "--url must include a scheme, e.g. --url http://10.0.0.5:9999"
+                        );
+                    }
+                }
+                // Only the operator opens a listener on a reachable interface; the bind address is
+                // a required argument and never invented from the environment.
+                let (collector, secret) = agent::oast::OastCollector::serve(&bind, url.as_deref())
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+                let base = collector.base_url().to_string();
+                println!("ReadyHai OAST collector is live.");
+                let bind_is_local = bind
+                    .rsplit_once(':')
+                    .map(|(h, _)| h.trim_start_matches('[').trim_end_matches(']'))
+                    .and_then(|h| h.parse::<std::net::IpAddr>().ok())
+                    .is_some_and(|ip| ip.is_loopback());
+                if collector.advertises_loopback() && !bind_is_local {
+                    // The failure this whole path exists to remove, in its last remaining form: a
+                    // socket open to the world that tells probes to call back on loopback. Remote
+                    // targets then produce exactly the silence that reads as "not vulnerable", and
+                    // the operator cannot tell the two apart. Say so now, not after the scan.
+                    println!(
+                        "  WARNING: callbacks are advertised at {base}, which is loopback, so a\n\
+                        \x20   target outside this machine cannot dial it and every blind probe\n\
+                        \x20   will come back empty. Bind {bind} is open: pass\n\
+                        \x20   --url http://<reachable-ip>:<port> (or a tunnel URL) to test blind\n\
+                        \x20   SSRF / XXE / RCE against a remote target."
+                    );
+                }
+                println!("  callback URL base : {base}");
+                println!("  bound to          : {bind}");
+                println!("  poll secret       : {secret}");
+                println!();
+                println!("Point a scan at it (any host that can dial {base}):");
+                println!("  READYHAI_OAST_URL={base} READYHAI_OAST_SECRET={secret} \\");
+                println!("    readyhai agent <url> --scope scope.toml");
+                println!();
+                println!(
+                    "Blind probes sent by that scan advertise URLs under {base}/oast/<token>,"
+                );
+                println!("and the scan reads them back with the secret above. Nothing is reported");
+                println!("to a caller without it. Ctrl-C to stop.");
+                // A live channel is only useful if the operator can see traffic arriving; a silent
+                // terminal invites the same wrong conclusion this release exists to remove: "no
+                // output" must not read as "the target never called back".
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|e| anyhow::anyhow!("oast signal runtime: {e}"))?;
+                rt.block_on(async {
+                    let _ = tokio::signal::ctrl_c().await;
+                });
+                println!(
+                    "\n  stopped; {} token(s) had callbacks",
+                    collector.tracked_token_count()
+                );
+                Ok(0)
+            }
+        },
         Cmd::Exploits { cmd } => match cmd.unwrap_or(ExploitsCmd::List) {
             // Catalogue only: a static table, no settings read and no request sent.
             ExploitsCmd::List => {
                 print_exploit_templates();
                 Ok(0)
             }
+            // Also catalogue only: an audit of the loaded pack versus the recipe table.
+            ExploitsCmd::Coverage { json } => print_exploit_coverage(json),
             ExploitsCmd::Run { fingerprints, json } => {
                 let fps: Vec<String> = fingerprints
                     .iter()
@@ -1516,6 +1637,109 @@ fn print_exploit_templates() {
          follow scope.toml and are refused on hosts tagged env = \"prod\".",
         ts.len()
     );
+}
+
+/// Print the loop's class coverage: which failure codes the exploitation loop can pursue with
+/// doctrine, a probe and a proof class, and which it cannot. Exit code 0 even when gaps exist — this
+/// is a disclosure, not a gate — but the gaps are printed loudly and named.
+fn print_exploit_coverage(json: bool) -> anyhow::Result<u8> {
+    let pack = agent::exploit::SkillPack::load(None);
+    let audit = agent::exploit::coverage::audit(&pack);
+    let mut integrity = agent::exploit::coverage::ownership_problems();
+    // Not part of the taxonomy itself, but the same kind of lie: codes the detector compares
+    // against that no oracle outcome can ever carry.
+    integrity.extend(agent::exploit::coverage::oracle_vocabulary_warnings());
+
+    if json {
+        let value = serde_json::json!({
+            "ownership_integrity": integrity,
+            "loop_classes": audit.classes,
+            "doctrine_without_probes": audit.doctrine_without_probes,
+            "recipes_without_doctrine": audit.recipes_without_doctrine,
+            "warnings": audit.warnings(),
+            "owners": agent::exploit::FAILURE_CLASS_OWNERSHIP.iter().map(|(code, owner)| serde_json::json!({
+                "code": code, "owner": owner.as_str(), "meaning": owner.meaning(),
+            })).collect::<Vec<_>>(),
+            "pack_skills": pack.ids(),
+        });
+        println!("{}", serde_json::to_string_pretty(&value)?);
+        return Ok(0);
+    }
+
+    if !integrity.is_empty() {
+        // The table below would describe a taxonomy that does not add up. Say so first.
+        eprintln!("readyhai: the coverage taxonomy itself is inconsistent:");
+        for p in &integrity {
+            eprintln!("  ! {p}");
+        }
+    }
+
+    println!(
+        "{:<26} {:<12} {:<28} {:>6}  PROOF CLASSES / WHY NOT",
+        "FAILURE CODE", "OWNER", "SKILL", "PROBES"
+    );
+    for c in &audit.classes {
+        println!(
+            "{:<26} {:<12} {:<28} {:>6}  {}",
+            c.code,
+            c.owner.as_str(),
+            c.skill.clone().unwrap_or_else(|| "-".into()),
+            c.probes,
+            fold(
+                &if c.pursuable {
+                    let mut s = c.proofs.join(", ");
+                    if c.needs_oob {
+                        s.push_str(
+                            " (needs an out-of-band channel; without one this is not_evaluated)",
+                        );
+                    }
+                    s
+                } else {
+                    c.reason.clone()
+                },
+                132,
+                76
+            ),
+        );
+    }
+
+    println!("\nEvery failure code the agent can emit, and who tests it:");
+    let mut by_owner: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
+    for (code, owner) in agent::exploit::FAILURE_CLASS_OWNERSHIP {
+        by_owner.entry(owner.as_str()).or_default().push(code);
+    }
+    for (owner, codes) in &by_owner {
+        let meaning = agent::exploit::FAILURE_CLASS_OWNERSHIP
+            .iter()
+            .find(|(_, o)| o.as_str() == *owner)
+            .map(|(_, o)| *o)
+            .map(|o| o.meaning())
+            .unwrap_or("");
+        println!("  {:<12} {}", owner, meaning);
+        for chunk in codes.chunks(4) {
+            println!("    {}", chunk.join(", "));
+        }
+    }
+
+    let warnings = audit.warnings();
+    if warnings.is_empty() {
+        println!(
+            "\nNo gaps: every class the loop claims it owns resolves to a playbook, a probe and a\n\
+             proof class. Classes owned by `first_shot`/`observed`/`contract` are still tested, just\n\
+             not pursued, escalated or chained by the loop."
+        );
+    } else {
+        println!("\nGaps in the loop ({}):", warnings.len());
+        for w in &warnings {
+            println!("  ! {w}");
+        }
+        println!(
+            "\nA gap means the agent can still report that class from the phase that owns it, but the\n\
+             exploitation loop has no doctrine or probe for it, so it cannot escalate it, chain from\n\
+             it, or prove it. Fix by adding playbook rule_prefixes, or a recipe plus its proof class."
+        );
+    }
+    Ok(0)
 }
 
 /// Fold a long single-line description into an indented paragraph so the table stays readable.

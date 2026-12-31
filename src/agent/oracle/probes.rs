@@ -2,8 +2,16 @@
 
 use super::super::triage::severity_for;
 use super::super::types::{PlannedCase, ProbeOracle};
+use super::crlf;
 use super::signatures::has_dom_xss_sink_flow;
 use super::types::{Observation, OracleCheck, Severity, Technique, Verdict, chk};
+use crate::llm::untrusted::redact_then_truncate;
+
+/// The exploit-loop skill whose only OOB probe is an external-entity reference. Its callback is
+/// graded `oast_xxe_oob` (High) instead of the shared `oast_callback` (Critical) — see the
+/// `ev.oast_hit` arm below. Kept here because the judge is the consumer that must not drift from
+/// the recipe; `exploit/tests.rs` pins it against the recipe's own `skill_id`.
+pub(crate) const XXE_SKILL_ID: &str = "xxe-and-entity";
 
 /// Normalize volatile digits and whitespace so timestamps/request IDs don't masquerade as boolean diffs.
 pub(crate) fn normalize_diff_body(s: &str) -> String {
@@ -61,6 +69,72 @@ pub(crate) fn body_meaningfully_differs(
     (inter * 100) < (union * 80)
 }
 
+/// Why a response cannot be used as one side of a boolean/NoSQL differential, if it cannot.
+///
+/// sqlmap keeps its per-DBMS `NOSQL_ERRORS` table for exactly one purpose: `_isError()` makes the
+/// comparator `return None` (`inject.py:422-438`), i.e. a driver error *disqualifies* a sample and
+/// is never proof. The same polarity must apply to a crashed or blocked side, for a reason that is
+/// arithmetic rather than taste: `body_meaningfully_differs` returns `true` for *any* status
+/// mismatch, so a `CastError` 500 on the FALSE control "differs" from a 200 TRUE side exactly as
+/// loudly as a genuine operator toggle does. Before this gate that was reported as
+/// `blind_boolean_injection` at Critical, which is the flaw NoSQLMap (`delta >= 100` -> "Injection
+/// works!") and Burp-NoSQLiScanner (which scores `status_code` as a varying attribute) are known
+/// for. Measured on MongoDB 7: a real operator injection answers both sides with the *same* status
+/// and no error text, while every refusal shape (CastError 500, "$in needs an array", a 429, a WAF
+/// 403) differs in status or carries a driver signature.
+fn unusable_differential_side(status: u16, body: &str) -> Option<&'static str> {
+    if (500..=599).contains(&status) {
+        return Some("server error");
+    }
+    // A rejection says nothing about the predicate. `400` is included (and `404` deliberately is
+    // not): "Bad Request" is the server saying it could not parse the request, so the query layer
+    // never ran and any difference belongs to the front-end. "Not Found" is an *answer about data*
+    // -- an endpoint that 404s when a predicate matches nothing uses exactly the channel a real
+    // differential needs, so excluding 404 would throw away true positives.
+    if matches!(status, 400 | 401 | 403 | 429) {
+        return Some(match status {
+            400 => "request rejected as unparseable",
+            429 => "rate limited",
+            _ => "unauthenticated or forbidden",
+        });
+    }
+    // Narrowed from sqlmap's MongoDB `NOSQL_ERRORS` alternatives, keeping the restraint that file
+    // documents: driver-specific phrases only, never the bare word "Mongo" and never a generic
+    // phrase such as "not allowed", which ordinary application copy contains. A 200 that embeds one
+    // of these is a handler printing an exception rather than a query answering a predicate.
+    const DB_ERROR_SIGNATURES: &[&str] = &[
+        "mongoservererror",
+        "mongoparseerror",
+        "mongonetworkerror",
+        "mongoruntimeerror",
+        "mongobulkwriteerror",
+        "mongowriteconcernerror",
+        "mongoerror",
+        "BSONError",
+        "BSONTypeError",
+        "mongooseerror",
+        "casterror: cast to",
+        "unknown operator: $",
+        "unknown top level operator: $",
+        "$in needs an array",
+        "$nin needs an array",
+        "regular expression is invalid",
+        "uncaught mongodb",
+        "net::redis::error",
+        "err unknown command",
+    ];
+    let low = body.to_ascii_lowercase();
+    let head = &low[..low.len().min(4096)];
+    if DB_ERROR_SIGNATURES.iter().any(|sig| head.contains(sig)) {
+        return Some("database error text");
+    }
+    // Driver names are matched case-sensitively to stay narrow (`BSONError`, not "bson error").
+    if body.contains("BSONError") {
+        return Some("database error text");
+    }
+    None
+}
+
 pub(crate) fn redirect_targets_host(location: &str, canary_host: &str) -> bool {
     let loc = location.trim();
     let needle = canary_host.to_ascii_lowercase();
@@ -114,6 +188,31 @@ pub(crate) fn probe_oracle_checks(
                 ));
                 return;
             };
+            // The pair is only meaningful if all three replies actually answered the query. If any
+            // side crashed, was blocked, or printed a driver exception, the differential is *not
+            // evaluated*: calling it a differential manufactures critical false positives out of
+            // `CastError`s, and calling it a pass would imply coverage that was never measured. So
+            // the verdict is Inconclusive, with a reason that names the failing side.
+            let unexamined = [
+                ("true", o.status, o.body),
+                ("false", ctrl.status, &ctrl.body),
+                ("baseline", base.status, &base.body),
+            ]
+            .into_iter()
+            .find_map(|(side, status, body)| {
+                unusable_differential_side(status, body).map(|why| (side, status, why))
+            });
+            if let Some((side, status, why)) = unexamined {
+                checks.push(chk(
+                    "boolean_differential_unevaluated",
+                    Verdict::Inconclusive,
+                    None,
+                    format!(
+                        "the {side} side of the pair returned HTTP {status} ({why}), so the true/false comparison could not be made: the endpoint was not tested for boolean injection, which is not the same as proven safe"
+                    ),
+                ));
+                return;
+            }
             let true_vs_false =
                 body_meaningfully_differs(o.status, o.body, ctrl.status, &ctrl.body);
             let true_matches_base =
@@ -237,7 +336,7 @@ pub(crate) fn probe_oracle_checks(
                 ));
             }
         }
-        ProbeOracle::OastCallback { .. } => {
+        ProbeOracle::OastCallback { skill, .. } => {
             let Some(ev) = o.probe else {
                 checks.push(chk(
                     "oast_callback",
@@ -262,16 +361,44 @@ pub(crate) fn probe_oracle_checks(
                     "OAST callback token never left this process: the placeholder was \
                      still present in the request that was sent",
                 ));
+            } else if let Some(why) = &ev.oast_unreachable {
+                // Before this arm existed the fall-through below answered this case with
+                // `Pass("no out-of-band callback received")`: a remote target being unable to dial
+                // our loopback listener was recorded as *evidence of absence*, so every blind SSRF
+                // on a non-local target was silently cleared. Absence of an observable signal is
+                // not absence of the defect.
+                checks.push(chk(
+                    "oast_callback",
+                    Verdict::Inconclusive,
+                    None,
+                    redact_then_truncate(why, 240),
+                ));
             } else if ev.oast_hit {
                 let detail = ev
                     .oast_detail
                     .as_deref()
                     .unwrap_or("callback received on OAST listener");
+                // The evidence class decides the id, and the id decides the severity. An
+                // `OastHit` is only the inbound request (path + token); the judge can never see
+                // what the target read, so it cannot distinguish "target fetched an attacker URL"
+                // from "target handed the attacker internal content". That is why the producer of
+                // the probe is the discriminator: the XXE recipe's callback proves external-entity
+                // resolution and nothing more, so it grades `oast_xxe_oob` (High). Every other
+                // producer keeps the shared `oast_callback` id, byte-identical, Critical.
+                let (code, reason) = if skill.as_deref() == Some(XXE_SKILL_ID) {
+                    (
+                        "oast_xxe_oob",
+                        "out-of-band external-entity resolution observed (callback request only; \
+                         response content not observable): ",
+                    )
+                } else {
+                    ("oast_callback", "out-of-band HTTP callback observed: ")
+                };
                 checks.push(chk(
-                    "oast_callback",
+                    code,
                     Verdict::Fail,
-                    Some(severity_for("oast_callback", Technique::Injection)),
-                    format!("out-of-band HTTP callback observed: {detail}"),
+                    Some(severity_for(code, Technique::Injection)),
+                    format!("{reason}{detail}"),
                 ));
             } else {
                 checks.push(chk(
@@ -283,36 +410,25 @@ pub(crate) fn probe_oracle_checks(
             }
         }
         ProbeOracle::ExcessiveDataExposure => {}
-        ProbeOracle::GraphqlIntrospection => {
-            if !(200..300).contains(&o.status) {
-                checks.push(chk(
-                    "graphql_introspection",
-                    Verdict::Pass,
-                    None,
-                    format!(
-                        "GraphQL introspection did not expose schema (HTTP {})",
-                        o.status
-                    ),
-                ));
-                return;
-            }
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(o.body)
-                && v.pointer("/data/__schema/types").is_some()
-            {
-                checks.push(chk(
-                    "graphql_introspection",
-                    Verdict::Fail,
-                    Some(severity_for("graphql_introspection", Technique::Other)),
-                    "GraphQL endpoint returned full __schema.types to introspection query",
-                ));
-            } else {
-                checks.push(chk(
-                    "graphql_introspection",
-                    Verdict::Pass,
-                    None,
-                    "GraphQL endpoint did not return __schema.types",
-                ));
-            }
+        // GraphQL is judged in its own module because the soundness rules there (a schema must be
+        // *returned* to count, a refusal is only credible next to an executability control, a field
+        // suggestion needs the field to resolve) do not fit this file's size convention.
+        ProbeOracle::GraphqlIntrospection
+        | ProbeOracle::GraphqlSchemaDisclosure { .. }
+        | ProbeOracle::GraphqlCapability { .. }
+        | ProbeOracle::GraphqlFieldAuthority => {
+            super::graphql::graphql_check(case, o, checks);
+        }
+        ProbeOracle::CrlfHeaderInjection { .. } => {
+            crlf::crlf_header_injection_check(case, o, checks);
+        }
+        ProbeOracle::DefaultSecretDifferential {
+            header_name,
+            default_value,
+            source,
+            ..
+        } => {
+            default_secret_check(case, o, header_name, default_value, source, checks);
         }
         ProbeOracle::DomXss { .. } => {
             if let Some(evidence) = has_dom_xss_sink_flow(o.body) {
@@ -331,5 +447,533 @@ pub(crate) fn probe_oracle_checks(
                 ));
             }
         }
+        ProbeOracle::GhostcatDifferential { probe_path, .. } => {
+            ghostcat_check(case, o, probe_path, checks);
+        }
     }
+}
+
+/// Judge the Ghostcat (CVE-2020-1938) AJP include differential.
+///
+/// Three legs over a raw TCP socket, recorded in `o.probe`'s `ghostcat` evidence: the bare
+/// forward (baseline), the include of the *serve path itself* (control), and the include of
+/// `probe_path` (primary). The claim this reads is narrow on purpose: an unauthenticated
+/// include-read of a webapp-local protected resource that the same box's HTTP transport
+/// refuses. It is **not** a claim about host-wide file read — on the stock default servlet a
+/// path traversal normalizes to null (measured), so the finding must never say
+/// "arbitrary file is readable".
+///
+/// The truth table, and why every leg matters:
+/// * all three legs present, baseline and control sensitive-free, primary 2xx with
+///   protected-descriptor content, and primary *byte-different* from baseline -> **Fail**
+///   (the include attribute is what changed the answer, on a channel HTTP answers 404/400);
+/// * any leg never answered (port refused the connection, budget refused the leg,
+///   unparseable reply) -> **Inconclusive**, naming the leg. A refused port is the stock
+///   patched default (connector closed): "not measured", never "clean".
+/// * every leg refused 403 (including the attribute-free baseline) -> **Inconclusive**
+///   "connector refuses all attributes (secret/patched default)": the connector is
+///   configured to reject untrusted forwards wholesale, which is *not* this defect.
+/// * baseline and control 2xx, primary 403 -> **Inconclusive** "attributes refused: the
+///   ordering/allowedRequestAttributes default policy was honoured": the connector is open
+///   *and patched*. This is the patched-while-open answer, and it must be neither a finding
+///   nor a "Pass — not vulnerable": it is a statement about the connector's attribute
+///   policy, verified on this target.
+/// * control itself leaks -> **Inconclusive** "the control leg also returned
+///   descriptor-shaped content": the endpoint leaks over AJP regardless of the include,
+///   so the difference cannot be attributed to the probe.
+use crate::agent::exec::ajp::AjpLeg;
+
+/// A leg that cannot participate in the comparison: it never produced a parsed reply because
+/// the connection refused (port closed), the budget refused the leg, or the reply would not
+/// parse within the response cap. A missing leg is what turns a measurement into a "not
+/// evaluated": naming which leg it was is what keeps the note honest.
+fn leg_missing(name: &str, leg: &Option<AjpLeg>) -> Option<String> {
+    match leg {
+        Some(l) if l.transport.is_none() => None,
+        Some(l) => Some(format!(
+            "the {name} leg: {}",
+            l.transport.as_deref().unwrap_or("not recorded")
+        )),
+        None => Some(format!("the {name} leg: not recorded")),
+    }
+}
+
+/// The recorded head of a leg reads as a protected webapp-local descriptor: the
+/// characteristic opening bytes of a `WEB-INF`/`META-INF` XML document (a `web-app` or
+/// `web-fragment` root, or a `META-INF` manifest). Structural, not a filename match — the
+/// fixture defines the exact bytes and this marker must hold for a real `web.xml` the same
+/// way. Deliberately *not* host-path-shaped (`/etc/`, `C:\`): on this transport the finding
+/// is a webapp-local descriptor read, and a traversal normalizes to null on the stock
+/// default servlet, so a claim about the wider filesystem could not be supported here.
+fn protected_descriptor(leg: &AjpLeg) -> bool {
+    let head = leg.first_bytes.to_ascii_lowercase();
+    let starts_xml = head.trim_start().starts_with("<?xml");
+    let names_root = [
+        "<web-app",
+        "web-fragment",
+        "manifest",
+        "meta-inf",
+        "web-inf",
+    ]
+    .iter()
+    .any(|m| head.contains(m));
+    (200..300).contains(&leg.status) && starts_xml && names_root
+}
+
+fn ghostcat_check(
+    case: &PlannedCase,
+    o: &Observation,
+    probe_path: &str,
+    checks: &mut Vec<OracleCheck>,
+) {
+    let Some(ev) = o.probe.and_then(|e| e.ghostcat.as_ref()) else {
+        checks.push(chk(
+            "ajp_include_file_read",
+            Verdict::Inconclusive,
+            None,
+            "the Ghostcat include differential produced no recorded legs; class not evaluated \
+             (not a clean result)",
+        ));
+        return;
+    };
+    ghostcat_differential(case, ev, probe_path, checks);
+}
+
+/// The truth table. `ghostcat_check` is the entry point; this is the comparison itself, so
+/// the "no legs at all" arm can stay a one-liner.
+///
+/// Rules, in the order they are decided (every non-`Fail` arm is `Inconclusive` unless the
+/// refusal that produced it was itself the measurement — see the `Pass` arm's condition):
+///
+/// 1. any leg missing or unparsed → Inconclusive, naming the leg;
+/// 2. all three legs 403 → Inconclusive: wholesale attribute rejection (secret / closed
+///    attribute pattern) is patch *status*, not this defect and not a clean claim;
+/// 3. baseline 2xx + control 2xx + primary 403 → Inconclusive: open-but-patched;
+/// 4. control leaks descriptor bytes the baseline did not → Inconclusive: leaking over the
+///    side channel regardless of the include path, so the delta is unattributable;
+/// 5. baseline not a clean 2xx → Inconclusive: there is no clean base to diff against;
+/// 6. primary 2xx + descriptor-shaped + byte-different from baseline → **Fail**, High;
+/// 7. primary not 2xx → Inconclusive. This is doctrine R3: an error leg (a traversal that
+///    normalizes to null, a refused attribute, a container exception — all measured shapes in
+///    `G13-AJP-EVIDENCE.md` §5/§6, all 500) must never be read as "clean";
+/// 8. primary 2xx, byte-identical to baseline → Inconclusive: the attribute had no observable
+///    effect, so "refused" and "served nothing" are indistinguishable from this transport;
+/// 9. the single `Pass` arm: primary 2xx, ordinary content, bytes *different* from the
+///    attribute-free baseline — the include was observably performed and returned nothing
+///    protected.
+fn ghostcat_differential(
+    case: &PlannedCase,
+    ev: &crate::agent::exec::ajp::AjpEvidence,
+    probe_path: &str,
+    checks: &mut Vec<OracleCheck>,
+) {
+    use super::types::Technique;
+    // A differential with a missing leg is an unevaluated differential, named by the leg:
+    // port refused (connector closed), budget refused, unparseable reply.
+    for (name, leg) in [
+        ("baseline", &ev.baseline),
+        ("control", &ev.control),
+        ("primary", &ev.primary),
+    ] {
+        let Some(why) = leg_missing(name, leg) else {
+            continue;
+        };
+        let note = if why.contains("refused")
+            || why.to_lowercase().contains("denied")
+            || why.starts_with("connect")
+        {
+            format!(
+                "{why}: the connector did not answer this leg, which is the stock patched \
+                 default (connector closed) or a budget/transport refusal, and the class was \
+                 not evaluated on this target (not a clean result)"
+            )
+        } else {
+            format!(
+                "{why}: a three-way differential with an absent leg cannot be attributed, so \
+                 the class was not evaluated on this target (not a clean result). The target \
+                 did answer {method} on its AJP connector, which is what these legs measured.",
+                method = case.method,
+            )
+        };
+        checks.push(chk(
+            "ajp_include_file_read",
+            Verdict::Inconclusive,
+            None,
+            note,
+        ));
+        return;
+    }
+    // Every leg is present — the loop above returned otherwise. The `let … else` restates
+    // that as a *refusal to judge* rather than a panic in a shipped binary.
+    let (Some(baseline), Some(control), Some(primary)) = (
+        ev.baseline.as_ref(),
+        ev.control.as_ref(),
+        ev.primary.as_ref(),
+    ) else {
+        checks.push(chk(
+            "ajp_include_file_read",
+            Verdict::Inconclusive,
+            None,
+            "a leg the differential needs is absent; class not evaluated (not a clean result)",
+        ));
+        return;
+    };
+
+    // Rule 2. Every leg refused 403, including the attribute-free baseline: the connector
+    // rejects untrusted forwards wholesale (AjpSecret or a closed attribute policy). This is
+    // a patch status, not this defect.
+    if [baseline, control, primary].iter().all(|l| l.status == 403) {
+        checks.push(chk(
+            "ajp_include_file_read",
+            Verdict::Inconclusive,
+            None,
+            "all three legs were refused HTTP 403, including the attribute-free baseline: the \
+             connector rejects untrusted forwards wholesale (secret or closed attribute \
+             policy); this is a patch-status reading, not the include-read defect, and not a \
+             'clean' claim",
+        ));
+        return;
+    }
+    // Rule 3. Patched-while-open: the connector is reachable and answers the bare forward, but
+    // the include attribute is specifically refused. The ordered allowedRequestAttributesPattern
+    // default policy honoured the refusal. Neither a finding nor a Pass.
+    if (200..300).contains(&baseline.status)
+        && (200..300).contains(&control.status)
+        && primary.status == 403
+    {
+        checks.push(chk(
+            "ajp_include_file_read",
+            Verdict::Inconclusive,
+            None,
+            format!(
+                "attributes refused: the baseline (HTTP {b}) and the control (HTTP {c}) \
+                 answered 2xx but the include leg of {p} was refused HTTP 403 — the ordered \
+                 default policy honoured the refusal, so the connector is open while patched \
+                 (verified on this target; not a finding and not a 'clean' claim)",
+                b = baseline.status,
+                c = control.status,
+                p = probe_path,
+            ),
+        ));
+        return;
+    }
+    // Rule 4. The control must not leak: if including the served path itself already returns
+    // descriptor-shaped content, the endpoint is leaking over the side channel regardless of
+    // the include attribute, so the primary's difference cannot be attributed to the probe.
+    if protected_descriptor(control) && !protected_descriptor(baseline) {
+        checks.push(chk(
+            "ajp_include_file_read",
+            Verdict::Inconclusive,
+            None,
+            "the control leg (include of the served path itself) also returned \
+             descriptor-shaped content while the attribute-free baseline did not: the endpoint \
+             is leaking over the AJP side channel regardless of the include path, so the \
+             differential cannot be attributed to the include probe",
+        ));
+        return;
+    }
+    // Rule 5. The baseline is the only clean comparison a content difference can be attributed
+    // against. A baseline that itself reads descriptor-shaped, or that did not answer ordinary
+    // 2xx, leaves no clean base: the read cannot be attributed to the include.
+    if !((200..300).contains(&baseline.status) && !protected_descriptor(baseline)) {
+        checks.push(chk(
+            "ajp_include_file_read",
+            Verdict::Inconclusive,
+            None,
+            format!(
+                "the baseline leg (HTTP {b}, {bl}B) is not a clean ordinary answer to an \
+                 attribute-free AJP forward, so the include leg's content cannot be attributed \
+                 to the include attribute",
+                b = baseline.status,
+                bl = baseline.body_len,
+            ),
+        ));
+        return;
+    }
+    // Rule 6 — the finding. baseline clean, control clean, primary 2xx with protected-descriptor
+    // content that is not the baseline's bytes. High, not Critical: the leaked scope is
+    // webapp-local descriptors and config — not the host's filesystem, which a path traversal
+    // from this transport normalizes to null on the stock default servlet (measured against the
+    // product, `G13-AJP-EVIDENCE.md` §6).
+    // `protected_descriptor` already requires 2xx, so a descriptor-shaped leg never needs a
+    // second status test, and a descriptor-shaped leg can never be byte-identical to a
+    // baseline that rule 5 already accepted as *not* descriptor-shaped. Both were dead arms;
+    // they are recorded here as reasoning instead of living as unreachable code.
+    if protected_descriptor(primary) && primary.body_sha256 != baseline.body_sha256 {
+        checks.push(chk(
+            "ajp_include_file_read",
+            Verdict::Fail,
+            Some(severity_for("ajp_include_file_read", Technique::Authz)),
+            format!(
+                "the AJP include leg returned the webapp-local protected resource {p} \
+                 (HTTP {s}, {l}B) while the attribute-free baseline (HTTP {b}, {bl}B) and the \
+                 include-of-self control (HTTP {c}, {cl}B) did not; the read is unauthenticated, \
+                 over a side channel on a port the target's HTTP surface does not serve",
+                p = probe_path,
+                s = primary.status,
+                l = primary.body_len,
+                b = baseline.status,
+                bl = baseline.body_len,
+                c = control.status,
+                cl = control.body_len,
+            ),
+        ));
+        return;
+    }
+    // Rule 7 (doctrine R3). An error or a refusal is not a clean result. The measured non-2xx
+    // answers on this transport are the normalized-to-null traversal refusals and the 500s of
+    // §5/§6 of the evidence file, plus the 403s handled explicitly above; none of them shows
+    // the include being honoured, so none of them may be reported as "no descriptor read,
+    // clean". Descriptor-shaped bytes arriving on an error status land here too: on this
+    // transport a body is only *served* when the status says it is.
+    if !(200..300).contains(&primary.status) {
+        checks.push(chk(
+            "ajp_include_file_read",
+            Verdict::Inconclusive,
+            None,
+            format!(
+                "the include leg of {p} answered HTTP {s}, not 2xx, and no descriptor was \
+                 served on a 2xx answer: on this transport a refusal or a container error does \
+                 not show the include being honoured, so the class was not evaluated on this \
+                 target (not a clean result)",
+                p = probe_path,
+                s = primary.status,
+            ),
+        ));
+        return;
+    }
+    // Rule 7's sibling: descriptor-shaped bytes on a 2xx that are byte-identical to a baseline
+    // rule 5 accepted as *not* descriptor-shaped cannot both be true, so this is only reachable
+    // with a leg the recording step mislabelled. It is reported as unconfirmed, never as Fail.
+    if protected_descriptor(primary) {
+        checks.push(chk(
+            "ajp_include_file_read",
+            Verdict::Inconclusive,
+            None,
+            format!(
+                "the include leg of {p} returned descriptor-shaped 2xx content whose recorded \
+                 digest is identical to the baseline's, which the baseline's own shape rules \
+                 out: the differential is present but unconfirmed, so it is reported as \
+                 inconclusive rather than as a read",
+                p = probe_path,
+            ),
+        ));
+        return;
+    }
+    // Rule 8. 2xx, non-descriptor, byte-identical to the attribute-free baseline: the attribute
+    // had no observable effect. "Refused" and "served nothing" are indistinguishable here, so
+    // the clean claim would be unsupported.
+    if primary.body_sha256 == baseline.body_sha256 {
+        checks.push(chk(
+            "ajp_include_file_read",
+            Verdict::Inconclusive,
+            None,
+            format!(
+                "the include leg of {p} answered HTTP {s} with bytes identical to the \
+                 attribute-free baseline: the include attribute had no observable effect, so \
+                 this measurement cannot distinguish 'attribute refused' from 'include served \
+                 nothing'; class not evaluated (not a clean result)",
+                p = probe_path,
+                s = primary.status,
+            ),
+        ));
+        return;
+    }
+    // Rule 9 — the only Pass. 2xx, observably not the baseline's bytes, and nothing
+    // protected-descriptor-shaped. The clean side of the fixture lands here.
+    checks.push(chk(
+        "ajp_include_file_read",
+        Verdict::Pass,
+        None,
+        format!(
+            "the include leg of {p} answered HTTP {s} with {l}B of ordinary content — not the \
+             attribute-free baseline's bytes and not protected-descriptor shaped — so the \
+             container performed the include and served no webapp-local descriptor on this \
+             target",
+            p = probe_path,
+            s = primary.status,
+            l = primary.body_len,
+        ),
+    ));
+}
+
+/// Judge the vendor-default shared-secret differential. Three requests, three observations:
+/// the unauthenticated baseline must **refuse** (401/403), the primary carrying the vendor's
+/// published default must return a 2xx with a body, and the wrong-value control (same header,
+/// one mutated character) must **refuse** too. Only the conjunction separates "this deployment
+/// left the factory credential on" from "this route is simply public" (baseline 2xx), "the
+/// secret rotates on real auth material and any random value would pass" (control 2xx), or
+/// "nothing was served here" (404/405/410/429/5xx on any side). Every other combination is
+/// Inconclusive, and a non-Fail is never a clean result: the refusals that make the class
+/// passable must have actually been exercised.
+fn default_secret_check(
+    case: &PlannedCase,
+    o: &Observation,
+    header_name: &str,
+    default_value: &str,
+    source: &str,
+    checks: &mut Vec<OracleCheck>,
+) {
+    let Some(ev) = o.probe else {
+        checks.push(chk(
+            "default_shared_secret_bypass",
+            Verdict::Inconclusive,
+            None,
+            "default-shared-secret probe lacked baseline/control responses",
+        ));
+        return;
+    };
+    let (Some(base), Some(ctrl)) = (&ev.baseline, &ev.control) else {
+        checks.push(chk(
+            "default_shared_secret_bypass",
+            Verdict::Inconclusive,
+            None,
+            "default-shared-secret probe lacked the unauthenticated baseline or the wrong-value control",
+        ));
+        return;
+    };
+    let refused = |s: u16| matches!(s, 401 | 403);
+    let ok = |s: u16| (200..=299).contains(&s);
+
+    // A side answered with something that is not an authorization answer at all. Naming the
+    // side is what turns "not measured" into something a reader can act on, mirroring
+    // `boolean_differential_unevaluated`: an unevaluated differential must never read as a
+    // refutation of the class.
+    let unexamined = [
+        ("unauthenticated baseline", base.status),
+        ("default-secret request", o.status),
+        ("wrong-value control", ctrl.status),
+    ]
+    .into_iter()
+    .find_map(|(side, status)| match status {
+        404 | 405 | 410 | 429 | 500..=599 => Some((side, status)),
+        _ => None,
+    });
+    if let Some((side, status)) = unexamined {
+        checks.push(chk(
+            "default_secret_differential_unevaluated",
+            Verdict::Inconclusive,
+            None,
+            format!(
+                "the {side} answered HTTP {status}, which is not an authorization answer: the \
+                 shared-secret comparison could not be made on {}, so this route was not tested \
+                 for a vendor-default bypass, which is not the same as proven safe",
+                case.component.split(['?', '#']).next().unwrap_or("")
+            ),
+        ));
+        return;
+    }
+
+    if ok(base.status) {
+        checks.push(chk(
+            "default_shared_secret_bypass",
+            Verdict::Inconclusive,
+            None,
+            format!(
+                "the route answered HTTP {} with no credentials at all, so there is no access \
+                 control for a default secret to bypass here; whether the header is honoured is \
+                 unobservable on an already-public route (missing authentication is a different \
+                 class, judged by `authz`)",
+                base.status
+            ),
+        ));
+        return;
+    }
+    if !refused(base.status) {
+        // e.g. a 3xx that is not a 401/403 denial: no refusal was observed, so the bypass
+        // comparison has no reference point.
+        checks.push(chk(
+            "default_shared_secret_bypass",
+            Verdict::Inconclusive,
+            None,
+            format!(
+                "the unauthenticated baseline answered HTTP {}; only a 401/403 establishes that \
+                 the route guards access, so no claim about `{header_name}` can be made",
+                base.status
+            ),
+        ));
+        return;
+    }
+    if refused(o.status) {
+        checks.push(chk(
+            "default_shared_secret_bypass",
+            Verdict::Pass,
+            None,
+            format!(
+                "the route refused HTTP {} the same way without credentials ({}) and with the \
+                 vendor default `{header_name}` set: the published default does not bypass access \
+                 control here",
+                o.status, base.status
+            ),
+        ));
+        return;
+    }
+    if !ok(o.status) {
+        checks.push(chk(
+            "default_shared_secret_bypass",
+            Verdict::Inconclusive,
+            None,
+            format!(
+                "the default-secret request answered HTTP {}, which neither bypasses nor exercises \
+                 the guard: no claim about `{header_name}` can be made",
+                o.status
+            ),
+        ));
+        return;
+    }
+    if o.body.trim().is_empty() {
+        checks.push(chk(
+            "default_shared_secret_bypass",
+            Verdict::Inconclusive,
+            None,
+            format!(
+                "the default-secret request answered HTTP {} with an empty body: no protected \
+                 content was observed arriving with `{header_name}`, so the claim the doctrine \
+                 requires (default secret returns protected data) is unproven",
+                o.status
+            ),
+        ));
+        return;
+    }
+    if refused(ctrl.status) {
+        checks.push(chk(
+            "default_shared_secret_bypass",
+            Verdict::Fail,
+            Some(severity_for(
+                "default_shared_secret_bypass",
+                Technique::Authz,
+            )),
+            format!(
+                "vendor-default shared-secret differential completed on {} ({}): unauthenticated \
+                 request refused HTTP {}, request carrying the published default \
+                 `{header_name}: {default_value}` returned HTTP {} with {} bytes of protected \
+                 content, and the same request with a single character changed in the value was \
+                 refused HTTP {} again — the gate opens on the factory credential, not on any \
+                 credential (vendor source of the pair: {source})",
+                case.method,
+                case.component.split(['?', '#']).next().unwrap_or(""),
+                base.status,
+                o.status,
+                o.body.len(),
+                ctrl.status
+            ),
+        ));
+        return;
+    }
+    // The primary succeeded but the control did not *refuse* it: either any value passes (then
+    // the header is a routing hint, not a secret) or the control hit a state change; either way
+    // the third observation of the doctrine is missing and nothing may be attributed to the
+    // vendor default.
+    checks.push(chk(
+        "default_shared_secret_bypass",
+        Verdict::Inconclusive,
+        None,
+        format!(
+            "the default-secret request returned HTTP {} but the wrong-value control answered \
+             HTTP {} instead of refusing with 401/403, so the content cannot be attributed to the \
+             vendor default `{header_name}`: a control that passes (or answers in some other \
+             way) shows only that this route does not gate on the exact value",
+            o.status, ctrl.status
+        ),
+    ));
 }

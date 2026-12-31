@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use tree_sitter::Node;
 
 use super::ast::{is_dynamic_expr, node_text, unquote, walk_nodes};
-use super::classify::classify_sink;
+use super::classify::{classify_sink, classify_sink_node};
 use super::types::{FunctionInfo, RawEndpoint, SinkHit};
 
 pub fn analyze_php(
@@ -93,6 +93,17 @@ pub fn analyze_php(
                     });
                 }
             }
+        }
+        // Assignment-, echo- and write-shaped sinks have no callee name to match on, so
+        // every node the walker visits gets this second look.
+        if let Some((kind, callee_txt)) = classify_sink_node(n, src, &dynamic_vars) {
+            file_sinks.push(SinkHit {
+                kind,
+                file: rel.to_string(),
+                line: n.start_position().row as u32 + 1,
+                callee: callee_txt,
+                via_fn: "<top>".into(),
+            });
         }
         true
     });

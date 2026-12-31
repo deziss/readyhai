@@ -2226,6 +2226,39 @@ fn stateful_confirmed_breach_fails_after_control_anon_check_and_rerun() {
     assert_eq!(wire.iter().filter(|s| s.method == "POST").count(), 1);
 }
 
+/// The real executor, the real fixture, the real report renderer: proves the chain section is
+/// wired to what execution actually records, not only to hand-built step records.
+#[test]
+fn a_stateful_run_renders_its_chain_in_the_markdown_and_html_report() {
+    let (fx, r) = run_bola(
+        Items::Broken,
+        bola_steps("/api/items", "/api/items/{{id}}"),
+        creds_ab(),
+    );
+    assert_eq!(r.status, "FAIL", "{r:?}");
+    let mut rep = hostile_report();
+    rep.executed_results = vec![r];
+    rep.triaged_defects = vec![];
+    let md = generate_agent_markdown_report(&rep);
+    assert!(md.contains("## Attack chains (1)"), "{md}");
+    // the real transcript: the second identity reads the id the first identity's response yielded
+    assert!(md.contains("/api/items/item_1"), "{md}");
+    assert!(md.contains("bob"), "{md}");
+    assert!(md.contains("anon (public-access check)"), "{md}");
+    // the fixture's create response carries token/api_key; what is stored, not the secret
+    assert!(!md.contains("tok_SECRET_VALUE"), "secret body leaked: {md}");
+    assert!(!md.contains("k_SECRET_VALUE"), "secret body leaked: {md}");
+    assert!(
+        md.contains("[REDACTED]"),
+        "redaction visible in report: {md}"
+    );
+    let html = generate_agent_html_report(&rep);
+    assert!(html.contains("Attack chains (1)"), "{html}");
+    assert!(!html.contains("tok_SECRET_VALUE"));
+    assert!(html.contains("token=[REDACTED]"), "{html}");
+    let _ = fx.requests();
+}
+
 #[test]
 fn stateful_inconclusive_when_public_or_second_actor_is_merely_denied() {
     // anonymous reads it too: a public resource, not an isolation breach

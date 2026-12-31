@@ -3,7 +3,7 @@
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 
-use super::types::{EvalOpts, SuiteKind, SuiteSpec};
+use super::types::{EvalOpts, SuiteKind, SuiteSpec, d_one_case};
 
 pub(crate) fn resolve_root(opts: &EvalOpts) -> Result<PathBuf> {
     if let Some(r) = &opts.root {
@@ -156,6 +156,11 @@ fn validate_suite(s: &SuiteSpec) -> Result<()> {
         if !(0.0..=1.0).contains(&r) {
             bail!("max_inconclusive_rate must be within 0..=1");
         }
+    }
+    if s.kind != SuiteKind::Agent && t.min_cases != d_one_case() {
+        // Same reason as max_inconclusive_rate: only agent runs have cases, so a floor on them
+        // reads as a guard on a qa/repo suite while doing nothing at all.
+        bail!("min_cases is for kind agent (only agent runs have cases)");
     }
     if !s.target.server_args.is_empty() && s.target.server.is_none() {
         bail!("target.server_args needs target.server");

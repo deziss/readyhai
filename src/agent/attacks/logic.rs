@@ -394,6 +394,16 @@ fn hpp_cases(d: &Discovery, creds: &Credentials, cap: usize) -> Vec<PlannedCase>
     out
 }
 
+/// Ceiling on how many GraphQL entry points a run probes.
+///
+/// The previous code did `take(1)`, which is not a ceiling but a blind spot: from the second
+/// endpoint onwards the class was never tested while the report still carried a GraphQL row, so
+/// "introspection not exposed" described whichever route happened to sort first. Targets routinely
+/// expose more than one (a public `/graphql` plus `/admin/graphql`, or a v1/v2 pair under different
+/// configs), and a hardening decision taken on one does not transfer to the other. Bounded at a
+/// real number rather than removed, so a target with dozens of matching paths stays finite.
+const GRAPHQL_ENDPOINT_CAP: usize = 4;
+
 fn graphql_cases(d: &Discovery, creds: &Credentials, depth: Depth) -> Vec<PlannedCase> {
     let acting = user_or_anon(creds);
     let has_actor = creds.actor().is_some();
@@ -434,7 +444,7 @@ fn graphql_cases(d: &Discovery, creds: &Credentials, depth: Depth) -> Vec<Planne
     }
 
     let mut out = Vec::new();
-    for (comp, secured, src, st) in endpoints.into_iter().take(1) {
+    for (comp, secured, src, st) in endpoints.into_iter().take(GRAPHQL_ENDPOINT_CAP) {
         let role = if secured { acting.as_str() } else { "anon" };
         let mut intro = mk(
             "authz",
@@ -455,17 +465,108 @@ fn graphql_cases(d: &Discovery, creds: &Credentials, depth: Depth) -> Vec<Planne
         intro.probe_oracle = Some(ProbeOracle::GraphqlIntrospection);
         out.push(intro);
 
+        // Schema disclosure through error diagnostics. Even with introspection switched off, a
+        // lenient GraphQL implementation answers a *near-miss* field name with
+        // `Cannot query field 'usr' on type 'Query'. Did you mean 'user' or 'users'?`, which hands
+        // real field names to any caller. This is the blind-enumeration channel GraphQLstrata/InQL
+        // use, and the introspection case above cannot see it.
+        //
+        // The names below were chosen against graphql-core, not guessed, because the trigger rules
+        // are not intuitive: `__readyhaiNoSuchField` and `typenamex` produce **no** suggestions at
+        // all (suggestions fire on near-misses, not on novel names), so a "obviously fake" probe
+        // string silently measures nothing. `usr`, `secrts` and `profil` each produced suggestions on
+        // ordinary schemas; long/wrong-distance variants (`passwrd`, `emai`, `tokken`) did not. Kept
+        // to three because a schema with many fields answers a long probe list with a wall of
+        // suggestions, and the pair-proof has to resolve them one request later.
+        let probe_payload =
+            r#"{"query":"{ usr secrts profil }","operationName":null,"variables":{}}"#.to_string();
+        let probe = mk(
+            "authz",
+            format!("GraphQL schema disclosure via field suggestions ({comp})"),
+            "POST",
+            comp.clone(),
+            "Query three near-miss field names and see whether the error diagnostics name real \
+             schema fields",
+            Some(probe_payload),
+            "GraphQL error diagnostics are sanitized and disclose no schema field names",
+            None,
+            "medium",
+            role,
+            src,
+        );
+        let mut probe = probe;
+        probe.secured = Some(secured);
+        probe.route_status = st;
+        probe.content_type = Some("application/json".into());
+        probe.probe_oracle = Some(ProbeOracle::GraphqlSchemaDisclosure {
+            probe_names: ["usr", "secrts", "profil"]
+                .iter()
+                .map(|n| n.to_string())
+                .collect(),
+            resolve_template: r#"{"query":"{__READYHAI_FIELDS__}"}"#.into(),
+        });
+        out.push(probe);
+
+        // Field-authority ordering bypass through a batched document. Standard tier and up, not
+        // Deep-only: like introspection it is a fixed handful of requests with no side effects, and
+        // the class it tests (authority resolved once per HTTP request instead of per field) is a
+        // whole escape, not a bonus probe.
+        //
+        // Gated on a *real* actor credential, not `user_or_anon`: the proof needs a caller who is
+        // refused solo and served in a batch. With no credential every field is refused for the same
+        // unauthenticated reason, the differential cannot exist, and shipping the case anyway would
+        // spend four requests per endpoint to produce an Inconclusive row on every unauthenticated
+        // target. `graphql_cases` keeps the anonymous introspection cases alive for that reason.
+        if has_actor {
+            let mut authority = mk(
+                "authz",
+                format!("GraphQL field-authority ordering bypass via batched operations ({comp})"),
+                "POST",
+                comp.clone(),
+                "Batch an operation the caller may read in front of one the schema refuses it, in \
+                 one request, and see whether the gated field answers from the first operation's \
+                 authority decision",
+                // >>> EXEC REWRITES THIS BODY. `{"query":"{__typename}"}` is a placeholder that
+                // cannot leak anything: exec/probe.rs discovers the real field names from the
+                // target's own schema, probes them solo, and replaces the body with
+                // `[{"query":"{ F_ok }"},{"query":"{ F_no }"}]` before the request is sent (see
+                // the `ProbeOracle::GraphqlFieldAuthority` arm). The replayed curl therefore shows
+                // the arm's entry point, not the bytes that produced the finding; the finding's own
+                // evidence carries the batch. If the arm ever finds no usable pair it leaves this
+                // placeholder untouched, and the judge reports the missing leg instead of a bypass.
+                Some(r#"{"query":"{__typename}"}"#.into()),
+                // Empty on purpose, like the default-secret plan: `probe_oracle.is_some() &&
+                // tech != Authz` is false here, so expectation words would drive the co-emitted
+                // informational `denied_check` — and `secured`/`route_status` are `None` for the
+                // same reason cc3dc97 left them unset, so that check cannot stack a Critical on top
+                // of this rule's High. The class claims nothing about the *status* of a batch, only
+                // about whether the second element's values were resolved.
+                "",
+                None,
+                "high",
+                // Always the acting credential, never the `anon` fallback the informational cases
+                // use for unauthenticated endpoints: an anonymous caller is refused every field for
+                // the same reason, so there is no differential to observe and the run would only
+                // burn requests. `has_actor` above guarantees this name resolves to a real token.
+                acting.as_str(),
+                src,
+            );
+            authority.content_type = Some("application/json".into());
+            authority.probe_oracle = Some(ProbeOracle::GraphqlFieldAuthority);
+            out.push(authority);
+        }
+
         if depth == Depth::Deep {
             let aliases: Vec<String> = (0..12).map(|i| format!("a{i}:__typename")).collect();
             let batch_query = format!(r#"{{"query":"{{{}}}"}}"#, aliases.join(" "));
             let mut batch = mk(
                 "boundary",
-                format!("GraphQL alias batching check ({comp})"),
+                format!("GraphQL alias batching probe ({comp})"),
                 "POST",
-                comp,
-                "Send 12 batched field aliases in one GraphQL query to verify alias/cost limits do not 5xx",
+                comp.clone(),
+                "Send 12 batched field aliases in one GraphQL query and record how the endpoint reacts",
                 Some(batch_query),
-                "GraphQL enforces complexity limits or handles batched aliases cleanly without 5xx",
+                "The endpoint answers without an unhandled server error; no complexity limit is claimed either way",
                 None,
                 "low",
                 role,
@@ -474,6 +575,14 @@ fn graphql_cases(d: &Discovery, creds: &Credentials, depth: Depth) -> Vec<Planne
             batch.secured = Some(secured);
             batch.route_status = st;
             batch.content_type = Some("application/json".into());
+            // Previously this case had no oracle at all, so its expected behaviour ("handles
+            // batched aliases cleanly without 5xx") was graded as a plain status check: any 200
+            // became a PASS that read as "alias limits are fine". A target that accepts the batch
+            // proved nothing about its limits, so the row now says what was measured and cannot
+            // claim a pass. Only a 5xx on a well-formed query becomes a finding.
+            batch.probe_oracle = Some(ProbeOracle::GraphqlCapability {
+                probe_label: format!("GraphQL alias batch probe on {comp}:"),
+            });
             out.push(batch);
         }
     }
@@ -710,6 +819,69 @@ mod tests {
                 .iter()
                 .any(|r| r.status == "FAIL" && r.component == "/graphql"),
             "expected FAIL for GraphQL __schema introspection: {results:?}"
+        );
+    }
+    /// Every GraphQL endpoint the target exposes must be probed. A target with more than one
+    /// GraphQL entry point is not exotic: a public gateway plus an internal `/admin/graphql`, or a
+    /// v1 and v2 endpoint behind different configs, and "introspection disabled" on one says
+    /// nothing about the other. `take(1)` meant that from the second route onwards the class was
+    /// never tested at all while the report still carried a GraphQL row, i.e. coverage implied and
+    /// not delivered.
+    #[test]
+    fn every_graphql_endpoint_is_probed_not_just_the_first_one() {
+        let spec_only = |paths: &[&str]| {
+            let mut d = Discovery::default();
+            d.spec = Some(SpecDoc {
+                base_path: "".into(),
+                source: "openapi.json".into(),
+                doc: serde_json::json!({"openapi":"3.0.3","info":{"title":"t","version":"1"},"paths":{}}),
+                ops: paths
+                    .iter()
+                    .chain(["/orders"].iter())
+                    .map(|p| Op {
+                        method: "POST".into(),
+                        path: (*p).into(),
+                        operation_id: None,
+                        secured: false,
+                        has_body: true,
+                    })
+                    .collect(),
+            });
+            // A non-GraphQL path keeps the test honest: if the cap were simply "every op", a
+            // planner that ignored the graphql filter would also pass.
+            d
+        };
+        let creds = Credentials::none();
+
+        let one = plan_logic_attacks(&spec_only(&["/graphql"]), &creds, Depth::Standard);
+        assert!(
+            one.iter().any(|c| c.component == "/graphql"),
+            "a single GraphQL route must still be probed: {:?}",
+            one.iter().map(|c| &c.component).collect::<Vec<_>>()
+        );
+
+        let many = plan_logic_attacks(
+            &spec_only(&["/graphql", "/admin/graphql", "/api/v2/graphql"]),
+            &creds,
+            Depth::Standard,
+        );
+        let mut components: Vec<&str> = many
+            .iter()
+            .filter(|c| c.probe_oracle.is_some() && c.title.contains("GraphQL"))
+            .map(|c| c.component.as_str())
+            .collect();
+        components.sort_unstable();
+        components.dedup();
+        assert_eq!(
+            components,
+            vec!["/admin/graphql", "/api/v2/graphql", "/graphql"],
+            "each GraphQL entry point needs its own probe; a clean result for one says nothing \
+             about the others"
+        );
+        // And it must stay bounded, otherwise this is just an unbounded fan-out.
+        assert!(
+            components.len() <= GRAPHQL_ENDPOINT_CAP,
+            "the fan-out needs a ceiling: {components:?}"
         );
     }
 }

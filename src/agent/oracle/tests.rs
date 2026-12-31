@@ -115,6 +115,167 @@ fn authz_golden_table() {
     assert!(r.reason().unwrap().contains("forged token accepted"));
 }
 
+/// The `authz` check of an outcome (there is exactly one whenever the case expects a denial).
+fn authz_check(r: &OracleOutcome) -> &OracleCheck {
+    r.checks
+        .iter()
+        .find(|c| c.code == "authz")
+        .expect("an authz/denied case always emits an authz check")
+}
+
+/// (a) A case whose request CARRIED a credential and got 2xx on a spec-protected route is not
+/// evidence of anything about the "callers without a credential are denied" property.
+/// `Observation::authenticated` means "a credential was attached", NOT "the target accepted it"
+/// (`exec::auth::resolve_auth` sets it for `Auth::Forged` too), so this response cannot honestly
+/// claim either "the credential was accepted" or "no valid credentials were sent".
+#[test]
+fn a_credentialed_2xx_on_a_protected_route_is_inconclusive_not_a_critical() {
+    let mut c = case("authz", "GET", "/api/invoices");
+    c.secured = Some(true);
+    c.expected_status = Some(401);
+    c.role = Some("billing".into());
+    let mut o = obs(200, "application/json", r#"{"invoiceLead":1}"#);
+    o.authenticated = true;
+    let r = judge(&c, &o);
+    assert_eq!(r.verdict, Verdict::Inconclusive, "{r:?}");
+    assert_eq!(r.max_fail_severity(), None);
+    let k = authz_check(&r);
+    assert_eq!(k.verdict, Verdict::Inconclusive);
+    assert_eq!(
+        k.severity, None,
+        "no severity may be minted from a non-answer"
+    );
+    assert!(
+        k.detail.contains("carried a credential"),
+        "the note must name the attached credential: {}",
+        k.detail
+    );
+    assert!(
+        !k.detail.contains("without valid credentials"),
+        "the false claim this fix removes must not come back: {}",
+        k.detail
+    );
+    for forbidden in ["accepted", "was valid", "credential works"] {
+        assert!(
+            !k.detail.contains(forbidden),
+            "one response cannot show that the credential was {forbidden}: {}",
+            k.detail
+        );
+    }
+    // and it never claims the bypass property was proven either way
+    assert!(k.detail.contains("neither a bypass nor a denial"));
+}
+
+/// (b) The true-positive path of the same arm: with NO credential attached, a 200 on a
+/// spec-protected route is still a Critical, with the historical sentence byte-pinned.
+#[test]
+fn an_uncredentialed_2xx_on_a_protected_route_still_fails_with_the_pinned_claim() {
+    let mut c = case("authz", "GET", "/admin/stats");
+    c.secured = Some(true);
+    c.expected_status = Some(401);
+    let r = judge(&c, &obs(200, "application/json", r#"{"orders": 3}"#));
+    assert_eq!(r.verdict, Verdict::Fail);
+    assert_eq!(r.max_fail_severity(), Some(Severity::Critical));
+    assert_eq!(
+        authz_check(&r).detail,
+        "HTTP 200 without valid credentials on a route that requires them",
+        "the claim for the no-credential case is unchanged and is pinned verbatim"
+    );
+}
+
+/// (c) `forged` must be judged BEFORE the authenticated arm: `resolve_auth` attaches the forged
+/// bearer and marks `authenticated = true` for `Auth::Forged` as well, so a forged case reaches the
+/// 2xx arm with a credential attached. A forged token answered with 2xx IS the finding.
+#[test]
+fn a_forged_credential_answered_with_2xx_still_fails_even_though_authenticated() {
+    let mut c = case("authz", "GET", "/me");
+    c.role = Some("forged".into());
+    c.route_status = Some(401);
+    c.expected_status = Some(401);
+    let mut o = obs(200, "application/json", r#"{"a":1}"#);
+    o.authenticated = true; // exactly what exec/auth.rs produces for Auth::Forged
+    let r = judge(&c, &o);
+    assert_eq!(r.verdict, Verdict::Fail, "{r:?}");
+    assert_eq!(r.max_fail_severity(), Some(Severity::Critical));
+    let k = authz_check(&r);
+    assert!(
+        k.detail.starts_with("forged token accepted: HTTP 200"),
+        "{}",
+        k.detail
+    );
+}
+
+/// (d) Protection known only from discovery (a 401 was seen earlier) is judged by the same rule as
+/// spec-marked protection: same arm, same reasoning as (a). Whether protection came from the spec
+/// or from an observed 401 says nothing about whether THIS response honours a credential, so
+/// treating the two differently would be arbitrary — both are "the route refuses some callers", and
+/// a credentialed 2xx answers neither the anonymous nor the forged property. The discovery leg that
+/// saw the 401 remains the evidence for the denial.
+#[test]
+fn a_credentialed_2xx_on_a_route_discovery_saw_as_401_is_inconclusive_too() {
+    let mut c = case("authz", "GET", "/api/invoices");
+    c.secured = None;
+    c.route_status = Some(401);
+    c.expected_status = Some(403);
+    c.role = Some("billing".into());
+    let mut o = obs(200, "application/json", r#"{"invoiceLead":1}"#);
+    o.authenticated = true;
+    let r = judge(&c, &o);
+    assert_eq!(r.verdict, Verdict::Inconclusive, "{r:?}");
+    let k = authz_check(&r);
+    assert_eq!(k.verdict, Verdict::Inconclusive);
+    assert!(
+        !k.detail.contains("without valid credentials"),
+        "{}",
+        k.detail
+    );
+    // a 403 (not just 401) from discovery behaves identically
+    c.route_status = Some(403);
+    assert_eq!(judge(&c, &o).verdict, Verdict::Inconclusive);
+    // and the same case with no credential attached still fails (403 pinned too)
+    let anon = obs(200, "application/json", r#"{"invoiceLead":1}"#);
+    let r2 = judge(&c, &anon);
+    assert_eq!(r2.verdict, Verdict::Fail);
+    assert_eq!(
+        authz_check(&r2).detail,
+        "HTTP 200 without valid credentials on a route that requires them"
+    );
+}
+
+/// The one credentialed-2xx population that must stay a Critical: function-level access control.
+/// `attacks::auth::bfla_cases` deliberately sends an under-privileged role at a route that
+/// `is_privileged_api_path` calls privileged, so there the attached credential is expected to be
+/// VALID and the failed boundary is the privilege check. Without this arm the BFLA findings of the
+/// `security-deep` and `bfla-verb` suites would go Inconclusive (recall loss on a real bug), so the
+/// ordering below is load-bearing and pinned here as well as in
+/// `attacks::auth::bfla_verb_axis_grading_2xx_fails_405_is_inconclusive`.
+#[test]
+fn a_credentialed_2xx_on_a_privileged_route_still_fails_as_bfla() {
+    let mut c = case("authz", "GET", "/api/admin/users");
+    c.secured = Some(true);
+    c.expected_status = Some(401);
+    c.role = Some("alice".into());
+    let mut o = obs(200, "application/json", r#"{"admin_users":[1]}"#);
+    o.authenticated = true;
+    let r = judge(&c, &o);
+    assert_eq!(r.verdict, Verdict::Fail, "{r:?}");
+    assert_eq!(r.max_fail_severity(), Some(Severity::Critical));
+    let k = authz_check(&r);
+    assert!(k.detail.contains("privileged route"), "{}", k.detail);
+    assert!(
+        !k.detail.contains("without valid credentials"),
+        "a BFLA request does carry a credential, so that sentence is false here too: {}",
+        k.detail
+    );
+    // the same route with NO credential attached keeps the "no valid credentials" claim: that case
+    // really did send none
+    let anon = obs(200, "application/json", r#"{"admin_users":[1]}"#);
+    assert_eq!(
+        authz_check(&judge(&c, &anon)).detail,
+        "HTTP 200 without valid credentials on a route that requires them"
+    );
+}
+
 #[test]
 fn sensitive_files() {
     let mut c = case("authz", "GET", "/.env");
@@ -853,6 +1014,83 @@ fn stateful_oracle_table() {
     );
 }
 
+/// A refusal and a conflict are different facts, and the Pass arm of the
+/// single-use-flow invariant used to read both of them as "duplicates were
+/// safely rejected". These assert the three-way split, and — just as important —
+/// that the suppression cannot smother a real finding.
+#[test]
+fn a_throttled_or_conflicted_burst_never_reads_as_safely_rejected() {
+    let r = |status: u16| BurstResponse {
+        status,
+        body: "{\"ok\":true}".into(),
+    };
+    let redeem = |rs: &[BurstResponse]| {
+        judge_burst_on_path(
+            &BurstFacts {
+                method: "POST",
+                requested: rs.len(),
+                responses: rs,
+                pre_read: None,
+                post_read: None,
+            },
+            "/coupons/redeem",
+        )
+    };
+    // 1 success + 1 rate-limited: the limiter did not prevent a race, it shed load.
+    let mixed: Vec<_> = [r(200), r(429)].into_iter().collect();
+    let o = redeem(&mixed);
+    assert_eq!(o.verdict, Verdict::Inconclusive, "{o:?}");
+    assert!(
+        o.checks
+            .iter()
+            .any(|c| c.detail.contains("proves rate limiting")),
+        "the reason must name the mechanism: {:?}",
+        o.checks
+    );
+    // 1 success + 1 Conflict: the target handles concurrency, so nothing is proven.
+    let conflicted: Vec<_> = [r(200), r(409)].into_iter().collect();
+    let o = redeem(&conflicted);
+    assert_eq!(o.verdict, Verdict::Inconclusive, "{o:?}");
+    assert_eq!(
+        o.max_fail_severity(),
+        None,
+        "a 409 must not be reported as a finding"
+    );
+    // The suppression must be weaker than the evidence: two concurrent successes
+    // on a single-use flow violate the invariant even when a third request was
+    // refused. Guarding this ordering explicitly, because an earlier draft of the
+    // fix put the refusal check first and quietly lost this finding.
+    let real: Vec<_> = [r(200), r(200), r(409)].into_iter().collect();
+    let o = redeem(&real);
+    assert_eq!(
+        (o.verdict, o.max_fail_severity()),
+        (Verdict::Fail, Some(Severity::High)),
+        "{o:?}"
+    );
+    let throttled_pair: Vec<_> = [r(200), r(200), r(503)].into_iter().collect();
+    assert_eq!(redeem(&throttled_pair).verdict, Verdict::Fail);
+    // A genuine rejection (4xx that is not throttling or conflict) still passes:
+    // that is a target that serialises duplicates, which is the clean answer.
+    let safe: Vec<_> = [r(200), r(400), r(422)].into_iter().collect();
+    assert_eq!(redeem(&safe).verdict, Verdict::Pass, "{safe:?}");
+    // And the operator sees a throttle even where another invariant decides.
+    let warned = redeem(&mixed);
+    assert!(
+        warned
+            .warnings
+            .iter()
+            .any(|w| w.contains("429/503") && w.contains("narrower")),
+        "a shed burst must be visible in the run: {:?}",
+        warned.warnings
+    );
+    let warned = redeem(&conflicted);
+    assert!(
+        warned.warnings.iter().any(|w| w.contains("409 Conflict")),
+        "{:?}",
+        warned.warnings
+    );
+}
+
 #[test]
 fn burst_oracle_fails_only_on_a_violated_invariant() {
     let r = |status: u16, body: &str| BurstResponse {
@@ -1234,6 +1472,7 @@ fn oast_callback_flags_confirmed_hit_and_inconclusive_when_unavailable() {
     c.probe_oracle = Some(crate::agent::types::ProbeOracle::OastCallback {
         placeholder: "__OAST_URL__".into(),
         wait_ms: 200,
+        skill: None,
     });
     let hit_ev = ProbeEvidence {
         oast_hit: true,
@@ -1269,6 +1508,167 @@ fn oast_callback_flags_confirmed_hit_and_inconclusive_when_unavailable() {
         out.checks
             .iter()
             .any(|k| k.code == "oast_callback" && k.verdict == Verdict::Inconclusive)
+    );
+
+    // The case that matters most and that no fixture could ever catch: the listener works fine, the
+    // token went out, and the wait simply elapsed — but the callback address we advertised
+    // (`127.0.0.1:port`) is not dialable *from a remote target*, so silence was guaranteed before the
+    // request was sent. This used to fall through to `Pass("no out-of-band callback received")`,
+    // clearing every blind SSRF on a non-local target. Local fixtures always get their callback, so
+    // `eval` was green while the behaviour was wrong.
+    let unreachable = ProbeEvidence {
+        oast_unreachable: Some(
+            "callback was advertised at `http://127.0.0.1:41234`, which `api.example.com` cannot \
+             reach: an outbound request from this target could not have been observed"
+                .into(),
+        ),
+        ..ProbeEvidence::default()
+    };
+    o.probe = Some(&unreachable);
+    let out = judge(&c, &o);
+    assert_eq!(
+        out.verdict,
+        Verdict::Inconclusive,
+        "unobservable was scored as absence of the defect"
+    );
+    let chk = out
+        .checks
+        .iter()
+        .find(|k| k.code == "oast_callback")
+        .expect("the oracle must speak for itself");
+    assert_ne!(out.verdict, Verdict::Pass);
+    assert!(
+        chk.detail.contains("cannot reach"),
+        "the reason must say which address could not be dialled: {}",
+        chk.detail
+    );
+}
+
+/// The grading split, pinned at the only place that can decide it: the judge. Identical evidence (a
+/// verified inbound callback) must grade differently because the *producers* prove different things,
+/// and the callback itself can never show whether content rode along.
+#[test]
+fn an_oob_hit_from_the_xxe_recipe_grades_high_while_every_other_producer_stays_critical() {
+    let hit_ev = ProbeEvidence {
+        oast_hit: true,
+        oast_detail: Some("GET /oast/abc from 127.0.0.1".into()),
+        ..ProbeEvidence::default()
+    };
+    let mut o = obs(200, "application/json", "{\"queued\":true}");
+    o.probe = Some(&hit_ev);
+
+    // 1. The XXE recipe's callback => the XXE-specific id, graded High, and the detail must say why.
+    let mut xxe = case("injection", "POST", "/api/feed/import");
+    xxe.probe_oracle = Some(crate::agent::types::ProbeOracle::OastCallback {
+        placeholder: "__OAST_URL__".into(),
+        wait_ms: 200,
+        skill: Some(XXE_SKILL_ID.into()),
+    });
+    let out = judge(&xxe, &o);
+    assert_eq!(out.verdict, Verdict::Fail);
+    let chk = out
+        .checks
+        .iter()
+        .find(|k| k.verdict == Verdict::Fail)
+        .expect("a verified callback must fail the case");
+    assert_eq!(
+        chk.code, "oast_xxe_oob",
+        "the XXE recipe's callback must report the class it can actually prove: {}",
+        chk.code
+    );
+    assert_eq!(
+        chk.severity,
+        Some(Severity::High),
+        "`oast_xxe_oob` is only High because the judge cannot see response content; a Critical here \
+         would repeat the inherited-severity bug this test exists to prevent"
+    );
+    assert!(
+        chk.detail.contains("response content not observable"),
+        "the finding must state the limit of its own evidence: {}",
+        chk.detail
+    );
+
+    // 2. Every non-XXE producer (carrier `None`: first-shot SSRF/RCE injections, whitebox, react)
+    //    is byte-identical to the old behaviour, Critical included.
+    let mut ssrf = case("injection", "POST", "/webhook");
+    ssrf.probe_oracle = Some(crate::agent::types::ProbeOracle::OastCallback {
+        placeholder: "__OAST_URL__".into(),
+        wait_ms: 200,
+        skill: None,
+    });
+    let out = judge(&ssrf, &o);
+    let chk = out
+        .checks
+        .iter()
+        .find(|k| k.verdict == Verdict::Fail)
+        .expect("a verified callback must fail the case");
+    assert_eq!(
+        chk.code, "oast_callback",
+        "an SSRF/RCE callback keeps the shared id; renaming it would silently change every \
+         consumer of `oast_callback`"
+    );
+    assert_eq!(chk.severity, Some(Severity::Critical));
+    assert_eq!(
+        chk.detail,
+        "out-of-band HTTP callback observed: GET /oast/abc from 127.0.0.1"
+    );
+
+    // 3. A *different* OOB recipe (deserialization) is not XXE either: the discriminator is the
+    //    skill, not the mere fact of an out-of-band oracle.
+    let mut deser = case("injection", "POST", "/api/feed/import");
+    deser.probe_oracle = Some(crate::agent::types::ProbeOracle::OastCallback {
+        placeholder: "__OAST_URL__".into(),
+        wait_ms: 200,
+        skill: Some("insecure-deserialization".into()),
+    });
+    let out = judge(&deser, &o);
+    assert!(
+        out.checks
+            .iter()
+            .any(|k| k.code == "oast_callback" && k.severity == Some(Severity::Critical)),
+        "only the XXE producer is regraded: {:?}",
+        out.checks
+    );
+
+    // 4. The four Inconclusive arms must not follow the XXE id, or `exploit::verify`'s
+    //    `oob_unavailable` (which looks for `oast_callback`) would stop seeing broken experiments.
+    let unavail = ProbeEvidence {
+        oast_unavailable: true,
+        ..ProbeEvidence::default()
+    };
+    o.probe = Some(&unavail);
+    let out = judge(&xxe, &o);
+    assert_eq!(out.verdict, Verdict::Inconclusive);
+    assert!(
+        out.checks
+            .iter()
+            .any(|k| k.code == "oast_callback" && k.verdict == Verdict::Inconclusive),
+        "an unavailable listener must still report under the shared id: {:?}",
+        out.checks
+    );
+}
+
+/// The carrier must be stamped by the code that builds the probe, not asserted by the judge. If
+/// `exploit/probe.rs` stops passing the skill id, the run silently regrades XXE back to Critical.
+#[test]
+fn the_xxe_recipe_stamps_its_skill_id_into_the_oob_oracle() {
+    let oracle = super::super::exploit::probe::OracleKind::Oob
+        .to_probe_oracle("payload", "http://127.0.0.1:9999/tok", XXE_SKILL_ID)
+        .expect("Oob has an oracle");
+    match oracle {
+        crate::agent::types::ProbeOracle::OastCallback { skill, .. } => {
+            assert_eq!(skill.as_deref(), Some(XXE_SKILL_ID));
+        }
+        other => panic!("expected an OAST oracle, got {other:?}"),
+    }
+    // And the recipe really is the one the judge special-cases; renaming the skill in the pack
+    // without touching the judge would silently undo the split.
+    let xxe_recipes = super::super::exploit::probe::recipes_for(XXE_SKILL_ID);
+    assert!(
+        xxe_recipes
+            .iter()
+            .any(|r| r.oracle == super::super::exploit::probe::OracleKind::Oob),
+        "`{XXE_SKILL_ID}` must still ship an OOB recipe for the `oast_xxe_oob` id to be reachable"
     );
 }
 
@@ -1325,4 +1725,782 @@ fn sensitive_path_and_config_body_recognizes_git_head_actuator_sql_and_vars() {
             "{p}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// Boolean differentials: a crash, a rejection or a tarpit must never be read as
+// injection evidence, in either direction.
+//
+// Where this comes from: every public NoSQL/SQL boolean scanner that got this
+// wrong, and one shape this repo's own judge produced. A Mongoose field typed
+// `String` rejects `{"$ne":null}` with `CastError: Cast to String failed for
+// value "{\"$ne\":null}"` and an HTTP 500. The type coercion refused the
+// document; nothing was injected. Burp's NoSQLiScanner counts `status_code` as
+// one of three "varying attributes", so that 500 is a High; NoSQLMap compares
+// byte-length deltas and calls it "Injection works!"; C4l1b4n's
+// `template_code != bypass_code` makes it a finding. sqlmap (`_isError()` ->
+// `return None`, `lib/techniques/nosql/inject.py:422-438`) and ZAP
+// (`MongoDbInjectionScanRule.java:224-228`, equal-status gate) both refuse to
+// reason about a pair with an error side, which is the rule implemented here.
+// ---------------------------------------------------------------------------
+
+/// One boolean-differential case; only the three snapshots decide the verdict below.
+fn bool_case() -> PlannedCase {
+    let mut c = case("injection", "GET", "/items");
+    c.title = "Blind operator differential via `search` on GET /items".into();
+    c.payload = Some(r#"{"search[$ne]":"readyhai-x"}"#.into());
+    c.probe_oracle = Some(crate::agent::types::ProbeOracle::BooleanDiff {
+        baseline_payload: r#"{"search":"readyhai-x"}"#.into(),
+        false_payload: r#"{"search[$eq]":"readyhai-x"}"#.into(),
+    });
+    c
+}
+
+fn snap(status: u16, body: &str) -> ProbeSnapshot {
+    ProbeSnapshot {
+        status,
+        body: body.to_string(),
+        latency_ms: 4,
+    }
+}
+
+const ROWS: &str =
+    "{\"items\":[{\"id\":1,\"title\":\"Widget Alpha\"},{\"id\":2,\"title\":\"Widget Beta\"}]}";
+const NONE: &str = "{\"items\":[]}";
+
+fn diff_probe(base: ProbeSnapshot, ctrl: ProbeSnapshot) -> ProbeEvidence {
+    ProbeEvidence {
+        baseline: Some(base),
+        control: Some(ctrl),
+        ..ProbeEvidence::default()
+    }
+}
+
+#[test]
+fn a_working_boolean_differential_still_fails_after_the_error_gate() {
+    // The gate must cost nothing: a real true/false toggle on a healthy baseline
+    // is exactly the case this whole oracle exists to catch.
+    let c = bool_case();
+    let probe = diff_probe(snap(200, ROWS), snap(200, NONE));
+    let mut o = obs(200, "application/json", ROWS);
+    o.probe = Some(&probe);
+    let r = judge(&c, &o);
+    assert_eq!(r.verdict, Verdict::Fail, "{:?}", r.checks);
+    assert!(
+        r.checks
+            .iter()
+            .any(|k| k.code == "blind_boolean_injection" && k.verdict == Verdict::Fail),
+        "a real operator toggle must still be reported as a differential failure: {:?}",
+        r.checks
+    );
+    assert!(
+        !r.checks
+            .iter()
+            .any(|k| k.code == "boolean_differential_unevaluated"),
+        "an evaluated probe must not also be reported as not evaluated: {:?}",
+        r.checks
+    );
+}
+
+#[test]
+fn a_500_on_one_side_of_the_pair_is_not_evidence_in_either_direction() {
+    // Mongoose `CastError` shape: the driver refused to coerce the operator doc.
+    // Before the gate the *false* side being a 500 made the pair "differ", which
+    // the judge reported as the most severe injection finding in the system.
+    for (label, base, probe_body, probe_status, ctrl) in [
+        (
+            "false side crashes (CastError)",
+            snap(200, ROWS),
+            ROWS,
+            200u16,
+            snap(
+                500,
+                "{\"name\":\"CastError\",\"message\":\"Cast to String failed for value \\\"{\\\"$ne\\\":null}\\\"\"}",
+            ),
+        ),
+        (
+            "probe itself crashes",
+            snap(200, ROWS),
+            "MongoError: unknown operator: $ne",
+            500u16,
+            snap(200, NONE),
+        ),
+        (
+            "baseline crashes, so there is nothing to compare against",
+            snap(500, "MongoNetworkError: connection refused"),
+            ROWS,
+            200u16,
+            snap(200, NONE),
+        ),
+        (
+            "one side is rate limited",
+            snap(200, ROWS),
+            ROWS,
+            200u16,
+            snap(429, "Too Many Requests: slow down"),
+        ),
+        (
+            "one side is blocked by a WAF page",
+            snap(200, ROWS),
+            ROWS,
+            200u16,
+            snap(403, "Request rejected by web application firewall"),
+        ),
+    ] {
+        let c = bool_case();
+        let probe = diff_probe(base, ctrl);
+        let mut o = obs(probe_status, "application/json", probe_body);
+        o.probe = Some(&probe);
+        let r = judge(&c, &o);
+        assert!(
+            !r.checks
+                .iter()
+                .any(|k| k.code == "blind_boolean_injection" && k.verdict == Verdict::Fail),
+            "{label}: an error/blocked side made the pair \"differ\" and the judge credited it \
+             as injection: {:?}",
+            r.checks
+        );
+        assert!(
+            !r.checks
+                .iter()
+                .any(|k| k.verdict == Verdict::Pass && k.code == "blind_boolean_injection"),
+            "{label}: must not be recorded as a passing differential either: {:?}",
+            r.checks
+        );
+        let unevaluated = r
+            .checks
+            .iter()
+            .filter(|k| k.code == "boolean_differential_unevaluated")
+            .collect::<Vec<_>>();
+        assert_eq!(
+            unevaluated.len(),
+            1,
+            "{label}: the report has to say exactly once that the differential was not measured: {:?}",
+            r.checks
+        );
+        if probe_status < 500 {
+            // Only when the crashing side is a *companion* reply may the case settle at
+            // Inconclusive. A 500 on the probe's own reply is separately and correctly a
+            // `server_error` failure, so that case must still fail - just not as injection.
+            assert_eq!(
+                r.verdict,
+                Verdict::Inconclusive,
+                "{label}: must be *not evaluated*, never a pass: {:?}",
+                r.checks
+            );
+        } else {
+            assert_eq!(r.verdict, Verdict::Fail, "{label}: {:?}", r.checks);
+            assert!(
+                r.checks
+                    .iter()
+                    .any(|k| k.code == "server_error" && k.verdict == Verdict::Fail),
+                "{label}: the crash is still a real server error, reported on its own merits: {:?}",
+                r.checks
+            );
+        }
+    }
+}
+
+#[test]
+fn a_driver_error_rendered_inside_a_200_page_does_not_become_the_false_side() {
+    // sqlmap keeps its `NOSQL_ERRORS` table as a *disqualifier*, never as proof
+    // (`_isError()` -> `return None`, inject.py:422-438). The case that makes that
+    // rule load-bearing rather than cosmetic: PHP-style handlers and permissive
+    // Express error middleware render `MongoDB\Driver\...` / `CastError` text into a
+    // page that is still HTTP 200. The pair then "differs" purely because one side
+    // printed a stack trace, which the un-gated judge reports as critical injection.
+    let c = bool_case();
+    let driver_trace = format!(
+        "Fatal error: Uncaught MongoDB\\Driver\\Operation\\Exception\\BulkWriteException: \
+         Cursor must return an array in /var/www/html/user_lookup.php:41 #0 \
+         /var/www/html/user_lookup.php(41): MongoDB\\Driver\\Query __construct #1 \
+         main(92): lookup({})",
+        "x".repeat(400)
+    );
+    let probe = diff_probe(snap(200, ROWS), snap(200, &driver_trace));
+    let mut o = obs(200, "application/json", ROWS);
+    o.probe = Some(&probe);
+    let r = judge(&c, &o);
+    assert_ne!(
+        r.verdict,
+        Verdict::Fail,
+        "a driver exception printed on the false side was scored as injection evidence"
+    );
+    assert_eq!(r.verdict, Verdict::Inconclusive, "{:?}", r.checks);
+    let k = r
+        .checks
+        .iter()
+        .find(|k| k.code == "boolean_differential_unevaluated")
+        .expect("must say the pair was excluded, not tested");
+    assert!(
+        k.detail.contains("false"),
+        "detail should name the side, got `{}`",
+        k.detail
+    );
+}
+
+#[test]
+fn the_error_side_gate_is_reported_once_per_code_and_not_double_counted() {
+    // Both the injection-specific check and the "not evaluated" disclosure must exist,
+    // but the *reason* has to name the actual side so an operator can act on it.
+    let c = bool_case();
+    let probe = diff_probe(
+        snap(200, ROWS),
+        snap(
+            500,
+            "MongoServerError: db.collection.find(): $in needs an array",
+        ),
+    );
+    let mut o = obs(200, "application/json", ROWS);
+    o.probe = Some(&probe);
+    let r = judge(&c, &o);
+    let k = r
+        .checks
+        .iter()
+        .find(|k| k.code == "boolean_differential_unevaluated")
+        .expect("gate must report");
+    assert!(
+        k.detail.contains("false") && k.detail.contains("500"),
+        "the detail must name which side failed and how it manifested, got `{}`",
+        k.detail
+    );
+    assert_eq!(
+        r.checks
+            .iter()
+            .filter(|k| k.code == "boolean_differential_unevaluated")
+            .count(),
+        1,
+        "{:?}",
+        r.checks
+    );
+}
+
+/// The judge's cacheable-session check, graded against the counter-fixtures this module's research
+/// produced. `obs()` carries no headers, so each case builds its own `Observation`.
+fn hdrs<'a>(
+    status: u16,
+    ct: &'a str,
+    body: &'a str,
+    headers: &'a [(String, String)],
+) -> Observation<'a> {
+    Observation {
+        status,
+        content_type: ct,
+        headers,
+        body,
+        sent_values: &[],
+        is_spa_shell: false,
+        authenticated: false,
+        https: true,
+        request_body: None,
+        origin: None,
+        latency_ms: 5,
+        probe: None,
+    }
+}
+
+fn hs(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+    pairs
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+}
+
+fn session_code(r: &OracleOutcome) -> Option<&OracleCheck> {
+    r.checks
+        .iter()
+        .find(|k| k.code == "cacheable_session_exposure")
+}
+
+#[test]
+fn a_cookie_setting_response_publicly_storable_fails_once() {
+    let mut c = case("boundary", "GET", "/account/settings");
+    c.expected_status = Some(200);
+    let h = hs(&[
+        ("cache-control", "public, max-age=600"),
+        ("set-cookie", "session=abc; Secure"),
+        ("content-type", "text/html"),
+    ]);
+    let r = judge(
+        &c,
+        &hdrs(
+            200,
+            "text/html",
+            "<html>the signed-in dashboard body</html>",
+            &h,
+        ),
+    );
+    let k = session_code(&r).unwrap_or_else(|| panic!("must fire: {:?}", r.checks));
+    assert_eq!(k.severity, Some(Severity::Medium));
+    assert_eq!(
+        r.checks
+            .iter()
+            .filter(|k| k.code == "cacheable_session_exposure")
+            .count(),
+        1,
+        "one finding per response, however many headers matched"
+    );
+    // Rides along as corroboration only; the `Silent` wording also proves a header-less CDN
+    // response is described honestly rather than being called uncached.
+    assert!(k.detail.contains("no cache header at all"), "{}", k.detail);
+}
+
+#[test]
+fn a_correctly_private_session_response_is_never_reported() {
+    // The single most common healthy shape. A check that reports this is the noise the audited
+    // toxicache-style tools produce (they ask only "is there a cache header / is there a cookie").
+    for raw in [
+        "private, no-store",
+        "private, max-age=0, must-revalidate",
+        "no-cache, no-store, max-age=0",
+    ] {
+        let mut c = case("boundary", "GET", "/account/settings");
+        c.expected_status = Some(200);
+        let h = hs(&[("cache-control", raw), ("set-cookie", "csrf=1; HttpOnly")]);
+        let r = judge(
+            &c,
+            &hdrs(
+                200,
+                "text/html",
+                "<html>the signed-in dashboard body</html>",
+                &h,
+            ),
+        );
+        assert!(
+            session_code(&r).is_none(),
+            "`{raw}` is correct practice, got {:?}",
+            r.checks
+        );
+    }
+}
+
+#[test]
+fn a_cacheable_static_asset_without_a_cookie_is_not_a_finding() {
+    let mut c = case("boundary", "GET", "/assets/app.js");
+    c.expected_status = Some(200);
+    let h = hs(&[("cache-control", "public, max-age=31536000, immutable")]);
+    let r = judge(
+        &c,
+        &hdrs(200, "application/javascript", "console.log(1)", &h),
+    );
+    assert!(
+        session_code(&r).is_none(),
+        "an immutable asset is exactly what a CDN is for: {:?}",
+        r.checks
+    );
+}
+
+#[test]
+fn max_age_zero_invites_nobody() {
+    // `max-age=0` is how a site says "revalidate every time". A rule that reads any `max-age` as a
+    // positive TTL flags every HTML page on the web, so this must stay silent.
+    let mut c = case("boundary", "GET", "/");
+    c.expected_status = Some(200);
+    let h = hs(&[("cache-control", "max-age=0"), ("set-cookie", "s=1")]);
+    let r = judge(
+        &c,
+        &hdrs(200, "text/html", "<html>a normal home page body</html>", &h),
+    );
+    assert!(session_code(&r).is_none(), "{:?}", r.checks);
+}
+
+#[test]
+fn cdn_prestige_headers_alone_do_not_create_the_finding() {
+    // F7: the fully dynamic Cloudflare/Varnish/Fastly front door. `canSeeCache`-style checks treat
+    // this as "cache visible"; a finding built on it would fire on every CDN-backed site.
+    let mut c = case("boundary", "GET", "/api/session");
+    c.expected_status = Some(200);
+    let h = hs(&[
+        ("server-timing", "cdn-cache;desc=Hit, edge;dur=42"),
+        ("x-served-by", "cache-lhr7346-LHR"),
+        ("via", "1.1 varnish"),
+        ("cf-ray", "8c1f0a4b9d-cdg"),
+        ("age", "10800"),
+        ("set-cookie", "sid=1"),
+    ]);
+    let r = judge(&c, &hdrs(200, "application/json", r#"{"user":"ana"}"#, &h));
+    assert!(
+        session_code(&r).is_none(),
+        "presence and a large Age must not substitute for a `Cache-Control` invitation: {:?}",
+        r.checks
+    );
+}
+
+#[test]
+fn a_hit_on_a_private_response_is_still_not_reported() {
+    // F1/F3 shape, the serve-stale case: `Age` far beyond `max-age` plus a HIT word on a response
+    // the origin explicitly keeps private. Healthy and high-traffic; poisoning-grade claims here are
+    // exactly what RFC 9111's stale-serving rules forbid.
+    let mut c = case("boundary", "GET", "/account/settings");
+    c.expected_status = Some(200);
+    let h = hs(&[
+        ("cf-cache-status", "STALE"),
+        ("age", "10800"),
+        (
+            "cache-control",
+            "private, max-age=3600, stale-while-revalidate=86400",
+        ),
+        ("set-cookie", "session=x"),
+    ]);
+    let r = judge(
+        &c,
+        &hdrs(
+            200,
+            "text/html",
+            "<html>the signed-in dashboard body</html>",
+            &h,
+        ),
+    );
+    assert!(session_code(&r).is_none(), "{:?}", r.checks);
+}
+
+#[test]
+fn the_corroboration_names_a_miss_as_a_miss() {
+    // When the finding does fire on a MISS, the detail must not imply the body was already served
+    // from the cache; the defect is that it *may* be, which is what a MISS on this response means.
+    let mut c = case("boundary", "GET", "/account/settings");
+    c.expected_status = Some(200);
+    let h = hs(&[
+        ("cache-control", "public, max-age=600"),
+        ("x-cache", "MISS from cloudfront"),
+        ("x-cache-hits", "0"),
+        ("set-cookie", "session=x"),
+    ]);
+    let r = judge(
+        &c,
+        &hdrs(
+            200,
+            "text/html",
+            "<html>the signed-in dashboard body</html>",
+            &h,
+        ),
+    );
+    let k = session_code(&r).expect("must fire");
+    assert!(k.detail.contains("MISS for this response"), "{}", k.detail);
+    assert!(!k.detail.contains("already served"), "{}", k.detail);
+}
+
+#[test]
+fn an_error_page_setting_a_cookie_is_not_reported() {
+    // F5: 4xx/5xx bodies with `x-cache: Error from cloudfront` are a whole template family's FP
+    // source. A denial page is not a per-user representation being shared.
+    let c = case("negative", "GET", "/admin");
+    let h = hs(&[
+        ("cache-control", "public, max-age=60"),
+        ("set-cookie", "visit=1"),
+    ]);
+    let r = judge(&c, &hdrs(403, "text/html", "<html>forbidden</html>", &h));
+    assert!(session_code(&r).is_none(), "{:?}", r.checks);
+}
+
+// ---------------------------------------------------------------------------
+// Ghostcat (CVE-2020-1938): the AJP include differential truth table.
+//
+// The legs are built by hand here so each arm of `ghostcat_check`'s rule list is exercised by
+// exactly one case. `body_sha256` is only ever compared for equality, so the fixtures below use
+// opaque markers instead of real digests; `first_bytes` carries the descriptor shape because
+// that is what `protected_descriptor` reads. Semantics match the measured product behaviour in
+// `G13-AJP-EVIDENCE.md`: a real `web.xml` on the include leg, an ordinary non-XML home page on
+// the attribute-free legs, HTTP 403 for a refused attribute (9.0.31 default policy), and a 500
+// for a traversal that normalizes to null.
+// ---------------------------------------------------------------------------
+
+/// The shape a real `web.xml` has on the wire: XML prolog + `web-app` root.
+const AJP_XML: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<web-app version=\"3.1\">";
+/// The shape the stock home page has: HTML, so it cannot satisfy `protected_descriptor`.
+const AJP_HTML: &str = "<!DOCTYPE html><html><head><title>home</title></head>";
+
+fn ajp_leg(status: u16, body: &str, sha: &str) -> crate::agent::exec::ajp::AjpLeg {
+    crate::agent::exec::ajp::AjpLeg {
+        transport: None,
+        status,
+        body_len: body.len(),
+        body_sha256: sha.into(),
+        first_bytes: body.into(),
+    }
+}
+
+fn ghostcat_case() -> PlannedCase {
+    let mut c = case("authz", "GET", "/index.jsp");
+    c.probe_oracle = Some(crate::agent::types::ProbeOracle::GhostcatDifferential {
+        probe_path: "/WEB-INF/web.xml".into(),
+        port: 8009,
+    });
+    c
+}
+
+/// Judges one fully-populated differential and returns the ghostcat check.
+fn ghostcat_verdict(
+    baseline: Option<crate::agent::exec::ajp::AjpLeg>,
+    control: Option<crate::agent::exec::ajp::AjpLeg>,
+    primary: Option<crate::agent::exec::ajp::AjpLeg>,
+) -> OracleCheck {
+    let ev = ProbeEvidence {
+        ghostcat: Some(crate::agent::exec::ajp::AjpEvidence {
+            baseline,
+            control,
+            primary,
+        }),
+        ..ProbeEvidence::default()
+    };
+    let mut o = obs(404, "text/html", "");
+    o.probe = Some(&ev);
+    let out = judge(&ghostcat_case(), &o);
+    out.checks
+        .into_iter()
+        .find(|k| k.code == "ajp_include_file_read")
+        .expect("the ghostcat arm must always emit its check")
+}
+
+#[test]
+fn ghostcat_fails_only_on_the_measured_differential() {
+    // Rule 6: attribute-free baseline 2xx (home page), include-of-self control 2xx (same page),
+    // include of /WEB-INF/web.xml 2xx with descriptor bytes that are not the baseline's.
+    // Measured on the product: control 200/11196B, primary 200/1227B, baseline 200.
+    let k = ghostcat_verdict(
+        Some(ajp_leg(200, AJP_HTML, "sha-home")),
+        Some(ajp_leg(200, AJP_HTML, "sha-home")),
+        Some(ajp_leg(200, AJP_XML, "sha-webxml")),
+    );
+    assert_eq!(k.verdict, Verdict::Fail, "{}", k.detail);
+    assert_eq!(
+        k.severity,
+        Some(crate::agent::oracle::Severity::High),
+        "High, not Critical: the leak is webapp-local ({} )",
+        k.detail
+    );
+    // The detail must quote the *measured* numbers, not restated placeholders.
+    for ph in ["{p}", "{s}", "{l}", "{b}", "{c}"] {
+        assert!(
+            !k.detail.contains(ph),
+            "unformatted placeholder {ph:?}: {}",
+            k.detail
+        );
+    }
+    assert!(k.detail.contains("/WEB-INF/web.xml"), "{}", k.detail);
+    assert!(
+        k.detail.contains("1227B") || k.detail.contains(&format!("{}B", AJP_XML.len())),
+        "{}",
+        k.detail
+    );
+}
+
+#[test]
+fn ghostcat_passes_only_when_the_include_was_observably_performed() {
+    // Rule 10, the clean side: 2xx, ordinary content, bytes different from the baseline. The
+    // fixture's patched mode answers the include with its own page plus a marker, which is the
+    // only honest shape for "the container performed the include and returned nothing".
+    let k = ghostcat_verdict(
+        Some(ajp_leg(200, AJP_HTML, "sha-home")),
+        Some(ajp_leg(200, AJP_HTML, "sha-home")),
+        Some(ajp_leg(
+            200,
+            "<!DOCTYPE html><html>served</html>",
+            "sha-served",
+        )),
+    );
+    assert_eq!(k.verdict, Verdict::Pass, "{}", k.detail);
+    assert!(
+        !k.detail.contains('{'),
+        "unformatted placeholder: {}",
+        k.detail
+    );
+}
+
+#[test]
+fn a_missing_leg_is_never_a_clean_result() {
+    // Rule 1, and R3: a refused connection (closed connector = the stock patched default), a
+    // budget refusal, or an unparsed reply must give Inconclusive naming the leg.
+    for (name, legs) in [
+        (
+            "baseline absent",
+            (
+                None,
+                Some(ajp_leg(200, AJP_HTML, "h")),
+                Some(ajp_leg(200, AJP_XML, "x")),
+            ),
+        ),
+        (
+            "control absent",
+            (
+                Some(ajp_leg(200, AJP_HTML, "h")),
+                None,
+                Some(ajp_leg(200, AJP_XML, "x")),
+            ),
+        ),
+        (
+            "primary absent",
+            (
+                Some(ajp_leg(200, AJP_HTML, "h")),
+                Some(ajp_leg(200, AJP_HTML, "h")),
+                None,
+            ),
+        ),
+    ] {
+        let k = ghostcat_verdict(legs.0, legs.1, legs.2);
+        assert_eq!(k.verdict, Verdict::Inconclusive, "{name}: {}", k.detail);
+        assert!(
+            k.detail.contains("not a clean result"),
+            "{name}: {}",
+            k.detail
+        );
+    }
+    // A leg that recorded a refusal note (not None) is also a missing leg: `transport` carries
+    // why. `connect refused` is the closed-connector reading.
+    let refused = crate::agent::exec::ajp::AjpLeg {
+        transport: Some("connect refused: Connection refused (os error 111)".into()),
+        ..Default::default()
+    };
+    let k = ghostcat_verdict(
+        Some(ajp_leg(200, AJP_HTML, "h")),
+        Some(refused.clone()),
+        Some(refused),
+    );
+    assert_eq!(k.verdict, Verdict::Inconclusive, "{}", k.detail);
+    assert!(k.detail.contains("did not answer"), "{}", k.detail);
+}
+
+#[test]
+fn wholesale_403_on_every_leg_is_patch_status_not_clean() {
+    // Rule 2: AjpSecret or a closed attribute policy. Must not be a Pass: it says nothing about
+    // whether the include would have leaked.
+    let k = ghostcat_verdict(
+        Some(ajp_leg(403, AJP_HTML, "a")),
+        Some(ajp_leg(403, AJP_HTML, "b")),
+        Some(ajp_leg(403, AJP_HTML, "c")),
+    );
+    assert_eq!(k.verdict, Verdict::Inconclusive, "{}", k.detail);
+    assert!(k.detail.contains("not a 'clean' claim"), "{}", k.detail);
+}
+
+#[test]
+fn open_but_patched_connector_is_inconclusive_not_pass() {
+    // Rule 3, measured on Tomcat 9.0.31 defaults: the bare forward answers 200 while the
+    // include attribute is refused 403 by the ordered allowedRequestAttributesPattern.
+    let k = ghostcat_verdict(
+        Some(ajp_leg(200, AJP_HTML, "sha-home")),
+        Some(ajp_leg(200, AJP_HTML, "sha-home")),
+        Some(ajp_leg(403, AJP_HTML, "sha-403")),
+    );
+    assert_eq!(k.verdict, Verdict::Inconclusive, "{}", k.detail);
+    assert!(k.detail.contains("open while patched"), "{}", k.detail);
+    assert!(k.detail.contains("/WEB-INF/web.xml"), "{}", k.detail);
+    assert!(!k.detail.contains("{p}"), "{}", k.detail);
+}
+
+#[test]
+fn a_leaking_self_include_makes_the_delta_unattributable() {
+    // Rule 4: if including the served path itself already returns descriptor bytes the
+    // attribute-free baseline did not, the leak is not attributable to the probe path.
+    let k = ghostcat_verdict(
+        Some(ajp_leg(200, AJP_HTML, "sha-home")),
+        Some(ajp_leg(200, AJP_XML, "sha-webxml")),
+        Some(ajp_leg(200, AJP_XML, "sha-webxml-2")),
+    );
+    assert_eq!(k.verdict, Verdict::Inconclusive, "{}", k.detail);
+    assert!(
+        k.detail.contains("regardless of the include path"),
+        "{}",
+        k.detail
+    );
+}
+
+#[test]
+fn an_unclean_baseline_leaves_nothing_to_diff_against() {
+    // Rule 5: a baseline that is itself descriptor-shaped, or that did not answer 2xx, removes
+    // the clean comparison the finding depends on.
+    let k = ghostcat_verdict(
+        Some(ajp_leg(200, AJP_XML, "sha-webxml")),
+        Some(ajp_leg(200, AJP_HTML, "h")),
+        Some(ajp_leg(200, AJP_XML, "x")),
+    );
+    assert_eq!(k.verdict, Verdict::Inconclusive, "{}", k.detail);
+    let k2 = ghostcat_verdict(
+        Some(ajp_leg(503, AJP_HTML, "h")),
+        Some(ajp_leg(200, AJP_HTML, "h")),
+        Some(ajp_leg(200, AJP_XML, "x")),
+    );
+    assert_eq!(k2.verdict, Verdict::Inconclusive, "{}", k2.detail);
+}
+
+#[test]
+fn an_error_on_the_include_leg_is_never_read_as_clean() {
+    // Rule 8, doctrine R3. Measured shapes: a traversal past WEB-INF answers HTTP 500 with
+    // "The resource path [...] has been normalized to [null]" (§5/§6 of the evidence file).
+    // Non-2xx + no descriptor bytes must be Inconclusive, not Pass.
+    for status in [500u16, 400, 404, 401, 429] {
+        let k = ghostcat_verdict(
+            Some(ajp_leg(200, AJP_HTML, "sha-home")),
+            Some(ajp_leg(200, AJP_HTML, "sha-home")),
+            Some(ajp_leg(
+                status,
+                "The resource path [/WEB-INF/../../etc/passwd] has been normalized to [null]",
+                "sha-null",
+            )),
+        );
+        assert_eq!(
+            k.verdict,
+            Verdict::Inconclusive,
+            "HTTP {status}: {}",
+            k.detail
+        );
+        assert!(
+            k.detail.contains("not a clean result"),
+            "HTTP {status}: {}",
+            k.detail
+        );
+        assert!(!k.detail.contains("{s}"), "HTTP {status}: {}", k.detail);
+    }
+}
+
+#[test]
+fn a_2xx_include_identical_to_the_baseline_proves_nothing() {
+    // Rule 9: "attribute refused" and "include served nothing" look the same here, so the clean
+    // claim would be unsupported.
+    let k = ghostcat_verdict(
+        Some(ajp_leg(200, AJP_HTML, "sha-home")),
+        Some(ajp_leg(200, AJP_HTML, "sha-home")),
+        Some(ajp_leg(200, AJP_HTML, "sha-home")),
+    );
+    assert_eq!(k.verdict, Verdict::Inconclusive, "{}", k.detail);
+    assert!(k.detail.contains("no observable effect"), "{}", k.detail);
+}
+
+#[test]
+fn descriptor_shaped_bytes_with_an_error_status_are_unconfirmed() {
+    // Rule 7.
+    let k = ghostcat_verdict(
+        Some(ajp_leg(200, AJP_HTML, "sha-home")),
+        Some(ajp_leg(200, AJP_HTML, "sha-home")),
+        Some(ajp_leg(500, AJP_XML, "sha-weird")),
+    );
+    assert_eq!(k.verdict, Verdict::Inconclusive, "{}", k.detail);
+    assert!(k.detail.contains("not 2xx"), "{}", k.detail);
+    // Descriptor-shaped bytes arriving with a 2xx status but the baseline's own digest cannot
+    // be attributed either: it is reported unconfirmed, never as a read.
+    let k2 = ghostcat_verdict(
+        Some(ajp_leg(200, AJP_HTML, "sha-home")),
+        Some(ajp_leg(200, AJP_HTML, "sha-home")),
+        Some(ajp_leg(200, AJP_XML, "sha-home")),
+    );
+    assert_eq!(k2.verdict, Verdict::Inconclusive, "{}", k2.detail);
+    assert!(k2.detail.contains("unconfirmed"), "{}", k2.detail);
+}
+
+#[test]
+fn no_legs_at_all_is_not_evaluated() {
+    let mut o = obs(404, "text/html", "");
+    let ev = ProbeEvidence::default();
+    o.probe = Some(&ev);
+    let out = judge(&ghostcat_case(), &o);
+    let k = out
+        .checks
+        .iter()
+        .find(|k| k.code == "ajp_include_file_read")
+        .expect("check present");
+    assert_eq!(k.verdict, Verdict::Inconclusive);
+    assert!(k.detail.contains("no recorded legs"), "{}", k.detail);
+    // And the byte-equality requirement: it is what stops a same-length-but-different body
+    // being read as identical, and identical bytes being read as a leak.
+    assert_ne!(AJP_HTML.len(), AJP_XML.len());
 }

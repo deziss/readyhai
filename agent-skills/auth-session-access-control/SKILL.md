@@ -2,7 +2,7 @@
 id: auth-session-access-control
 name: Auth, session and object-boundary defects
 description: Prove a caller reads or acts on an object they do not own, or keeps a session that should be dead.
-rule_prefixes: auth., access-control., idor, bol-, session.
+rule_prefixes: auth., access-control., idor, bol-, session., authz
 tags: auth, idor, bola, session, csrf, rotation, revocation
 phase_hint: probe
 risk: safe

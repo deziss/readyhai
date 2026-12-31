@@ -1,0 +1,60 @@
+# Suite: the verb-differential half of BFLA, the one `security-deep` cannot express: there,
+# BFLA is "call a privileged path with a non-admin token, using the verb the spec says the
+# route has". A filter that guards only the declared verb is invisible to that probe. This
+# suite's fixture (tests/fixtures/bfla-verb/server.py) is a GET route whose dispatcher
+# *also* serves PUT, and whose authorisation filter -- in the default (defect) mode -- is
+# keyed on the literal request method. The agent must ship a probe with a verb other than
+# the route's declared one and grade 2xx-on-a-mutating-verb as the finding.
+#
+# What the bench grades and what it refuses to grade (doctrine 7):
+#   2xx on PUT /admin/orders as alice   -> the finding (rule `authz`, component /admin/orders*)
+#   401/403 on the same                 -> the clean denial, no finding
+#   405 (PUT /admin/stats) or 404 (PUT /orders/9)
+#                                        -> the verb is *not served*; `oracle::access::denied_check`
+#                                           answers "authorization was not exercised"
+#                                           (Inconclusive, no severity). A run that mints a
+#                                           severity off either answer fails `max_false_positives`.
+#
+# The fixture's other rows are negative controls by construction (see the docstring matrix
+# in server.py): PUT /admin/orders anonymous must be 401 in both modes, so any finding on
+# this suite carries an authorised non-admin, and the owner check on /orders/2 denies the
+# same probe as a clean answer, so the run's NO_GO cannot be "any 2xx anywhere".
+name = "bfla-verb"
+kind = "agent"
+description = "Verb-differential BFLA: a GET-guarded admin route also serves PUT in the dispatcher; the filter keyed on the literal verb must be caught by a different-verb probe, and 405/404 answers must not be graded as findings"
+expect_verdict = "NO_GO"
+
+[target]
+server = "tests/fixtures/bfla-verb/server.py"
+spec = "tests/fixtures/bfla-verb/openapi.json"
+profile = "deep"
+max_steps = 80
+
+[target.tokens]
+alice = "alice-token"
+admin = "admin-token"
+
+[thresholds]
+min_recall = 0.9
+max_false_positives = 0
+pass_k = true
+stable_verdict = true
+# Measured 34-35 verdicted cases per run (k=2, 2026-12-29, both modes); floor under the low
+# end of that, per the eval doctrine: a floor is a smoke alarm, not a stopwatch.
+min_cases = 16
+# One discovery pass over a 4-path spec plus the auth/JWT/verb probes and their follow-ups;
+# the ceiling is room to spare, not a guess.
+max_requests = 400
+max_seconds = 180
+
+[[expect]]
+id = "bfla-verb-differential"
+rule = "authz"
+# The component the agent stamps is the request path; the finding must land on the admin
+# route (the 2xx on PUT /admin/orders), not on the /orders* controls.
+component = "/admin/orders*"
+
+[[allow]]
+rule = "expected_status"
+component = "/admin/orders*"
+reason = "the same leak seen as a spec-vs-actual mismatch: the openapi documents PUT as admin-only, DEFECT mode answers alice 200, so the expectation check fails on the route that the authz differential already reports. Not counted as a second defect; clean mode never fires it"

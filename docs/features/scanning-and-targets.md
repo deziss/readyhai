@@ -123,10 +123,22 @@ container host. ReadyHai parses Python, JS/TS, Go and PHP with Tree-sitter and p
 taint tracking (source → up to three hops → sink) plus auth-guard consistency checks against
 sibling routes.
 
-Rule ids: `security.taint.sql_injection`, `security.taint.command_exec`, `security.taint.ssrf`,
-`security.taint.path_traversal`, `security.taint.ssti` (High) and `security.auth.missing_guard`
-(Medium, a sibling route missing a decorator/middleware its neighbours all have). Parsing is
-in-memory — target code is never executed — bounded to 2,500 source files and 1 MiB per file, and
+Rule ids: twenty sink kinds — `security.taint.sql_injection`, `.command_exec`, `.ssrf`,
+`.path_traversal`, `.ssti`, `.xss`, `.open_redirect`, `.header_injection`, `.ldap_injection`,
+`.xpath_injection`, `.nosql_injection`, `.deserialization`, `.code_evaluation`, `.log_injection`,
+`.mass_assignment`, plus `security.config.xxe`, `.insecure_random`, `.jwt_alg_none`,
+`.cors_wildcard_credentials` and `security.pattern.read_modify_write` — and
+`security.auth.missing_guard` (Medium, a sibling route missing a decorator/middleware its
+neighbours all have). The taxonomy is `SinkKind::ALL`: a kind exists only because a real matcher
+fires on real code for it, and a run states which kinds it searched for and found nothing for, so
+"no sinks" is a measured negative rather than an absence of looking. Fifteen of the twenty also
+choose *which* dynamic probe is sent against the live target; the other five are static-only
+evidence and say why no probe would mean anything. Sink evidence then ranks the routes that get a
+probe — by the strongest *probeable* sink, so a Critical-but-unmeasurable finding (XXE,
+deserialisation) cannot take the slot of a directly-parameterised SQLi — and only probeable evidence
+is charged to the probe budget, so a pile of unprobeable findings cannot starve the routes behind it.
+Static-only findings keep the full report regardless of any budget. Anything a cap refuses is named
+in the run notes. Parsing is in-memory — target code is never executed — bounded to 2,500 source files and 1 MiB per file, and
 secret-denylisted paths are skipped.
 
 `tool.opengrep` (`standard`) adds Opengrep intra-file static taint analysis (`--taint-intrafile`)

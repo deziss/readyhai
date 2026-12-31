@@ -1523,11 +1523,42 @@ fn standard_keeps_every_baseline_case_and_puts_the_changed_ones_first() {
         out.cases[..mine.len()]
             .iter()
             .all(|c| !c.changed_ops.is_empty()),
-        "the changed operations' cases lead the plan"
+        "the changed operations' cases lead the plan; head={:?}",
+        out.cases[..mine.len()]
+            .iter()
+            .map(|c| (c.title.as_str(), c.component.as_str(), c.changed_ops.len()))
+            .collect::<Vec<_>>()
     );
-    // nothing the profile planned is lost
+    // A changeset reorders the plan; it must not *silently* delete from it. Both plans here were
+    // themselves cut to the profile cap, so a case can genuinely disappear -- what is forbidden is
+    // disappearing without saying so. So: every case present without a changeset is either still
+    // planned, or the cap note names the class it dropped. "We did not test that" has to remain a
+    // statement the report can make, not an inference the reader has to guess at.
     let keys: HashSet<String> = out.cases.iter().map(key_of).collect();
-    assert!(before.cases.iter().all(|c| keys.contains(&key_of(c))));
+    let lost: Vec<String> = before
+        .cases
+        .iter()
+        .map(key_of)
+        .filter(|k| !keys.contains(k))
+        .collect();
+    let cap_note = out
+        .notes
+        .iter()
+        .find(|n| n.starts_with("plan cap:"))
+        .cloned()
+        .unwrap_or_default();
+    if !lost.is_empty() {
+        assert!(
+            !cap_note.is_empty(),
+            "{lost:?} were planned without a changeset and are gone, and the plan says nothing \
+             about a cap: {:?}",
+            out.notes
+        );
+        // The note has to name *what* was dropped, not merely that something was: "2 boundary"
+        // tells an operator which angle to re-enable by raising the profile.
+        assert!(cap_note.contains("dropped"), "{cap_note}");
+        assert!(cap_note.contains("case(s)"), "{cap_note}");
+    }
     // and only its own operation tags a case
     for c in &mine {
         assert!(
@@ -1859,8 +1890,12 @@ fn an_spa_shell_only_discovery_plans_no_input_case_and_says_why() {
     // the rows are kept first when the plan is cut
     let key = plan_order(false);
     let r = rows[0];
+    // `.2` is `case_priority`'s class: the 4-tuple is (tier, changed-first, class, risk), and the
+    // changed-first element exists so a *changed* case outranks an unchanged injection case that
+    // shares its tier. A ledger row is unchanged, so that element is 1 here -- the assertion is
+    // about the class, which must still be 0.
     assert_eq!(
-        key(r).1,
+        key(r).2,
         0,
         "a ledger row is never the first thing a cut drops"
     );
@@ -2811,5 +2846,120 @@ fn intel_hints_with_no_findings_leave_the_plan_byte_identical() {
             .notes
             .iter()
             .any(|n| n.contains("project intelligence:"))
+    );
+}
+
+#[test]
+fn a_plan_cap_note_distinguishes_slack_from_lost_coverage() {
+    // The sentence an operator reads when a plan was cut. It has to allow no misreading: a dropped
+    // attack-data row or newly shipped probe is breadth that had not been bench-validated yet,
+    // while anything else that vanished is coverage the tool normally has -- and the three must not
+    // be collapsible. Otherwise shipping a new class reads as a free win, and losing a shipped
+    // probe reads as "we just shipped more payloads than would fit".
+    //
+    // `plan_cap_note` takes the plan already sorted in cut order, so the cut tail is its last
+    // `dropped` elements; each case below is built so the tail holds exactly the kind under test.
+    use crate::agent::attacks::injection::{NEW_CLASS_CASE_SOURCE, PACK_CASE_SOURCE};
+    let mk = |technique: &str, source: Option<&str>| {
+        let mut c = crate::agent::fixtures::planned("TC-X", technique, "GET", "/api/q");
+        c.source = source.map(|s| s.to_string());
+        c
+    };
+    let cov = || mk("authz", None);
+    let pack = || mk("injection", Some(PACK_CASE_SOURCE));
+    let new_ = || mk("injection", Some(NEW_CLASS_CASE_SOURCE));
+
+    let both = plan_cap_note(&[cov(), pack(), new_()], 2, "Standard");
+    // 3 cases, 2 dropped -> the stated limit is the 1 that survived: arithmetic, not a number
+    // copied out of a doc comment.
+    assert!(
+        both.contains("2 case(s) dropped") && both.contains("1-case limit"),
+        "{both}"
+    );
+    assert!(both.contains("2 injection"), "{both}");
+    assert!(
+        both.contains("1 attack-data payload") && both.contains("1 newly shipped probe"),
+        "both kinds of slack must be named, or one hides the other: {both}"
+    );
+
+    // Each kind alone must not borrow the other's wording -- they are different things for an
+    // operator to fix (raise the profile / trim the pack, versus the new check missing its run).
+    let new_only = plan_cap_note(&[cov(), pack(), new_()], 1, "standard");
+    assert!(
+        new_only.contains("1 newly shipped probe") && !new_only.contains("attack-data"),
+        "{new_only}"
+    );
+    let pack_only = plan_cap_note(&[cov(), new_(), pack()], 1, "standard");
+    assert!(
+        pack_only.contains("1 attack-data payload") && !pack_only.contains("newly shipped"),
+        "{pack_only}"
+    );
+
+    // A cut whose tail is a *shipped, benchmarked* probe says nothing about slack at all. An empty
+    // "of them:" clause there would be the lie that matters: coverage the tool normally has,
+    // reported as though it were merely spare payload breadth.
+    let coverage = plan_cap_note(&[pack(), cov()], 1, "deep");
+    assert!(
+        !coverage.contains("of them:"),
+        "a dropped shipped probe must not be reported as slack: {coverage}"
+    );
+    assert!(
+        coverage.contains("1 authz") && coverage.contains("1-case limit"),
+        "{coverage}"
+    );
+}
+
+/// The demotion is the whole point of the tag, so it is pinned where the cut is computed. A
+/// BFLA mutating-verb probe that this build just started shipping must sort strictly *below* an
+/// untagged business-logic case under `plan_order` with nothing to prioritise (`any_priority`
+/// false) -- that is the only ordering under which a Deep plan's 100-case cap spends its cut on
+/// the new axis instead of on the graded case. Measured reason: untagged, exactly this ordering
+/// was inverted and `security-deep` lost `business-logic-negative-qty` (recall 1.00 -> 0.917).
+///
+/// Built from the real emitter and a case shaped like the one that was lost (`boundary`,
+/// `source = "openapi"`), not from hand-tagged fixtures, so the emitter -> `plan_order` chain is
+/// what is under test.
+#[test]
+fn a_tagged_bfla_verb_probe_is_cut_before_an_untagged_business_logic_case() {
+    use crate::agent::attacks::auth::plan_auth_attacks;
+    use crate::agent::attacks::injection::NEW_CLASS_CASE_SOURCE;
+    use crate::agent::unvalidated_breadth;
+
+    let mut d = Discovery::default();
+    d.routes.push(route("/admin/users", 403));
+    let creds = Credentials::default().with("alice", "alice-token");
+    let verb = plan_auth_attacks(&d, &creds, Depth::Deep)
+        .into_iter()
+        .find(|c| c.title.starts_with("BFLA verb differential"))
+        .expect("a privileged route gets the mutating-verb differential at Deep");
+    assert_eq!(verb.source.as_deref(), Some(NEW_CLASS_CASE_SOURCE));
+
+    // The shape of the case that used to be evicted: an untagged, non-authz business-logic probe.
+    let mut logic = crate::agent::fixtures::planned("TC-BL", "boundary", "POST", "/api/checkout");
+    logic.source = Some("openapi".to_string());
+
+    assert_eq!(
+        unvalidated_breadth(&verb).map(|s| s.to_string()),
+        Some(crate::agent::types::planning::NEW_CLASS_BREADTH.to_string()),
+        "the verb probe must be counted as newly shipped breadth wherever the cut is reported"
+    );
+    assert_eq!(unvalidated_breadth(&logic), None);
+
+    let key = plan_order(false);
+    assert!(
+        key(&logic) < key(&verb),
+        "business-logic {:?} must outrank verb-probe {:?} in the cut order",
+        key(&logic),
+        key(&verb)
+    );
+    // And the cut itself: sorted by the key, the graded case survives a 1-case limit.
+    let mut plan = vec![verb.clone(), logic.clone()];
+    plan.sort_by_key(|c| key(c));
+    assert_eq!(plan[0].component, "/api/checkout");
+    assert_eq!(plan[1].component, verb.component);
+    let note = plan_cap_note(&plan, 1, "Deep");
+    assert!(
+        note.contains("1 newly shipped probe"),
+        "the dropped verb probe must be reported as slack, not as lost coverage: {note}"
     );
 }

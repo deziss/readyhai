@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use tree_sitter::Node;
 
 use super::ast::{is_dynamic_expr, looks_like_guard_name, node_text, unquote, walk_nodes};
-use super::classify::classify_sink;
+use super::classify::{classify_sink, classify_sink_node};
 use super::types::{FunctionInfo, RawEndpoint, SinkHit};
 
 pub fn analyze_go(
@@ -34,6 +34,73 @@ pub fn analyze_go(
         {
             fns.push(fi);
         }
+    }
+
+    // Package-level code (var initializers, `mux.Use(cors.AllowAll())`, `http.Handle`) configures
+    // the service. Reporting its sinks under `<top>` keeps them visible instead of silently
+    // dropped, which would otherwise read as "no sinks found".
+    let mut top_dynamic: BTreeSet<String> = BTreeSet::new();
+    let mut top_calls = Vec::new();
+    let mut top_sinks = Vec::new();
+    walk_nodes(root, &mut |n| {
+        if matches!(
+            n.kind(),
+            "function_declaration" | "method_declaration" | "func_literal"
+        ) {
+            return false;
+        }
+        if n.kind() == "const_declaration" || n.kind() == "var_declaration" {
+            let txt = node_text(n, src).to_ascii_lowercase();
+            for kw in ["math/rand", "insecureskipverfy", "insecureskipverify"] {
+                if txt.contains(kw) {
+                    top_dynamic.insert(format!("<pkg:{kw}>"));
+                }
+            }
+        }
+        if n.kind() == "call_expression"
+            && let Some(func) = n.child_by_field_name("function")
+        {
+            let callee = node_text(func, src).trim().to_string();
+            top_calls.push(callee.clone());
+            let mut arg_list: Vec<Node<'_>> = Vec::new();
+            if let Some(an) = n.child_by_field_name("arguments") {
+                let mut ac = an.walk();
+                for c in an.named_children(&mut ac) {
+                    if c.kind() != "comment" {
+                        arg_list.push(c);
+                    }
+                }
+            }
+            if let Some(kind) = classify_sink(&callee, &arg_list, src, &top_dynamic) {
+                top_sinks.push(SinkHit {
+                    kind,
+                    file: rel.to_string(),
+                    line: n.start_position().row as u32 + 1,
+                    callee: callee.clone(),
+                    via_fn: "<top>".into(),
+                });
+            }
+        }
+        if let Some((kind, callee_txt)) = classify_sink_node(n, src, &top_dynamic) {
+            top_sinks.push(SinkHit {
+                kind,
+                file: rel.to_string(),
+                line: n.start_position().row as u32 + 1,
+                callee: callee_txt,
+                via_fn: "<top>".into(),
+            });
+        }
+        true
+    });
+    if !top_sinks.is_empty() {
+        fns.push(FunctionInfo {
+            file: rel.to_string(),
+            name: "<top>".into(),
+            line: 1,
+            params: vec![],
+            calls: top_calls,
+            sinks: top_sinks,
+        });
     }
 }
 
@@ -137,6 +204,17 @@ pub fn inspect_go_fn(
                     });
                 }
             }
+        }
+        // Assignment-, echo- and write-shaped sinks have no callee name to match on, so
+        // every node the walker visits gets this second look.
+        if let Some((kind, callee_txt)) = classify_sink_node(n, src, &dynamic_vars) {
+            sinks.push(SinkHit {
+                kind,
+                file: rel.to_string(),
+                line: n.start_position().row as u32 + 1,
+                callee: callee_txt,
+                via_fn: name.clone(),
+            });
         }
         true
     });

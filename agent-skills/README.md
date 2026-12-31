@@ -54,6 +54,31 @@ Everything below the front matter is the skill body, injected verbatim into the 
 prompt. Keep it tight: the body is deliberately small — it is loaded per worker, on every loop
 iteration, and a wall of text makes a model *worse* at the probes that matter.
 
+## Routing: a playbook is not capability
+
+Routing decides *which* playbook a hypothesis is tested under. `SkillPack::route(rule, tags, max)`
+scores each skill by the longest normalised `rule_prefixes` match, then by tag hits, and returns at
+most `max`. Two things about that are easy to get wrong and both are checked in CI:
+
+1. **Separators are normalised, spelling is not free.** `_`, `.`, `/`, `:` and `-` all compare equal,
+   because three vocabularies meet here and each writes them differently: the failure codes in
+   `src/agent/triage/rules.rs` use `blind_boolean_injection`, skill ids use `injection-parameter`,
+   and prefixes have historically used `injection.`. Before that normalisation, `route` returned
+   nothing for *every* real rule and the loop silently ran with no doctrine. So `rule_prefixes`
+   should name the **failure codes the agent actually emits**, not prose: if your playbook answers a
+   class in `triage::rules::FAILURE_CODES`, list it.
+2. **Prefixes claim a class you can actually prove.** `rule_prefixes` decides which playbook wins, and
+   the winner is the one whose `probe.rs` recipes run. Add a broad prefix to a skill with no recipe and
+   you have *removed* coverage: your playbook out-ranks the one that could have proved the class, and
+   then sends nothing. `src/agent/exploit/coverage.rs` reports exactly that as
+   `doctrine_without_probes`, and `readyhai exploits coverage` prints it.
+
+The hard boundary, stated once: **a `SKILL.md` teaches the model what to want; only a `Recipe` plus
+its `OracleKind` in `src/agent/exploit/probe.rs` gives the loop hands.** Adding a technique end to end
+means a playbook, a recipe, the oracle that judges it, and a `ProofKind` it can satisfy — so no
+capability ever arrives by editing text alone, and no skill can authorise a probe the gate has not
+opened. Verify what a change did to coverage with `readyhai exploits coverage` before you call it done.
+
 ## Risk levels, and what each one costs you
 
 `risk` is not a severity label; it is the *gate* the skill has to pass before a single byte of it is
@@ -110,16 +135,16 @@ teach, never arm.
 | Skill | Risk | `phase_hint` | `max_probes` | OOB | `rule_prefixes` |
 |---|---|---|---|---|---|
 | `lead-followup` | safe | hypothesize | 0 (doctrine only) | no | *(none; tags `meta, lead, planning, budget, followup`)* |
-| `server-side-misconfig` | safe | recon | 10 | no | `misconfig.`, `http.debug`, `http.cors_wildcard`, `http.method`, `http.dangerous`, `http.admin-`, `http.server-status`, `http.weak-tls`, `http.unsafe` |
-| `unauthenticated-read` | safe | probe | 14 | no | `auth.unauth-`, `access-control.unauthenticated`, `api.unauthenticated`, `http.unauth` |
-| `auth-session-access-control` | safe | probe | 14 | no | `auth.`, `access-control.`, `idor`, `bol-`, `session.` |
-| `injection-parameter` | safe | probe | 14 | no | `inject.`, `injection.`, `iinjection`, `sqli`, `command-injection`, `http.reflected_xss` |
-| `information-disclosure` | safe | prove | 10 | no | `http.disclosure`, `http.secret`, `info.`, `disclosure.`, `secrets-` |
-| `ssrf-oob-callback` | safe | probe | 10 | yes | `http.ssrf`, `ssrf`, `url.`, `webhook.` |
-| `xxe-and-entity` | safe | probe | 6 | no | `xxe`, `xml.`, `http.xxe` |
+| `server-side-misconfig` | safe | recon | 10 | no | `misconfig.`, `http.debug`, `http.cors_wildcard`, `http.method`, `http.dangerous`, `http.admin-`, `http.server-status`, `http.weak-tls`, `http.unsafe`, `control-differential`, `http.security-headers` |
+| `unauthenticated-read` | safe | probe | 14 | no | `auth.unauth-`, `access-control.unauthenticated`, `api.unauthenticated`, `http.unauth`, `auth.unauthenticated-read` |
+| `auth-session-access-control` | safe | probe | 14 | no | `auth.`, `access-control.`, `idor`, `bol-`, `session.`, `authz` |
+| `injection-parameter` | safe | probe | 14 | no | `inject.`, `injection.`, `iinjection`, `sqli`, `command-injection`, `http.reflected_xss`, `blind-boolean-injection`, `ssti`, `injection-parameter` |
+| `information-disclosure` | safe | prove | 10 | no | `http.disclosure`, `http.secret`, `info.`, `disclosure.`, `secrets-`, `sensitive-exposure`, `sensitive-exposure.`, `info.exposure` |
+| `ssrf-oob-callback` | safe | probe | 10 | yes | `http.ssrf`, `ssrf`, `url.`, `webhook.`, `oast-callback`, `oob`, `ssrf.` |
+| `xxe-and-entity` | safe | probe | 6 | yes | `xxe`, `xml.`, `http.xxe` |
 | `insecure-deserialization` | safe | probe | 6 | yes | `deserial.`, `deserialize.`, `pickles`, `gadget`, `http.deserial` |
 | `file-upload-handling` | mutating | probe | 8 | no | `upload`, `file.upload`, `http.upload`, `file-` |
-| `broken-flow-authorization` | mutating | probe | 10 | no | `flow.`, `business.`, `broken-flow`, `workflow.` |
+| `broken-flow-authorization` | mutating | probe | 10 | no | `flow.`, `business.`, `broken-flow`, `workflow.`, `business-logic` |
 | `resource-abuse` | risky | probe | 12 | no | `dos.`, `rate.`, `resource.`, `http.rate_limit`, `auth.rate_limit`, `ratelimit` |
 
 Eleven of the twelve declare `allowed_envs: nonprod, staging, test, qa, dev`; `resource-abuse`

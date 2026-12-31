@@ -395,9 +395,27 @@ fn resolve(argv0: &str, env: &ProbeEnv) -> Option<PathBuf> {
 #[cfg(unix)]
 const ENOEXEC: i32 = 8;
 
+/// True only for ETXTBSY ("Text file busy"): the kernel refused to `execve` the file because
+/// another thread still holds it open for writing. It is the *one* refusal that lifts on its
+/// own — the writer closes a few microseconds later — so it is worth a bounded retry. Every
+/// other refusal (no exec bit, bad format) is stable and must not be retried.
+fn is_busy_error(e: &std::io::Error) -> bool {
+    // `ErrorKind::ExecutableFileBusy` is stable and maps from ETXTBSY(26) on unix.
+    matches!(e.kind(), std::io::ErrorKind::ExecutableFileBusy)
+}
+
+/// Attempts for a busy (`ETXTBSY`) spawn before giving up, each spaced apart. A
+/// same-process writer closes almost immediately; if the file is *still* busy after the whole
+/// window (a watcher or a grandchild wedged on it), that is a real state and we report it
+/// rather than spin. The window is 100ms, 1% of `DEFAULT_PROBE_TIMEOUT`, and is spent only on
+/// a tool the kernel already refused — never on a healthy one.
+const BUSY_RETRY_ATTEMPTS: usize = 10;
+const BUSY_RETRY_GAP: Duration = Duration::from_millis(10);
+
 /// True for the errors that mean "found, but the kernel refused to run it" — no exec bit,
-/// a format this platform rejects, a directory instead of a program. Everything else (an
-/// I/O failure while reading output, say) is a probe that ran and told us nothing.
+/// a format this platform rejects, a directory instead of a program, or the file being held
+/// open for writing (`ETXTBSY`). Everything else (an I/O failure while reading output, say)
+/// is a probe that ran and told us nothing.
 fn is_spawn_error(e: &std::io::Error) -> bool {
     if matches!(
         e.kind(),
@@ -406,7 +424,8 @@ fn is_spawn_error(e: &std::io::Error) -> bool {
             | std::io::ErrorKind::InvalidInput
             | std::io::ErrorKind::InvalidFilename
             | std::io::ErrorKind::IsADirectory
-    ) {
+    ) || is_busy_error(e)
+    {
         return true;
     }
     // `ErrorKind::ExecFormatError` is still unstable, so the bare errno carries the signal.
@@ -664,7 +683,16 @@ pub(crate) fn probe_spec_with(
     };
     let t0 = (env.now)();
     let found = path.display().to_string();
-    match spawn(&path, &argv, env.timeout) {
+    // `ETXTBSY` is the only refusal that lifts by itself, so it gets a short bounded retry;
+    // every other error is acted on immediately.
+    let mut attempt = 0usize;
+    let mut spawned = spawn(&path, &argv, env.timeout);
+    while attempt < BUSY_RETRY_ATTEMPTS && spawned.as_ref().err().is_some_and(is_busy_error) {
+        std::thread::sleep(BUSY_RETRY_GAP);
+        attempt += 1;
+        spawned = spawn(&path, &argv, env.timeout);
+    }
+    match spawned {
         Err(e) if is_spawn_error(&e) => ToolStatus::new(
             Readiness::FoundButCannotSpawn,
             &cmd,

@@ -5,8 +5,11 @@
 
 pub mod access;
 pub mod burst;
+pub mod cache;
 pub mod contract;
+pub mod crlf;
 pub mod expectations;
+pub mod graphql;
 pub mod judge;
 pub mod probes;
 pub mod signatures;
@@ -19,10 +22,18 @@ mod tests;
 // Re-exports for backward-compatibility and clean module interface
 
 pub use burst::{BurstFacts, BurstResponse, judge_burst, judge_burst_on_path};
+pub use cache::{
+    CACHE_CODES, CACHE_KEY_IGNORES_QUERY_CODE, CacheHit, KeyScope, KeyScopeProbe,
+    SharedCacheInvitation, interpret_header, interpret_headers, key_scope_verdict,
+    shared_cache_invitation,
+};
 pub use contract::{primary_object, traversal_signature};
 pub use expectations::{
     Expect, derive_expectation, expects_denial, expects_redirect, is_privileged_api_path,
     is_rejection,
+};
+pub use graphql::{
+    GRAPHQL_CODES, GRAPHQL_INTROSPECTION_CODE, GRAPHQL_SCHEMA_DISCLOSURE_CODE, RESOLVE_ALIAS,
 };
 pub use judge::judge;
 pub use signatures::{

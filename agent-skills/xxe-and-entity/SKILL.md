@@ -10,7 +10,7 @@ state_change: false
 max_probes: 6
 allowed_envs: nonprod, staging, test, qa, dev
 cleanup_required: false
-requires_oob: false
+requires_oob: true
 ---
 
 ## What this proves
@@ -20,9 +20,14 @@ not by a file dump.
 
 ## Hypotheses and probes
 
-1. **External entity fetches.** Replace the payload's element value with a reference to the run's own
-   callback URL. A hit is proof of resolution and of egress. This is the ONLY external resource this
-   skill may reference.
+1. **External entity fetches.** Declare one general entity as `SYSTEM` with the run's own callback URL
+   and **reference it from the document** — a declaration alone is never expanded by a non-validating
+   parser, and a reference to an undeclared entity is a parse error, not a probe. A hit is proof of
+   resolution and of egress. This is the ONLY external resource this skill may reference.
+   An `xmlns:`/`xmlns:foo=` URL is **not** such a reference and never will be: a namespace name is
+   compared as a string and is not retrieved (W3C xml-names §3, §8), so a payload built from namespace
+   declarations fires nothing while still reading as "tested, no callback". If a probe's negative and
+   its never-run state look identical, the probe is not evidence.
 2. **Internal entity resolution.** Define a local entity that expands to a unique marker
    (`READYHAIENT<token>`) and check the response for the marker: expansion happened server-side.
 3. **Parser error signal.** Malformed/undeclared-entity input yielding a parser-specific error string

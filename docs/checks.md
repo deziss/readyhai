@@ -1,6 +1,6 @@
 # Check catalog
 
-List the live registry with `readyhai checks` (columns: id, kinds, min profile, tool or `native`, title, `[intrusive]`). 47 built-in checks (2 `[intrusive]`: `tool.zap_active` and `qa.resilience`); plugins add more. Columns below: **Tool** is the container image key in `tools.lock.toml`, or `native`.
+List the live registry with `readyhai checks` (columns: id, kinds, min profile, tool or `native`, title, `[intrusive]`). 71 built-in checks (3 `[intrusive]`: `tool.zap_active`, `qa.resilience` and `qa.pentest.jwt_tamper`); plugins add more. Both numbers are pinned to the registry by `the_check_catalog_doc_matches_the_registry`, so this line cannot go stale again. Columns below: **Tool** is the container image key in `tools.lock.toml`, or `native`.
 
 ## Check index
 
@@ -183,7 +183,7 @@ Static half runs in a normal scan (`Repo`, `quick`; it sends nothing). `not_appl
 | `tool.sbom_cve` | The vulnerability id itself (`CVE-...`, `GHSA-...`); `ids` merges related ids | grype severity (Negligible/Unknown -> info). Category `security` if KEV else `supply_chain`. Carries `epss`, `kev`, `fix_version`. fp = `canonical-id|package|manifest path` |
 | `tool.semgrep` | Semgrep `check_id` (prefix `cache.semgrep.` stripped) | ERROR high, WARNING medium, else low; security. fp = `path|hash(snippet)` |
 | `tool.opengrep` | Opengrep `check_id` | Same mapping as `tool.semgrep` with `--taint-intrafile` enabled (`security`). Reads `/cache/opengrep`, falling back to `/cache/semgrep` |
-| `security.code_audit` | `security.taint.sql_injection`, `security.taint.command_exec`, `security.taint.ssrf`, `security.taint.path_traversal`, `security.taint.ssti`, `security.auth.missing_guard` | High (taint flows: source -> up to 3 cross-file hops -> dangerous sink across Python, JS/TS, Go, PHP) or Medium (`security.auth.missing_guard`: sibling route missing auth decorator/middleware); security. Bounded to `2,500` source files / `1 MiB` per file; denylisted secret files skipped |
+| `security.code_audit` | `security.taint.sql_injection`, `.command_exec`, `.ssrf`, `.path_traversal`, `.ssti`, `.xss`, `.open_redirect`, `.header_injection`, `.ldap_injection`, `.xpath_injection`, `.nosql_injection`, `.deserialization`, `.code_evaluation`, `.log_injection`, `.mass_assignment`; `security.config.xxe`, `.insecure_random`, `.jwt_alg_none`, `.cors_wildcard_credentials`; `security.pattern.read_modify_write`; `security.auth.missing_guard` (20 sink kinds + the guard rule) | Critical (deserialisation, code evaluation, XXE), High (taint flows: source -> up to 3 cross-file hops -> dangerous sink across Python, JS/TS, Go, PHP), Medium (config/pattern rules, `security.auth.missing_guard`); security. Every kind has a matcher pinned by a test on real source; kinds with no sound dynamic oracle are reported as static-only evidence and say why. Bounded to `2,500` source files / `1 MiB` per file; denylisted secret files skipped |
 | `tool.hadolint` | `DLnnnn` / `SCnnnn` codes | error high, warning medium, else low. Security for DL3002/DL3004/DL3020, else quality |
 | `tool.checkov` | `CKV_*` ids (secrets framework skipped) | Checkov severity, default medium; security |
 | `tool.dockle` | dockle codes (`CIS-DI-*`, `DKL-*`) | FATAL high, WARN medium, INFO low; PASS/SKIP dropped; security |

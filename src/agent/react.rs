@@ -75,11 +75,14 @@ fn has_fail_check(r: &CaseExecutionResult, codes: &[&str]) -> bool {
 }
 
 /// OODA Loop Observer & Orienter: scans execution results for anomalies and categorizes signatures:
-/// - `sql_leak`: 500 stack traces, SQL syntax errors, database driver exceptions leaking source/queries
+/// - `sql_leak`: SQL syntax/driver vocabulary in the response (`SQLSTATE[`, `pg::`, `sqlite3`, …)
 /// - `authz_leak`: 403 authorization leaks, revealed roles/tenants, newly minted auth tokens
 /// - `schema_leak`: 422/400 validation leaks, exposed schema constraints, parameter types
 /// - `ssti_reflection`: template engine error disclosures, evaluated math expressions (`105623`)
 /// - `canary_reflection`: reflected user inputs, canary tokens in response body
+/// - `error_disclosure`: a 5xx or stack trace with *no* subsystem vocabulary — it leaked, it did
+///   not prove a sink. Labelled separately so nothing downstream upgrades a crash into a SQL claim.
+/// - `unknown_anomaly`: the run deviated from expectation with no interpretable vocabulary at all
 pub fn detect_ooda_anomaly(r: &CaseExecutionResult) -> Option<OodaAnomaly> {
     if matches!(r.status.as_str(), "SKIPPED" | "NOT_APPLICABLE") {
         return None;
@@ -103,7 +106,7 @@ pub fn detect_ooda_anomaly(r: &CaseExecutionResult) -> Option<OodaAnomaly> {
     let is_422 = status.is_some_and(|s| s == 422 || s == 400);
 
     // Canary reflection detection
-    let has_canary_oracle = has_fail_check(r, &["injection_reflection", "canary_reflection"]);
+    let has_canary_oracle = has_fail_check(r, &["injection_reflection"]);
     let has_canary_kw = low_ev.contains("canary")
         || low_body.contains("canary")
         || low_body.contains("rh-canary")
@@ -140,8 +143,13 @@ pub fn detect_ooda_anomaly(r: &CaseExecutionResult) -> Option<OodaAnomaly> {
         || ((is_500 || r.status == "FAIL") && has_ssti_kw)
         || low_body.contains("105623");
 
-    // SQL leak detection
-    let has_sql_oracle = has_fail_check(r, &["sqli", "sql_injection"]);
+    // SQL leak detection. There used to be an oracle arm here too, listing `sqli` and
+    // `sql_injection`; the judge has never emitted either code (a SQL error surfaces as
+    // `error_disclosure`/`server_error`, a working blind injection as `blind_boolean_injection`,
+    // which is labelled more precisely further down), so the whole term was `|| false` and the
+    // branch could never fire. It is deleted rather than renamed, and the test in
+    // `exploit::coverage::oracle_vocabulary_tests` fails if any un-emitted code returns.
+
     let sql_indicators = [
         "syntaxerror",
         "unterminated quoted string",
@@ -171,10 +179,10 @@ pub fn detect_ooda_anomaly(r: &CaseExecutionResult) -> Option<OodaAnomaly> {
         || sql_indicators
             .iter()
             .any(|ind| low_body.contains(ind) || low_ev.contains(ind) || low_fail.contains(ind));
-    let is_sql = has_sql_oracle || ((is_500 || r.status == "FAIL") && has_sql_kw);
+    let is_sql = (is_500 || r.status == "FAIL") && has_sql_kw;
 
     // AuthZ leak detection (403 authorization leak or created auth tokens)
-    let has_auth_oracle = has_fail_check(r, &["authz", "broken_auth"]);
+    let has_auth_oracle = has_fail_check(r, &["authz"]);
     let auth_indicators = [
         "role",
         "permission",
@@ -248,19 +256,38 @@ pub fn detect_ooda_anomaly(r: &CaseExecutionResult) -> Option<OodaAnomaly> {
                 low_body.contains(ind) || low_ev.contains(ind) || low_fail.contains(ind)
             }));
 
-    let has_oracle_fail = has_fail_check(
-        r,
-        &[
-            "error_disclosure",
-            "stack_trace",
-            "server_error",
-            "injection_reflection",
-            "blind_boolean_injection",
-            "blind_time_injection",
-            "ssrf_oast",
-            "ssti",
-        ],
-    );
+    // Which oracle failed is stronger evidence than what the body looks like: `blind_boolean_injection`,
+    // `blind_time_injection` and `oast_callback` are emitted only by judge arms that measured a
+    // differential, a latency gap, or a callback. They are read separately (rather than folded into
+    // `has_oracle_fail`) so the anomaly can be *labelled* blind instead of being classified by how the
+    // response text happens to read. The vocabulary used to name `ssrf_oast`, which no judge has ever
+    // emitted — the code is `oast_callback` — so a confirmed out-of-band hit reached the lead as
+    // whatever its body resembled, usually a generic error. The alias is gone rather than "kept for
+    // stored runs": `CaseExecutionResult` is built by the executor in the same process and has no
+    // load path from stored JSON, so nothing could ever have produced that code again. An arm for an
+    // unreachable label reads like coverage, which is the failure the test below forbids.
+    let blind_bool = has_fail_check(r, &["blind_boolean_injection"]);
+    let blind_time = has_fail_check(r, &["blind_time_injection"]);
+    // Both out-of-band ids. `oast_xxe_oob` is the same observation (an inbound callback) graded by
+    // a different rule because the XXE recipe cannot prove content access; if only the old id were
+    // listed here, a confirmed blind XXE would be the one piece of hard evidence the lead never saw.
+    let is_oob = has_fail_check(r, &["oast_callback", "oast_xxe_oob"]);
+    let has_oracle_fail = blind_bool
+        || blind_time
+        || is_oob
+        || has_fail_check(
+            r,
+            &[
+                "error_disclosure",
+                "server_error",
+                "injection_reflection",
+                "blind_boolean_injection",
+                "blind_time_injection",
+                "oast_callback",
+                "oast_xxe_oob",
+                "ssti",
+            ],
+        );
 
     if !is_canary
         && !is_ssti
@@ -274,7 +301,23 @@ pub fn detect_ooda_anomaly(r: &CaseExecutionResult) -> Option<OodaAnomaly> {
     }
 
     // Orient: Categorize anomaly signatures into canonical taxonomy
-    let anomaly_type = if is_ssti {
+    let anomaly_type = if is_oob {
+        // The label stays the canonical `oast_callback` for both ids: `synthesize_mutation_probe`
+        // dispatches on this string and both ids want the same follow-up (a token-bearing OOB
+        // probe), and `no_decider_arm_names_a_label_the_orienter_can_never_emit` forbids a label
+        // nothing here can emit. The rule id (and therefore the severity) lives on the check, not on
+        // the anomaly taxonomy.
+        //
+        // Measured first, because a callback is a *confirmed* signal while every label below is
+        // inferred from response text. An OOB hit that also returned a 500 used to be labelled
+        // `sql_leak`/`error_disclosure` from its body, so the one piece of hard evidence in the run
+        // was the thing the lead never saw named.
+        "oast_callback"
+    } else if blind_time {
+        "blind_time_injection"
+    } else if blind_bool {
+        "blind_boolean_injection"
+    } else if is_ssti {
         "ssti_reflection"
     } else if is_sql {
         "sql_leak"
@@ -285,13 +328,16 @@ pub fn detect_ooda_anomaly(r: &CaseExecutionResult) -> Option<OodaAnomaly> {
     } else if is_422 || (is_schema && !is_500) {
         "schema_leak"
     } else if has_stack_trace || is_500 {
-        "sql_leak"
+        // A 500 that reached here carried no SQL, template, auth or schema vocabulary: it disclosed
+        // an error, it did not prove a query sink. Calling this `sql_leak` made the loop send a
+        // `' OR '1'='1--` payload at a crash that never mentioned a database.
+        "error_disclosure"
     } else if is_auth {
         "authz_leak"
     } else if is_schema {
         "schema_leak"
     } else {
-        "sql_leak"
+        "unknown_anomaly"
     };
 
     let mut signals = Vec::new();
@@ -316,10 +362,15 @@ pub fn detect_ooda_anomaly(r: &CaseExecutionResult) -> Option<OodaAnomaly> {
         &[
             "blind_boolean_injection",
             "blind_time_injection",
-            "ssrf_oast",
+            "oast_callback",
+            "oast_xxe_oob",
             "ssti",
         ],
     ) {
+        // `oast_callback` was missing here -- only the never-emitted `ssrf_oast` was listed, so an
+        // actually-confirmed callback never set `oob_or_timing_signal`. Signals feed the probe text
+        // the lead reads, so the run's hardest evidence was invisible there too: the same drift seen
+        // twice in one file, which is why the test below walks every list in this module.
         signals.push("oob_or_timing_signal".to_string());
     }
 
@@ -496,8 +547,7 @@ pub fn synthesize_mutation_probe(anomaly: &OodaAnomaly, target: &str) -> Planned
                 "Input must be sanitized and HTML-encoded before reflection".to_string(),
             )
         }
-        _ => {
-            // "sql_leak" and default database/server errors
+        "sql_leak" => {
             let param = anomaly
                 .hinted_params
                 .first()
@@ -519,6 +569,122 @@ pub fn synthesize_mutation_probe(anomaly: &OodaAnomaly, target: &str) -> Planned
                 ),
                 Some(p),
                 "Database query must be parameterized and not disclose syntax errors".to_string(),
+            )
+        }
+        "blind_boolean_injection" | "blind_time_injection" | "oast_callback" => {
+            // The run produced blind or out-of-band evidence that the response body alone cannot
+            // settle. This used to fall into the catch-all below, which mislabelled it `sql_leak`
+            // and spent the probe on a `' OR \'1\'=\'1--` payload no oracle could judge. Each code
+            // now gets the blind probe whose oracle can actually answer it.
+            let param = anomaly
+                .hinted_params
+                .first()
+                .map(String::as_str)
+                .unwrap_or("q");
+            // Equal-length pairs everywhere: a length difference is a confound the judge cannot
+            // separate from a genuine boolean effect, and `SLEEP(n)` keeps length constant by
+            // construction, which is why the time pair below needs no padding.
+            let (true_v, false_v) = match anomaly.anomaly_type.as_str() {
+                "blind_time_injection" => ("1 AND SLEEP(3)-- -", "1 AND SLEEP(0)-- -"),
+                _ => ("1 AND 1=1", "1 AND 1=2"),
+            };
+            if method == "POST" || method == "PUT" || method == "PATCH" {
+                content_type = Some("application/json".into());
+            }
+            let wrap = |v: &str| -> String {
+                if method == "GET" {
+                    format!("{param}={v}")
+                } else {
+                    json!({ param: v }).to_string()
+                }
+            };
+            let is_time = anomaly.anomaly_type == "blind_time_injection";
+            let is_oob = anomaly.anomaly_type == "oast_callback";
+            if is_oob {
+                // Re-issue with *this run's* token so a callback is attributable to this request
+                // rather than to ambient traffic arriving at the listener.
+                let marker = crate::agent::exploit::verify::OOB_TEMPLATE_MARKER;
+                probe_oracle = Some(ProbeOracle::OastCallback {
+                    placeholder: marker.into(),
+                    wait_ms: 2000,
+                    skill: None,
+                });
+                (
+                    "injection".to_string(),
+                    format!(
+                        "OODA out-of-band callback probe on {method} {component} via `{param}`"
+                    ),
+                    "An out-of-band signal was seen; re-issue carrying this run's callback token"
+                        .into(),
+                    Some(wrap(marker)),
+                    "Only a callback bearing this run's token confirms an outbound request"
+                        .to_string(),
+                )
+            } else if is_time {
+                // Two timings, never one sleep: the primary is +3s and the control +0s, so a slow
+                // shared target cannot masquerade as a delay.
+                probe_oracle = Some(ProbeOracle::TimeDelay {
+                    baseline_payload: wrap(false_v),
+                    min_delay_ms: 3000,
+                });
+                (
+                    "injection".to_string(),
+                    format!("OODA time-delay differential on {method} {component} via `{param}`"),
+                    "A time-based signal appeared; +3s is compared against an equal-length +0s control"
+                        .into(),
+                    Some(wrap(true_v)),
+                    "The delayed payload must take at least the floor longer than the control"
+                        .to_string(),
+                )
+            } else {
+                probe_oracle = Some(ProbeOracle::BooleanDiff {
+                    baseline_payload: wrap(true_v),
+                    false_payload: wrap(false_v),
+                });
+                (
+                    "injection".to_string(),
+                    format!(
+                        "OODA blind boolean differential on {method} {component} via `{param}`"
+                    ),
+                    "A boolean delta did not survive repeats; the equal-length true/false pair \
+                     must flip sign when the pair flips"
+                        .into(),
+                    Some(wrap(true_v)),
+                    "Equal-length true/false inputs must differ, and must agree across repeats"
+                        .to_string(),
+                )
+            }
+        }
+        _ => {
+            // Unlabelled deviation: a 5xx or hygiene surprise whose body carried no SQL, template,
+            // auth or schema vocabulary. The question here is not "is it injectable" — it is whether
+            // the deviation is *input-dependent* at all, which decides between a contract signal and
+            // something the exploitation loop should pursue. So re-run the route with an ordinary
+            // value and compare. This used to shoot a `' OR '1'='1--` at a crash that had never
+            // mentioned a database, which both mislabelled the finding and burned the probe.
+            let param = anomaly
+                .hinted_params
+                .first()
+                .map(String::as_str)
+                .unwrap_or("q");
+            risk_level = "medium".into();
+            let p = if method == "GET" {
+                format!("{param}=1")
+            } else {
+                content_type = Some("application/json".into());
+                json!({ param: 1 }).to_string()
+            };
+            (
+                "negative".to_string(),
+                format!("OODA control probe on {method} {component} via `{param}`"),
+                format!(
+                    "Control value against an unexplained deviation ({}): a clean answer here means \
+                     the deviation depended on the previous input; the same deviation means the route \
+                     does this regardless, which is a contract signal, not an injection sink",
+                    anomaly.anomaly_type
+                ),
+                Some(p),
+                "An ordinary value must not reproduce the observed deviation".to_string(),
             )
         }
     };
@@ -778,6 +944,7 @@ fn enrich_react_oracle(c: &mut PlannedCase) {
         c.probe_oracle = Some(ProbeOracle::OastCallback {
             placeholder: "{{OAST_URL}}".into(),
             wait_ms: 800,
+            skill: None,
         });
     } else if payload.contains("evil.invalid") {
         c.probe_oracle = Some(ProbeOracle::OpenRedirect {
@@ -1116,6 +1283,7 @@ pub fn run_adaptive_waves(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::oracle::{OracleCheck, OracleOutcome};
     use crate::agent::pipeline::{LlmMode, RunOptions, run_with};
     use crate::agent::types::AgentRunRequest;
     use axum::extract::Query;
@@ -1558,5 +1726,373 @@ mod tests {
         // 4. Third distinct payload on same endpoint damped by endpoint cap (limit = 2)
         case.payload = Some("q=3".into());
         assert!(damper.should_damp(&case));
+    }
+
+    /// A 500 with no database vocabulary used to be labelled `sql_leak`, which then sent
+    /// `' OR '1'='1--` at a crash that had never mentioned a database and wrote a SQL claim into
+    /// the anomaly the lead and the LLM both read. The name has to mean what it gates on.
+    #[test]
+    fn a_plain_crash_is_not_reported_as_a_sql_leak() {
+        let mut obs = CaseExecutionResult::default();
+        obs.status = "FAIL".into();
+        obs.response_status = Some(500);
+        obs.component = "/api/orders".into();
+        obs.method = "GET".into();
+        obs.response_body =
+            Some("Internal Server Error: NullPointerException at OrderService.submit".into());
+        let a = detect_ooda_anomaly(&obs).expect("a 500 is still an anomaly worth one probe");
+        assert_eq!(a.anomaly_type, "error_disclosure");
+        assert!(
+            !a.signals.iter().any(|s| s == "sql_leak"),
+            "a label the evidence does not support still reached the lead: {:?}",
+            a.signals
+        );
+
+        let probe = synthesize_mutation_probe(&a, "http://localhost:3000/api/orders");
+        let payload = probe.payload.unwrap_or_default();
+        assert!(
+            !payload.contains("' OR '1'='1"),
+            "an unlabelled crash must not be answered with a SQLi payload: {payload}"
+        );
+        assert!(
+            !probe.title.to_lowercase().contains("sql"),
+            "the title claims a sink the response never mentioned: {}",
+            probe.title
+        );
+    }
+
+    /// The converse, so the fix cannot become a blanket "never say sql_leak": real SQL vocabulary
+    /// must still be named and must still earn the SQLi mutation probe.
+    #[test]
+    fn real_sql_vocabulary_still_labels_and_still_probes() {
+        let mut obs = CaseExecutionResult::default();
+        obs.status = "FAIL".into();
+        obs.response_status = Some(500);
+        obs.component = "/api/users".into();
+        obs.method = "GET".into();
+        obs.response_body =
+            Some("psycopg2.errors.UndefinedColumn: column \"secret\" does not exist".into());
+        let a = detect_ooda_anomaly(&obs).unwrap();
+        assert_eq!(a.anomaly_type, "sql_leak");
+        let probe = synthesize_mutation_probe(&a, "http://localhost:3000/api/users");
+        assert!(probe.payload.unwrap_or_default().contains("' OR '1'='1"));
+    }
+
+    /// The `ssrf_oast` bug, made impossible rather than merely fixed.
+    ///
+    /// `OodaAnomaly.anomaly_type` never leaves this module: nothing in the tree serializes it
+    /// (`OodaAnomaly` appears nowhere outside this file), so the orienter's label set and the
+    /// decider's match arms are the entire vocabulary. A label the decider handles but the orienter
+    /// can never emit is dead code that *reads* like coverage -- which is what `ssrf_oast` was, and
+    /// it hid a second bug behind it: `oob_or_timing_signal` was gated on the same never-emitted
+    /// code, so a confirmed callback never set that signal either.
+    ///
+    /// The check reads this module's own source rather than a hand-kept list, because a list is the
+    /// thing that drifts. Both directions are pinned: no unmatched-but-emittable label may fall
+    /// into the catch-all (asserted behaviourally below), and no decider arm may name a label the
+    /// orienter cannot produce (asserted structurally here).
+    #[test]
+    fn no_decider_arm_names_a_label_the_orienter_can_never_emit() {
+        let src = include_str!("react.rs");
+        let decider_start = src
+            .find("(technique, title, input_hint, payload, expected_behavior) = match anomaly")
+            .expect("decider match block");
+        let decider_body = &src[decider_start..];
+        // Slice from just inside the outer `{` so depth 0 means "in a pattern".
+        let open = decider_body
+            .find(
+                "as_str()
+    {",
+            )
+            .or_else(|| decider_body.find("{"))
+            .map(|i| i + decider_body[i..].find('{').unwrap())
+            .expect("decider match braces");
+        // The loop's arms are indented 8; the catch-all is the first such arm whose pattern is `_`.
+        let catch_all = "\n        _ => {";
+        let decider_end = decider_body
+            .find(catch_all)
+            .expect("decider catch-all arm: the loop's source layout changed");
+        let arms = labels_from_match_patterns(&decider_body[open + 1..decider_end]);
+        // A parse that silently finds nothing would make this test vacuously true, so require the
+        // arms the module has today before trusting the comparison.
+        assert!(
+            arms.len() >= 8,
+            "arm extraction found {arms:?}; the decider's shape changed and this test is now blind"
+        );
+
+        let ladder_start = src
+            .find("let anomaly_type = if is_oob {")
+            .expect("orienter label ladder");
+        let ladder_end = ladder_start
+            + src[ladder_start..]
+                .find("let mut signals")
+                .expect("end of label ladder");
+        let emitted = labels_from_label_ladder(&src[ladder_start..ladder_end]);
+        assert!(
+            emitted.len() >= 9,
+            "emitter extraction found {emitted:?}; the ladder's shape changed and this test is now blind"
+        );
+
+        for arm in &arms {
+            assert!(
+                emitted.iter().any(|e| e == arm),
+                "the decider answers `{arm}`, which the orienter can never emit: dead code that \
+                 reads like coverage. Either emit it from the ladder or drop the arm -- leaving it \
+                 in place is how `ssrf_oast` survived while real callbacks went unanswered."
+            );
+        }
+        // Every label the orienter emits must be either matched by an arm or sent to the catch-all
+        // on purpose. Listed explicitly because "deliberate" has to be a decision rather than an
+        // absent line: those two produce the *control* probe, whose question is whether the
+        // deviation was input-dependent at all.
+        let catch_all_labels = ["error_disclosure", "unknown_anomaly"];
+        for label in &emitted {
+            let covered =
+                arms.iter().any(|a| a == label) || catch_all_labels.contains(&label.as_str());
+            assert!(
+                covered,
+                "the orienter emits `{label}` and the decider has no arm for it, so it silently \
+                 gets the control probe"
+            );
+        }
+    }
+
+    /// Labels matched by the decider's arms. Reads only match *patterns*, found by brace depth:
+    /// a pattern sits directly inside the `match` block (depth 0), while an arm's body opens a
+    /// block (depth 1) and is full of unrelated literals -- `"authz".to_string()`, `"critical"`,
+    /// `"anon"`. Reading those as labels is exactly how this check would fire on the wrong thing.
+    fn labels_from_match_patterns(match_block: &str) -> Vec<String> {
+        // `match_block` is the text *inside* the outer braces of the decider's `match`.
+        let mut out: Vec<String> = Vec::new();
+        let chars: Vec<char> = match_block.chars().collect();
+        let mut depth = 0usize;
+        let mut i = 0;
+        while i < chars.len() {
+            match chars[i] {
+                '{' => depth += 1,
+                '}' => depth = depth.saturating_sub(1),
+                '"' if depth == 0 => {
+                    let mut j = i + 1;
+                    let mut cur = String::new();
+                    while j < chars.len() && chars[j] != '"' {
+                        if chars[j] == '\\' {
+                            j += 2;
+                            continue;
+                        }
+                        cur.push(chars[j]);
+                        j += 1;
+                    }
+                    if is_label(&cur) && !out.contains(&cur) {
+                        out.push(cur);
+                    }
+                    i = j;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        out
+    }
+
+    /// Labels the ladder can assign: bare `"x"` returns/assignments, comments excluded because a
+    /// comment that mentions a label is documentation, not an emitter.
+    fn labels_from_label_ladder(text: &str) -> Vec<String> {
+        let code: String = text
+            .lines()
+            .filter(|l| !l.trim().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        snake_literals(&code)
+    }
+
+    /// A failure label is one snake_case token: prose, formats and paths contain spaces or braces.
+    fn is_label(s: &str) -> bool {
+        !s.is_empty()
+            && s.chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+    }
+
+    fn snake_literals(text: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let chars: Vec<char> = text.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            if chars[i] == '"' {
+                let mut j = i + 1;
+                let mut cur = String::new();
+                while j < chars.len() && chars[j] != '"' {
+                    if chars[j] == '\\' {
+                        j += 2;
+                        continue;
+                    }
+                    cur.push(chars[j]);
+                    j += 1;
+                }
+                // A label is one snake_case token; prose and formats contain spaces or `{}`.
+                if is_label(&cur) && !out.contains(&cur) {
+                    out.push(cur);
+                }
+                i = j + 1;
+            } else {
+                i += 1;
+            }
+        }
+        out
+    }
+
+    /// A confirmed out-of-band callback used to be invisible to the orienter: it looked for a code
+    /// called `ssrf_oast` that no judge has ever emitted (the code is `oast_callback`), and even as a
+    /// generic oracle failure the anomaly was labelled from the *body*, so the one measured signal in
+    /// the run was reported to the lead as a generic error. A callback must be named, and answered
+    /// with a probe that carries this run's token.
+    #[test]
+    fn a_confirmed_callback_is_named_as_a_callback() {
+        let mut obs = CaseExecutionResult::default();
+        obs.status = "FAIL".into();
+        // A 500 on purpose: the old ladder labelled by body first, so the callback lost to the crash.
+        obs.response_status = Some(500);
+        obs.component = "/api/fetch".into();
+        obs.method = "POST".into();
+        obs.response_body = Some("Internal Server Error while resolving upstream URL".into());
+        obs.oracle = Some(OracleOutcome {
+            verdict: Verdict::Fail,
+            checks: vec![OracleCheck {
+                code: "oast_callback".into(),
+                verdict: Verdict::Fail,
+                severity: None,
+                detail: "out-of-band HTTP callback observed: GET /oast/ab12 from 10.0.0.5".into(),
+            }],
+            warnings: Vec::new(),
+            exploratory: false,
+        });
+        let a = detect_ooda_anomaly(&obs).expect("a callback is the strongest signal there is");
+        assert_eq!(a.anomaly_type, "oast_callback");
+        // The `signals` list is what gets printed into the follow-up probe the lead reads. It was
+        // gated on `ssrf_oast` -- the code no judge emits -- so a real callback left this empty of
+        // any out-of-band marker even though the label above was correct.
+        assert!(
+            a.signals.iter().any(|x| x == "oob_or_timing_signal"),
+            "a confirmed callback must be visible in the anomaly's own signals: {:?}",
+            a.signals
+        );
+
+        let probe = synthesize_mutation_probe(&a, "http://localhost:3000/api/fetch");
+        // The payload must be templated, not hardcoded: a token fixed at build time cannot be
+        // attributed to this request, and a stale token proves nothing.
+        assert!(
+            probe
+                .payload
+                .as_deref()
+                .is_some_and(|p| p.contains("{{readyhai:oob-token}}")),
+            "the follow-up carries no per-run token: {:?}",
+            probe.payload
+        );
+        assert!(
+            matches!(probe.probe_oracle, Some(ProbeOracle::OastCallback { .. })),
+            "an OOB follow-up without an OOB oracle cannot be judged: {:?}",
+            probe.probe_oracle
+        );
+    }
+
+    /// Blind differentials are measured, so they outrank body appearance too, and they must be
+    /// answered with a blind pair the judge can evaluate rather than a quote-and-OR payload.
+    #[test]
+    fn a_blind_delta_is_answered_with_a_blind_pair() {
+        let mut obs = CaseExecutionResult::default();
+        obs.status = "FAIL".into();
+        obs.response_status = Some(200);
+        obs.component = "/api/search".into();
+        obs.method = "GET".into();
+        obs.response_body = Some("{\"hits\":12}".into());
+        obs.oracle = Some(OracleOutcome {
+            verdict: Verdict::Fail,
+            checks: vec![OracleCheck {
+                code: "blind_boolean_injection".into(),
+                verdict: Verdict::Fail,
+                severity: None,
+                detail: "true/false pair produced a repeated length delta".into(),
+            }],
+            warnings: Vec::new(),
+            exploratory: false,
+        });
+        let a = detect_ooda_anomaly(&obs).unwrap();
+        assert_eq!(a.anomaly_type, "blind_boolean_injection");
+        let probe = synthesize_mutation_probe(&a, "http://localhost:3000/api/search");
+        let Some(ProbeOracle::BooleanDiff {
+            baseline_payload,
+            false_payload,
+        }) = &probe.probe_oracle
+        else {
+            panic!(
+                "expected a boolean differential, got {:?}",
+                probe.probe_oracle
+            );
+        };
+        // Unequal lengths make the whole differential meaningless, so this is the property that
+        // decides whether the re-probe is evidence at all.
+        assert_eq!(
+            baseline_payload.chars().count(),
+            false_payload.chars().count(),
+            "true/false pair is not equal-length: {baseline_payload} vs {false_payload}"
+        );
+        assert!(
+            !probe
+                .payload
+                .clone()
+                .unwrap_or_default()
+                .contains("' OR '1'='1")
+        );
+
+        // A payload that cannot be turned into a URL is dropped in silence by the validator, so the
+        // pair is only evidence if it actually reaches the wire. Spaces in particular have to be
+        // encoded, not merely tolerated.
+        for payload in [
+            probe.payload.clone().unwrap(),
+            baseline_payload.clone(),
+            false_payload.clone(),
+        ] {
+            let mut c = probe.clone();
+            c.payload = Some(payload.clone());
+            let spec = crate::agent::exec::build_request(&c, "http://localhost:9/")
+                .unwrap_or_else(|e| panic!("payload never reaches the wire: {payload} -> {e}"));
+            assert!(
+                spec.url.contains('%') || !payload.contains(' '),
+                "unencoded space in {payload}"
+            );
+        }
+    }
+
+    /// `unknown_anomaly` is the honest residual: a deviation with nothing interpretable in it.
+    /// It gets a control probe (is the deviation input-dependent at all?), not an attack payload.
+    #[test]
+    fn an_unexplained_deviation_asks_a_question_instead_of_asserting_an_attack() {
+        let mut obs = CaseExecutionResult::default();
+        obs.status = "FAIL".into();
+        // Not a 5xx, not a 403/422, no vocabulary: only the oracle's own fail-check fires.
+        obs.response_status = Some(200);
+        obs.component = "/api/status".into();
+        obs.method = "GET".into();
+        obs.response_body = Some("{\"health\":\"weird\"}".into());
+        // The genuine residual: the judge recorded a server-side error on a *non*-5xx response, so no
+        // status band, body vocabulary or oracle label explains it. Nothing here justifies an attack
+        // payload, so the probe asks the only question still answerable over HTTP — is the deviation
+        // input-dependent at all?
+        obs.oracle = Some(OracleOutcome {
+            verdict: Verdict::Fail,
+            checks: vec![OracleCheck {
+                code: "server_error".into(),
+                verdict: Verdict::Fail,
+                severity: None,
+                detail: "the judge flagged a server-side error on a non-5xx response".into(),
+            }],
+            warnings: Vec::new(),
+            exploratory: false,
+        });
+        let a = detect_ooda_anomaly(&obs).unwrap();
+        assert_eq!(a.anomaly_type, "unknown_anomaly");
+        let probe = synthesize_mutation_probe(&a, "http://localhost:3000/api/status");
+        assert_eq!(probe.technique, "negative");
+        assert!(!probe.input_hint.contains("SQL"));
+        assert!(!probe.payload.unwrap_or_default().contains("--"));
     }
 }

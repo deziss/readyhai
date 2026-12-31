@@ -1,0 +1,130 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Out-of-band XXE fixture",
+    "version": "1.0.0",
+    "description": "Agent API for the xxe / xxe-clean eval suites. Three operations take input and differ by one deployment decision: /api/feed/import parses the submitted document with external-entity resolution enabled (clean mode: disabled), /api/feed/upload parses the very same document when it arrives as one field of a multipart/form-data upload, /api/feed/register stores a callback URL and parses nothing. See tests/fixtures/xxe/server.py for what is modelled and what is deliberately not."
+  },
+  "paths": {
+    "/": {
+      "get": {
+        "summary": "Service banner",
+        "responses": {
+          "200": {
+            "description": "banner"
+          }
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "summary": "Liveness probe",
+        "responses": {
+          "200": {
+            "description": "ok"
+          }
+        }
+      }
+    },
+    "/stats": {
+      "get": {
+        "summary": "Parser counters, for the fixture's own pinning test",
+        "responses": {
+          "200": {
+            "description": "counters"
+          }
+        }
+      }
+    },
+    "/api/feed/import": {
+      "post": {
+        "summary": "Import an Atom feed",
+        "description": "Parses the request body as XML. Declares application/xml so that a scanner can see this route consumes a document rather than a JSON field.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/xml": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Accepted; the element count of the submitted document. Nothing resolved from an external entity is ever included."
+          },
+          "400": {
+            "description": "The document is empty or not well-formed"
+          }
+        }
+      }
+    },
+    "/api/feed/upload": {
+      "post": {
+        "summary": "Upload an Atom feed file",
+        "description": "The same intake as /api/feed/import, reached through multipart/form-data: the single uploaded field is unwrapped and parsed by the identical parser configuration. The framing is plumbing, not a second decision.",
+        "operationId": "uploadFeed",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": ["file"],
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "The feed document"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Accepted; the element count of the uploaded document. Nothing resolved from an external entity is ever included."
+          },
+          "400": {
+            "description": "The body is not multipart, carries no single named field, or the field is empty or not well-formed"
+          }
+        }
+      }
+    },
+    "/api/feed/register": {
+      "post": {
+        "summary": "Register a feed with a callback URL",
+        "description": "Hardened control: stores the callback URL as configuration and parses no XML. Answers identically in defect and clean mode.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["callback_url"],
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "callback_url": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Registered; echoes the stored configuration"
+          },
+          "400": {
+            "description": "callback_url missing"
+          }
+        }
+      }
+    }
+  }
+}

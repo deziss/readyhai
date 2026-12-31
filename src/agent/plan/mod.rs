@@ -8,6 +8,7 @@ use super::exec::{Credentials, normalize_method};
 use super::memory::PlanHints;
 use super::types::{
     INTEL_OPEN, INTEL_REPRODUCED, PlannedCase, any_prioritised, intel_rank, plan_order,
+    unvalidated_breadth,
 };
 use crate::llm::{Budget, LlmConfig};
 
@@ -33,6 +34,56 @@ use baseline::baseline;
 use directives::plan_directives;
 use llm::llm_extras;
 use openapi::spec_cases;
+
+/// The disclosure a cut plan must carry. `cases` must already be sorted in cut order; `dropped` is
+/// how many of them fall past the profile's cap.
+///
+/// Say it out loud. Before this existed, a plan that was cut read exactly like a plan that planned
+/// everything: the report gave no hint that N cases were ever composed and then discarded, so "no
+/// injection finding" could silently mean "the injection case was dropped by the cap". The dropped
+/// cases are named by technique, which is what an operator needs in order to raise the profile.
+/// This is also how added payload breadth announces its own cost: more payloads within a fixed cap
+/// means something else must go, and that trade should never be silent.
+///
+/// Unvalidated breadth is counted separately, because the kinds of dropped case mean different
+/// things to a reader: dropped pack rows mean this build ships more payloads than the profile can
+/// send (raise the profile, or trim the pack), while a dropped newly shipped probe means a check in
+/// this very build did not get its first run. Anything not counted there is a shipped, benchmarked
+/// probe -- the part an operator most needs named, because it is coverage the tool normally has.
+fn plan_cap_note(cases: &[PlannedCase], dropped: usize, profile: &str) -> String {
+    let limit = cases.len() - dropped;
+    let mut by_technique: std::collections::BTreeMap<String, usize> = Default::default();
+    let mut breadth: std::collections::BTreeMap<&'static str, usize> = Default::default();
+    for c in &cases[limit..] {
+        if let Some(kind) = unvalidated_breadth(c) {
+            *breadth.entry(kind).or_default() += 1;
+        }
+        *by_technique.entry(c.technique.clone()).or_default() += 1;
+    }
+    let named_breadth = if breadth.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "; of them: {}",
+            breadth
+                .iter()
+                .map(|(kind, n)| format!("{n} {kind}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
+    format!(
+        "plan cap: {dropped} case(s) dropped to fit the {} profile's {limit}-case limit ({}); \
+         nothing here was tested -- raise --depth/profile to plan them{}",
+        profile.trim().to_ascii_lowercase(),
+        by_technique
+            .iter()
+            .map(|(t, n)| format!("{n} {t}"))
+            .collect::<Vec<_>>()
+            .join(", "),
+        named_breadth
+    )
+}
 
 /// Build the plan with a seed derived from the target and profile (no run id available). Prefer
 /// [`plan_cases_seeded`] with `seed_from_run_id(run_id)` so every run has its own reproducible seed.
@@ -169,13 +220,48 @@ pub fn plan_cases_remembered_with_whitebox(
     }
     if focus.is_none() || depth != Depth::Quick {
         cases.extend(super::attacks::auth::plan_auth_attacks(d, creds, depth));
-        cases.extend(super::attacks::injection::plan_injection_attacks(
-            d, creds, depth,
-        ));
+        // Load the payload pack once here and hand it to the planner, rather than letting the
+        // planner read the operator directory itself: the same pack has to reach both the cases
+        // and the note below, and reading twice could plan from one directory and disclose another.
+        let attack_pack = super::attacks::packs::load();
+        if !attack_pack.problems.is_empty() {
+            // A pack that failed strict validation contributes nothing. Saying so in the plan is
+            // the only way an operator learns their payloads were not sent before the run starts.
+            notes.push(super::attacks::packs::description(&attack_pack));
+        }
+        let injection = super::attacks::injection::plan_injection_attacks_noting(
+            d,
+            creds,
+            depth,
+            &attack_pack,
+            &mut notes,
+        );
+        cases.extend(injection);
         cases.extend(super::attacks::bopla::plan_bopla_attacks(d, creds, depth));
         cases.extend(super::attacks::logic::plan_logic_attacks(d, creds, depth));
+        // The class the ordinary transport cannot carry at all. Its cases are not planned here —
+        // the request builder refuses control characters in a URL component by design, and that
+        // guard protects every other probe — so the plan says where the class IS tested instead of
+        // going silent about it (a silent absence of coverage is the defect this disclosure exists
+        // to prevent). See `attacks::crlf`.
+        notes.push(super::attacks::crlf::plan_note());
+        // The opposite case: a class that fits the ordinary transport exactly, so its probes are
+        // synthesized at execution time (they need three coordinated requests, which a planned
+        // case's companions provide) rather than as pre-planned rows. Disclosed here so the plan
+        // accounts for every class it will run. See `attacks::defaultsecret`.
+        notes.push(super::attacks::defaultsecret::plan_note());
+        // And the class on its own transport again, whose case count depends entirely on a hint:
+        // without the disclosure a run that planned zero AJP probes is indistinguishable, in the
+        // plan, from a run that checked and found nothing. The hint is evaluated with the same
+        // three sources the executor uses, so the plan cannot promise a probe the run then drops
+        // (or hide one it plans). See `attacks::ghostcat`.
+        notes.push(super::attacks::ghostcat::plan_note(
+            super::attacks::ghostcat::hinted(d, instructions),
+        ));
         if let Some(wb) = whitebox {
-            cases.extend(super::whitebox::plan_whitebox_cases(wb, creds, depth));
+            cases.extend(super::whitebox::plan_whitebox_cases_noting(
+                wb, creds, depth, &mut notes,
+            ));
         }
     }
     if let Some(instr) = instructions {
@@ -241,6 +327,11 @@ pub fn plan_cases_remembered_with_whitebox(
         // operations, then access control and the rest by priority
         let key = plan_order(changed);
         cases.sort_by_key(|c| key(c));
+        notes.push(plan_cap_note(
+            &cases[..],
+            cases.len() - depth.max_cases(),
+            profile,
+        ));
         cases.truncate(depth.max_cases());
     }
 

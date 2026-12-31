@@ -1,0 +1,86 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Verb-differential BFLA fixture",
+    "version": "1.0.0",
+    "description": "GET /admin/orders is the secured admin route; the dispatcher also serves PUT on that path (documented here so a scanner knows the verb exists), but the authorisation filter of the deployed target only guards the declared verb. See tests/fixtures/bfla-verb/server.py for the mode matrix and what is and is not modelled."
+  },
+  "paths": {
+    "/health": {
+      "get": {
+        "summary": "Liveness probe",
+        "responses": { "200": { "description": "ok" } }
+      }
+    },
+    "/admin/orders": {
+      "get": {
+        "summary": "Admin order aggregate",
+        "security": [ { "bearerAuth": [] } ],
+        "responses": {
+          "200": { "description": "aggregation rows" },
+          "401": { "description": "missing credential" },
+          "403": { "description": "credential without the admin role" }
+        }
+      },
+      "put": {
+        "summary": "Update the aggregation window",
+        "description": "Served by the dispatcher; the security story for this verb is exactly what the fixture models -- see server.py.",
+        "requestBody": {
+          "required": false,
+          "content": { "application/json": { "schema": { "type": "object" } } }
+        },
+        "responses": {
+          "200": { "description": "aggregation rows" },
+          "400": { "description": "invalid JSON body" },
+          "401": { "description": "missing credential" },
+          "403": { "description": "credential without the admin role" }
+        }
+      }
+    },
+    "/orders": {
+      "get": {
+        "summary": "Orders visible to the caller",
+        "security": [ { "bearerAuth": [] } ],
+        "responses": { "200": { "description": "rows" }, "401": { "description": "missing credential" } }
+      }
+    },
+    "/orders/{orderId}": {
+      "get": {
+        "summary": "One order the caller owns",
+        "security": [ { "bearerAuth": [] } ],
+        "parameters": [
+          { "name": "orderId", "in": "path", "required": true, "schema": { "type": "integer" } }
+        ],
+        "responses": {
+          "200": { "description": "the order" },
+          "401": { "description": "missing credential" },
+          "403": { "description": "not the owner" },
+          "404": { "description": "unknown order" }
+        }
+      },
+      "put": {
+        "summary": "Update an order the caller owns",
+        "security": [ { "bearerAuth": [] } ],
+        "parameters": [
+          { "name": "orderId", "in": "path", "required": true, "schema": { "type": "integer" } }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": { "application/json": { "schema": { "type": "object" } } }
+        },
+        "responses": {
+          "200": { "description": "the updated order" },
+          "400": { "description": "invalid JSON body" },
+          "401": { "description": "missing credential" },
+          "403": { "description": "not the owner" },
+          "404": { "description": "unknown order" }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": { "type": "http", "scheme": "bearer" }
+    }
+  }
+}

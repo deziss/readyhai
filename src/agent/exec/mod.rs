@@ -2,6 +2,7 @@
 //! safe failures to detect flakiness, and writes down exactly what was sent (reproduction curl)
 //! and seen.
 
+pub mod ajp;
 pub mod auth;
 pub mod bootstrap;
 pub mod builder;

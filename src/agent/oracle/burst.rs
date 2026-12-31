@@ -69,9 +69,36 @@ pub fn judge_burst_on_path(f: &BurstFacts, path: &str) -> OracleOutcome {
         .filter(|r| (200..=299).contains(&r.status))
         .collect();
     let n5xx = f.responses.iter().filter(|r| r.status >= 500).count();
+    // Two refusals that are *not* the same thing and must not be collapsed:
+    // 429/503 means the server shed load or rate-limited the burst, so the
+    // concurrency window it collapsed is not a measurement; 409 means the
+    // server detected the concurrent request and refused it, which is the
+    // documented safe response (`draft-ietf-httpapi-idempotency-key-header-06`
+    // 2.6/2.7: "Concurrent Request - The request was retried before the
+    // original request completed. The resource SHOULD respond with a resource
+    // conflict error"), and it makes any "without conflict rejection" claim
+    // about this burst factually false.
+    let throttled = f
+        .responses
+        .iter()
+        .filter(|r| r.status == 429 || r.status == 503)
+        .count();
+    let conflicts = f.responses.iter().filter(|r| r.status == 409).count();
     if n5xx > 0 {
         warnings.push(format!(
             "{n5xx} of {} concurrent requests answered HTTP 5xx; a server error is judged by the single-request case, it is not an invariant violation here",
+            f.responses.len()
+        ));
+    }
+    if throttled > 0 {
+        warnings.push(format!(
+            "{throttled} of {} concurrent responses were 429/503 refusals: the target rate-limited or shed part of the burst, so the concurrency window this run created is narrower than requested and a clean answer here is weak evidence",
+            f.responses.len()
+        ));
+    }
+    if conflicts > 0 {
+        warnings.push(format!(
+            "{conflicts} of {} concurrent responses were 409 Conflict: the target detected the concurrent request and refused it, the documented safe behaviour for a retried in-flight request",
             f.responses.len()
         ));
     }
@@ -242,6 +269,10 @@ pub fn judge_burst_on_path(f: &BurstFacts, path: &str) -> OracleOutcome {
     if !evaluated && is_single_use_flow && distinct_created_ids <= 1 {
         evaluated = true;
         if ok.len() >= 2 {
+            // Two or more concurrent successes violate the invariant no matter what
+            // the rest of the burst was answered with: a 429 or a 409 on a third
+            // request proves the target can refuse concurrency, and it still let
+            // these two through.
             checks.push(chk(
                 "race_condition",
                 Verdict::Fail,
@@ -250,6 +281,36 @@ pub fn judge_burst_on_path(f: &BurstFacts, path: &str) -> OracleOutcome {
                     "{} of {} concurrent identical requests succeeded on single-use flow '{path}' without conflict rejection",
                     ok.len(),
                     f.requested
+                ),
+            ));
+        } else if conflicts > 0 {
+            // Refusing to conclude is the only honest answer. The target demonstrably
+            // refused at least one concurrent request, but one 409 says nothing about
+            // what the others did to shared state, so neither "a duplicate slipped
+            // through" nor "duplicates are safely rejected" is established.
+            checks.push(chk(
+                "race_condition",
+                Verdict::Inconclusive,
+                None,
+                format!(
+                    "{} of {} concurrent requests on single-use flow '{path}' were refused with 409 Conflict: the target handles concurrent requests, so nothing can be claimed either way from this burst (and a 409 is not itself a fix -- it proves conflict handling, not atomic state changes)",
+                    conflicts,
+                    f.responses.len()
+                ),
+            ));
+        } else if throttled > 0 {
+            // The extra requests were refused, but by load shedding rather than by
+            // conflict detection. Crediting that to the target would be crediting a
+            // rate limiter for preventing a race.
+            checks.push(chk(
+                "race_condition",
+                Verdict::Inconclusive,
+                None,
+                format!(
+                    "{} of {} concurrent requests succeeded on '{path}' and {} were 429/503 refusals: a throttled request proves rate limiting, not that concurrent duplicates were rejected, so the invariant was not exercised",
+                    ok.len(),
+                    f.requested,
+                    throttled
                 ),
             ));
         } else {

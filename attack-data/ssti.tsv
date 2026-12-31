@@ -1,0 +1,7 @@
+id	applies	depth	risk	payload	oracle	oracle_arg	why
+jinja-action	TemplateOrText	standard	critical	{{1337*79}}	ssti_eval	105623	Jinja2/Twig/nunjucks action syntax; the product appearing means the server evaluated it
+el-interpolation	TemplateOrText	standard	critical	${1337*79}	ssti_eval	105623	JSP EL / Spring EL / FreeMarker / MVEL interpolation
+ruby-erb-hash	TemplateOrText	deep	critical	#{1337*79}	ssti_eval	105623	Ruby and Some Ruby-based template engines interpolate #{}
+erb-output-tag	TemplateOrText	deep	high	<%= 1337*79 %>	ssti_eval	105623	ERB / EJS / ASP output tag
+smarty-brackets	TemplateOrText	deep	high	[[1337*79]]	ssti_eval	105623	Smarty accepts square-bracket delimiters when configured, so a bare {{ }} probe can miss it
+thymeleaf-inline	TemplateOrText	deep	high	[(${1337*79})]	ssti_eval	105623	Thymeleaf inline expression unescaped output

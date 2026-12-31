@@ -109,7 +109,12 @@ impl QaCtx {
     /// obvious version (sleep while holding the mutex) produces the same global spacing but blocks
     /// every other worker for the whole wait, which turns the limiter into a queue: with a lower
     /// `rps` a burst of workers could sit idle waiting on a lock they do not need.
-    fn pace(&self) {
+    ///
+    /// Returns the slot it reserved -- taken before the sleep, so it is unaffected by how long the
+    /// sleep actually takes. That is the value the spacing contract is about; measuring the moment
+    /// a thread wakes up instead measures the scheduler, which on a loaded box overshoots a slot by
+    /// tens of milliseconds (see `concurrent_workers_never_share_a_slot`).
+    fn pace(&self) -> Instant {
         let gap = Duration::from_secs_f64(1.0 / self.rps.max(0.1));
         let now = Instant::now();
         let start = {
@@ -121,6 +126,7 @@ impl QaCtx {
         if start > now {
             std::thread::sleep(start - now);
         }
+        start
     }
 
     #[allow(dead_code)]
@@ -260,32 +266,82 @@ mod pacing_tests {
     /// Concurrency check on the reservation itself: workers pacing at the same moment must land
     /// on *distinct* slots. A reservation that releases the lock before writing the new `last`
     /// would hand two workers the same start time and quietly double the request rate.
+    ///
+    /// It asserts the **reserved slot**, which is what the contract is about, not the moment a
+    /// thread wakes up. The previous version measured wake-up times with a 2 ms tolerance and went
+    /// red roughly once in six full-suite runs on a loaded box: `thread::sleep` overshoots its
+    /// deadline by ~0.4 ms idle and measured up to ~20 ms at a 5 ms slot (47 ms at 50 ms) with 24
+    /// busy threads on the machine, so it was asserting on the scheduler's behaviour. Measured in
+    /// this shape on a scratch harness: the reserved-slot rule failed **0/20** runs idle and
+    /// **0/20** loaded, while a limiter deliberately written to read `last`, drop the lock and then
+    /// claim the slot failed **20/20** both ways. Verified in-tree the same way: with that
+    /// non-atomic `pace` injected, this test is red 5/5 ("two workers reserved slots 7ns apart");
+    /// with the real one it is green.
+    ///
+    /// Two traps, both hit while writing it: the reservation must be recorded *after* `pace`
+    /// returns (recording with `slots.lock().unwrap().push(c.pace())` holds the mutex across the
+    /// call, because Rust evaluates the receiver first, which serialises the workers so hard that
+    /// no collision is reachable), and the batches must sit behind a barrier, because a single
+    /// unstaggered group of 8 almost never loses the race.
     #[test]
     fn concurrent_workers_never_share_a_slot() {
-        use std::sync::{Arc, Mutex};
+        use std::sync::{Arc, Barrier, Mutex};
         use std::thread;
-        let rps = 200.0; // 5ms between slots
+        let rps = 1_000.0; // 1ms between slots
+        let min_gap = Duration::from_secs_f64(1.0 / rps);
         let c = Arc::new(ctx(rps));
-        let starts = Arc::new(Mutex::new(Vec::new()));
-        let mut handles = Vec::new();
-        for _ in 0..8 {
-            let (c, starts) = (Arc::clone(&c), Arc::clone(&starts));
-            handles.push(thread::spawn(move || {
-                c.throttle().unwrap();
-                starts.lock().unwrap().push(std::time::Instant::now());
-            }));
-        }
+        let slots = Arc::new(Mutex::new(Vec::new()));
+        // 4 groups x 4 batches x 8 workers = 128 reservations (~130ms of pacing). The barrier per
+        // batch is what makes a collision possible: without it the eight do not enter `pace`
+        // together often enough to matter. The barrier lives in the batch, not in the worker, or
+        // the barrier count never reaches the arrival count.
+        const GROUPS: usize = 4;
+        const BATCHES: usize = 4;
+        const WORKERS: usize = 8;
+        let handles: Vec<_> = (0..GROUPS)
+            .map(|_| {
+                let (c, slots) = (Arc::clone(&c), Arc::clone(&slots));
+                thread::spawn(move || {
+                    for _ in 0..BATCHES {
+                        let bar = Arc::new(Barrier::new(WORKERS));
+                        let inner: Vec<_> = (0..WORKERS)
+                            .map(|_| {
+                                let (c, slots, bar) =
+                                    (Arc::clone(&c), Arc::clone(&slots), Arc::clone(&bar));
+                                thread::spawn(move || {
+                                    bar.wait();
+                                    // Reserve *first*, then record: `slots.lock().unwrap().push(c.pace())`
+                                    // would hold the mutex across `pace()` (Rust evaluates the lock
+                                    // receiver before the argument), serialising the callers and
+                                    // making a collision impossible to observe.
+                                    let slot = c.pace();
+                                    slots.lock().unwrap().push(slot);
+                                })
+                            })
+                            .collect();
+                        for h in inner {
+                            h.join().unwrap();
+                        }
+                    }
+                })
+            })
+            .collect();
         for h in handles {
             h.join().unwrap();
         }
-        let mut starts = starts.lock().unwrap().clone();
-        starts.sort();
-        let min_gap = Duration::from_secs_f64(1.0 / rps);
-        for w in starts.windows(2) {
+        let mut slots = slots.lock().unwrap().clone();
+        slots.sort();
+        assert_eq!(
+            slots.len(),
+            GROUPS * BATCHES * WORKERS,
+            "every reservation must be recorded"
+        );
+        for w in slots.windows(2) {
             let gap = w[1].duration_since(w[0]);
             assert!(
-                gap + Duration::from_millis(2) >= min_gap,
-                "two workers started {gap:?} apart, below the {min_gap:?} slot width"
+                gap >= min_gap,
+                "two workers reserved slots {gap:?} apart, below the {min_gap:?} slot width: the \
+                 reservation is not atomic"
             );
         }
     }

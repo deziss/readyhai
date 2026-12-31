@@ -81,3 +81,15 @@ id = "stored-xss"
 rule = "stored_xss"
 component = "/comments*"
 
+
+# CRLF / HTTP header injection through the raw transport. `next` is fed to send_header verbatim by
+# the fixture, and the measured behaviour of that stack with a decoded CR/LF in the value decides
+# whether this fires: a genuine split is reported, a ValueError-500 or a refusal is inconclusive and
+# no defect is claimed. `optional` says exactly that: its absence is NOT counted as a miss, because
+# whether the byte pair survives to the header write is a property of the target measured at run
+# time, not something this suite can assert without lying.
+[[expect]]
+id = "crlf-redirect-split"
+rule = "crlf_header_injection"
+component = "/api/redirect*"
+optional = true

