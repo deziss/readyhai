@@ -94,6 +94,26 @@ async fn initialize_list_and_call_with_the_right_token() {
         .collect();
     assert_eq!(names.len(), 8, "{names:?}");
     assert!(names.contains(&"readyhai_scan") && names.contains(&"readyhai_agent_swarm"));
+    let reads: Vec<&str> = v["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| {
+            t["annotations"]["readOnlyHint"]
+                .as_bool()
+                .expect("every tool says whether it only reads")
+        })
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        reads,
+        [
+            "readyhai_checks",
+            "readyhai_run",
+            "readyhai_findings",
+            "readyhai_agent_status"
+        ]
+    );
 
     let r = post(
         &url,
