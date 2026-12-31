@@ -10,6 +10,11 @@ COPY src ./src
 # agent-skills/) the crate fails to compile: env!("OUT_DIR") is undefined.
 COPY build.rs ./
 COPY agent-skills ./agent-skills
+# Same failure mode for the payload pack: build.rs embeds attack-data/*.tsv, and a
+# missing directory does not even fail the build (embed_attack_data tolerates the
+# absent read_dir), so an image built without it silently ships an EMPTY payload
+# pack -- worse than the OUT_DIR break, because nothing errors.
+COPY attack-data ./attack-data
 COPY templates ./templates
 COPY tools.lock.toml ./
 COPY policies ./policies
