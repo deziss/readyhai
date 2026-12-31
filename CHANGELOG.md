@@ -4,6 +4,12 @@ All notable changes to ReadyHai are recorded here. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+## [3.15.1] - 2026-12-31
+
+### Fixed
+
+- **MCP tools say what they do.** Every tool now carries the MCP hints (`readOnlyHint` and the others), over stdio and HTTP. `readyhai_checks`, `readyhai_run`, `readyhai_findings` and `readyhai_agent_status` are read-only, so an agent host can run them without asking first; before, a host had to treat all eight as writes.
+
 ## [3.15.0] - 2026-12-30
 
 ### Added
