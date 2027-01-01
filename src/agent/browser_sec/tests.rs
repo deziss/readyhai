@@ -286,3 +286,207 @@ fn agent_detects_dom_xss_and_stored_xss_with_clean_control_and_verifies_k() {
         rep.triaged_defects
     );
 }
+
+#[test]
+fn storage_observations_are_a_note_and_never_a_finding() {
+    // The whole point of `storage_observations` is that the runner PROVED these values are not
+    // credentials. So the report must mention them (a reviewer wants to see the naming) while
+    // emitting zero defects for them, and while keeping the one real leak in `storage_leaks` at
+    // High. A future change that promotes an observation to a finding fails here, which is the
+    // direction we care about: a false "credential exposed" is the error that ruins a report.
+    let rep: BrowserSecReport = serde_json::from_value(json!({
+        "base_url": "https://app.example.test",
+        "storage_leaks": [{
+            "url": "https://app.example.test/dashboard",
+            "store": "localStorage",
+            "key": "access_token",
+            "kind": "jwt",
+            "preview": "<redacted len=148>"
+        }],
+        "storage_observations": [
+            { "url": "https://app.example.test/", "store": "localStorage", "key": "authMode", "preview": "<redacted len=4>" },
+            { "url": "https://app.example.test/", "store": "sessionStorage", "key": "sessionTimeout", "preview": "<redacted len=4>" }
+        ]
+    }))
+    .unwrap();
+
+    let (cases, results) = results_from_browser_report(&rep, "https://app.example.test");
+    assert_eq!(cases.len(), results.len());
+    let codes: Vec<&str> = results
+        .iter()
+        .filter_map(|r| r.oracle.as_ref())
+        .flat_map(|o| o.checks.iter().map(|c| c.code.as_str()))
+        .collect();
+    assert_eq!(
+        codes.iter().filter(|c| **c == "client_secret_leak").count(),
+        1,
+        "exactly one storage finding (the proved JWT), got {codes:?}"
+    );
+    let serialized = serde_json::to_string(&results).unwrap();
+    for key in ["authMode", "sessionTimeout"] {
+        assert!(
+            !serialized.contains(key),
+            "non-secret key `{key}` leaked into the findings as if it were a credential"
+        );
+    }
+
+    let notes = super::report_parser::storage_notes(&rep);
+    assert_eq!(notes.len(), 1, "one note, got {notes:?}");
+    assert!(notes[0].contains("authMode") && notes[0].contains("sessionTimeout"));
+    assert!(
+        notes[0].contains("NOT reported as findings"),
+        "the note must say it is not a finding: {}",
+        notes[0]
+    );
+}
+
+#[test]
+fn unreadable_storage_is_reported_as_untested_rather_than_clean() {
+    // A page that denies both storage areas yields no storage findings at all. Reporting nothing
+    // would read as "storage is fine", which is the silent-coverage-gap class this project keeps
+    // having to fix, so the run says it did not look.
+    let rep: BrowserSecReport = serde_json::from_value(json!({
+        "base_url": "https://app.example.test",
+        "storage_unreadable": true
+    }))
+    .unwrap();
+    let notes = super::report_parser::storage_notes(&rep);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("NOT TESTED"), "{}", notes[0]);
+
+    // and the absence of both signals stays silent -- no note is invented
+    let clean: BrowserSecReport =
+        serde_json::from_value(json!({ "base_url": "https://app.example.test" })).unwrap();
+    assert!(super::report_parser::storage_notes(&clean).is_empty());
+}
+
+#[test]
+fn missing_storage_fields_deserialise_to_nothing_rather_than_failing() {
+    // Older runner images (and the bundled Dockerfile tag) emit reports without either field.
+    // A required field would break every browser-sec run against a stale image, so both default.
+    let rep: BrowserSecReport =
+        serde_json::from_value(json!({ "base_url": "https://app.example.test" })).unwrap();
+    assert!(rep.storage_observations.is_empty());
+    assert!(!rep.storage_unreadable);
+    assert!(super::report_parser::storage_notes(&rep).is_empty());
+}
+
+#[test]
+fn a_report_produced_by_the_actual_runner_functions_parses_into_the_expected_shapes() {
+    // This is the literal JSON printed by `runners/playwright/storage.mjs` (via the same
+    // `collectStorageLeaks` + `mergeObservations` calls `agent_browser.mjs` makes) over two pages
+    // where `authMode` appears on BOTH. Hand-written fixtures can drift from the producer; this
+    // one pins the wire contract between the JS and the Rust, which is the seam where a rename is
+    // invisible to both test suites.
+    let raw = r#"{
+  "base_url": "https://app.example.test",
+  "storage_leaks": [
+    {"url":"https://app.example.test/","store":"localStorage","key":"access_token","kind":"jwt","preview":"<redacted len=98>"},
+    {"url":"https://app.example.test/x","store":"localStorage","key":"apiKey","kind":"api_key","preview":"<redacted len=15>"}
+  ],
+  "storage_observations": [
+    {"url":"https://app.example.test/","store":"localStorage","key":"authMode","preview":"<redacted len=4>"},
+    {"url":"https://app.example.test/","store":"localStorage","key":"sessionTimeout","preview":"<redacted len=4>"}
+  ]
+}"#;
+    let rep: BrowserSecReport = serde_json::from_str(raw).expect("runner payload must parse");
+    assert_eq!(rep.storage_leaks.len(), 2);
+    // one entry per (store, key) even though authMode was stored on both pages
+    assert_eq!(rep.storage_observations.len(), 2);
+    assert_eq!(rep.storage_observations[1].key, "sessionTimeout");
+    // the redaction contract: the runner sends a length, never a value
+    let serialized = serde_json::to_string(&rep).unwrap();
+    assert!(
+        !serialized.contains("eyJhbGciOi"),
+        "a token value reached the Rust side: {serialized}"
+    );
+    assert!(serialized.contains("<redacted len=98>"));
+
+    let notes = super::report_parser::storage_notes(&rep);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("2 key(s)"), "{}", notes[0]);
+}
+
+#[test]
+fn an_untainted_dom_sink_sample_is_not_promoted_to_dom_xss() {
+    // The runner records every dangerous sink the page *calls*, and healthy frameworks call
+    // `new Function` and `eval` all day (Angular's scanner logs exactly this). Promotion to a
+    // High finding requires the recorded sample to carry the canary or a markup shape --
+    // guard in `results_from_browser_report`. Nothing pinned either side of it before.
+    let rep: BrowserSecReport = serde_json::from_value(json!({
+        "base_url": "https://app.example.test",
+        "dom_sinks": [
+            { "sink": "Function", "url": "https://app.example.test/app.js", "sample": "return this" },
+            { "sink": "eval", "url": "https://app.example.test/vendor.js", "sample": "JSON.parse(localStorage.getItem(\"cfg\"))" }
+        ]
+    }))
+    .unwrap();
+    let (_cases, results) = results_from_browser_report(&rep, "https://app.example.test");
+    let codes: Vec<&str> = results
+        .iter()
+        .filter_map(|r| r.oracle.as_ref())
+        .flat_map(|o| o.checks.iter().map(|c| c.code.as_str()))
+        .collect();
+    assert!(
+        !codes.contains(&"dom_xss"),
+        "a sink call with untainted input is a library working, not XSS: {codes:?}"
+    );
+}
+
+#[test]
+fn a_canary_bearing_dom_sink_sample_is_promoted() {
+    // The positive side of the same guard: once the recorded sample carries the harness
+    // canary or one of the markup shapes, the sink call is proof untrusted input reached
+    // the sink, and it must be reported High -- dropping it here would be a silent false
+    // negative. Each marker is pinned ON ITS OWN (distinct pages, the parser dedups per
+    // component): a first version of this test put canary and markup in one sample, and a
+    // mutation deleting every markup term survived it (matrix m_guard_loses_markup_terms).
+    let cases: &[(&str, &str)] = &[
+        ("canary", "__rh_xss_hit reached the sink"),
+        ("img tag", r#"<IMG SRC=x> in a template string"#),
+        ("script tag", "<SCRIPT>fetch('//evil')</SCRIPT>"),
+        ("onerror attr", "handler string: onerror=alert(1)"),
+        ("javascript url", "href built from javascript:void(0)"),
+    ];
+    let sinks: Vec<Value> = cases
+        .iter()
+        .enumerate()
+        .map(|(i, (_, sample))| {
+            json!({ "sink": "innerHTML", "url": format!("https://app.example.test/p{i}"), "sample": sample })
+        })
+        .collect();
+    let rep: BrowserSecReport = serde_json::from_value(json!({
+        "base_url": "https://app.example.test",
+        "dom_sinks": sinks
+    }))
+    .unwrap();
+    let (_cases, results) = results_from_browser_report(&rep, "https://app.example.test");
+    let promoted: Vec<(String, Option<crate::agent::oracle::Severity>)> = results
+        .iter()
+        .filter_map(|r| {
+            r.oracle.as_ref().and_then(|o| {
+                o.checks
+                    .iter()
+                    .find(|c| c.code == "dom_xss")
+                    .map(|c| (r.component.clone(), c.severity))
+            })
+        })
+        .collect();
+    let expected: Vec<String> = (0..cases.len()).map(|i| format!("/p{i}")).collect();
+    assert_eq!(
+        promoted.len(),
+        cases.len(),
+        "each marker shape promotes ON ITS OWN: expected one dom_xss per page {expected:?}, got {promoted:?}"
+    );
+    for page in &expected {
+        let hit = promoted
+            .iter()
+            .find(|(c, _)| c == page)
+            .unwrap_or_else(|| panic!("page {page} was not promoted: {promoted:?}"));
+        assert_eq!(
+            hit.1,
+            Some(crate::agent::oracle::Severity::High),
+            "a promoted sink finding is High, never padding: {hit:?}"
+        );
+    }
+}

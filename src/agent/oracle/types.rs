@@ -205,6 +205,11 @@ pub struct Observation<'a> {
     pub headers: &'a [(String, String)],
     /// Response body (capped by the executor).
     pub body: &'a str,
+    /// `body` is the **prefix** of a larger response: the executor hit its read cap. A
+    /// signature absent from a truncated body has not been ruled out, it has not been looked
+    /// for, so verdicts that rest on absence may not draw from it. False means either the
+    /// whole body arrived or the reader cannot tell — never "the tail was checked".
+    pub truncated: bool,
     /// Decoded query/body values we sent (used for reflection checks).
     pub sent_values: &'a [String],
     pub is_spa_shell: bool,

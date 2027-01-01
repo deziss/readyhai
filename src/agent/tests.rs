@@ -3441,3 +3441,86 @@ mod remembering {
         assert_eq!(m.runs.len(), 4);
     }
 }
+
+/// Installment 28: the executor tells the *judge* when a body was cap-cut, and tells whoever
+/// reads the evidence file afterwards too. One fixture, two routes differing only in body size,
+/// both hit with the same markup payload — so the pair pins the whole chain end-to-end: the
+/// same judge rule reaches the small page and the cap-cut one, and only the flag differs.
+#[test]
+fn the_evidence_says_whether_the_body_it_recorded_was_cap_cut() {
+    use crate::agent::exec::clients::BODY_CAP;
+    let fx = start_server(Arc::new(|r: &Req| match (r.method, r.path) {
+        ("GET", "/big") => (
+            200,
+            "text/html",
+            vec![],
+            format!("<html><body>{}</body></html>", "A".repeat(BODY_CAP * 2)),
+        ),
+        ("GET", "/small") => (
+            200,
+            "text/html",
+            vec![],
+            "<html><body>short</body></html>".into(),
+        ),
+        _ => json(404, serde_json::json!({"error": "no such route"})),
+    }));
+    let mut o = exec_opts();
+    o.reruns = 0; // one read each: two requests, nothing else
+
+    let mut big = case("TC-BIG", "injection", "GET", "/big");
+    big.payload = Some(r#"<img src=x onerror=alert(1)>"#.into());
+    let mut small = case("TC-SMALL", "injection", "GET", "/small");
+    small.payload = Some(r#"<img src=x onerror=alert(1)>"#.into());
+    let rs = run_cases(&[big, small], &fx.base, &o);
+    let by_id = |id: &str| rs.iter().find(|c| c.case_id == id).expect("both cases ran");
+    let flag = |id: &str| {
+        by_id(id).evidence_detail.as_ref().unwrap()["response"]["body_truncated"].clone()
+    };
+    let reflection = |id: &str| {
+        by_id(id)
+            .oracle
+            .as_ref()
+            .expect("every judged case carries its oracle outcome")
+            .checks
+            .iter()
+            .find(|k| k.code == "injection_reflection")
+            .unwrap_or_else(|| panic!("{id} sent markup to an HTML body: {:?}", by_id(id).oracle))
+    };
+
+    // The evidence file speaks for itself.
+    assert_eq!(
+        flag("TC-BIG"),
+        serde_json::Value::Bool(true),
+        "a body longer than the cap must be reported as truncated in its own evidence"
+    );
+    assert_eq!(
+        flag("TC-SMALL"),
+        serde_json::Value::Bool(false),
+        "an ordinary short body must not be padded with a truncation warning"
+    );
+    // The reader-visible consequence: the stored body *is* the cut prefix, so the flag is the
+    // only thing separating it from a complete response.
+    assert_eq!(
+        by_id("TC-BIG").response_body.as_ref().unwrap().len(),
+        BODY_CAP,
+        "the stored body is the prefix; pinned so the flag stays meaningful"
+    );
+    // Same rule, same payload, two bodies: the small page earns the negative verdict, the
+    // cap-cut one may not. This is the pin that proves judge and evidence share one fact.
+    assert_eq!(
+        reflection("TC-SMALL").verdict,
+        crate::agent::oracle::Verdict::Pass,
+        "control: the whole body was read, so 'not reflected' is earned"
+    );
+    assert_eq!(
+        reflection("TC-BIG").verdict,
+        crate::agent::oracle::Verdict::Inconclusive,
+        "the same absence claim on a cap-cut body must soften: {:?}",
+        reflection("TC-BIG")
+    );
+    assert!(
+        reflection("TC-BIG").detail.contains("truncated"),
+        "and must say why: {}",
+        reflection("TC-BIG").detail
+    );
+}

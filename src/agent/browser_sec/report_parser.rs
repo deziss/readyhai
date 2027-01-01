@@ -313,3 +313,46 @@ pub fn results_from_browser_report(
 
     (cases, results)
 }
+
+/// Run notes about client storage that must NOT become findings.
+///
+/// Two cases, both about the absence of a claim:
+///
+/// 1. `storage_observations` — keys named like credentials (`authMode`, `sessionTimeout`) whose
+///    values the runner checked and proved are not secrets. Turning one of these into a defect is
+///    the exact over-claim this module exists to prevent, so it is reported as a note: a reviewer
+///    can still see the naming, and a run that later starts storing a real secret under such a key
+///    will produce the High finding then, from evidence.
+/// 2. `storage_unreadable` — the page refused both `localStorage` and `sessionStorage`, so *no*
+///    storage claim of any kind is possible. Silence here would read as "storage was clean", which
+///    is the silent-coverage-gap class this campaign keeps hitting, so it says so instead.
+///
+pub fn storage_notes(rep: &BrowserSecReport) -> Vec<String> {
+    let mut notes = Vec::new();
+    if !rep.storage_observations.is_empty() {
+        let keys: Vec<String> = rep
+            .storage_observations
+            .iter()
+            .take(8)
+            .map(|o| format!("{}:{}", o.store, o.key))
+            .collect();
+        let more = rep.storage_observations.len().saturating_sub(keys.len());
+        let tail = if more > 0 {
+            format!(" (+{more} more)")
+        } else {
+            String::new()
+        };
+        notes.push(format!(
+            "client storage: {} key(s) named like credentials hold non-secret values and are NOT reported as findings: {}{tail}",
+            rep.storage_observations.len(),
+            keys.join(", ")
+        ));
+    }
+    if rep.storage_unreadable {
+        notes.push(
+            "client storage: NOT TESTED — the page denied access to localStorage and sessionStorage, so no claim about stored credentials is possible for this target"
+                .to_string(),
+        );
+    }
+    notes
+}

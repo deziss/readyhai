@@ -1862,6 +1862,7 @@ mod tests {
             super::super::oracle::judge(
                 c,
                 &super::super::oracle::Observation {
+                    truncated: false,
                     status: 200,
                     content_type: "text/plain",
                     headers: &no_headers,
@@ -1879,6 +1880,7 @@ mod tests {
             super::super::oracle::judge(
                 c,
                 &super::super::oracle::Observation {
+                    truncated: false,
                     status: 200,
                     content_type: "text/html",
                     headers: &no_headers,
@@ -1909,6 +1911,7 @@ mod tests {
             outcomes.push(super::super::oracle::judge(
                 c,
                 &super::super::oracle::Observation {
+                    truncated: false,
                     status: 200,
                     content_type: "application/json",
                     headers: &granted,

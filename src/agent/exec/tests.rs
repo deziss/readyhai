@@ -956,6 +956,7 @@ fn gql_verdict(c: &PlannedCase, out: &ProbeOutcome) -> (crate::agent::oracle::Ve
     let judged = crate::agent::oracle::judge(
         c,
         &crate::agent::oracle::Observation {
+            truncated: false,
             status: out.seen.status,
             content_type: "application/json",
             headers: &[],

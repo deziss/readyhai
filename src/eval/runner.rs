@@ -4,7 +4,9 @@ use anyhow::{Context, Result, bail};
 use std::path::Path;
 use std::time::Instant;
 
-use super::fixture::{ENV_LOCK, EnvGuard, Fixture, exec_agent, exec_qa, exec_repo, rel, role_env};
+use super::fixture::{
+    ENV_LOCK, EnvGuard, Fixture, exec_agent, exec_browser, exec_qa, exec_repo, rel, role_env,
+};
 use super::parser::{load_suites, resolve_root};
 use super::report::{pct, render_markdown};
 use super::scoring::{score_run, summarize_suite};
@@ -99,6 +101,7 @@ fn run_once(
         SuiteKind::Qa => exec_qa(spec, root, &url)?,
         SuiteKind::Agent => exec_agent(spec, root, &dir, &url, &spec.thresholds)?,
         SuiteKind::Repo => exec_repo(spec, root)?,
+        SuiteKind::Browser => exec_browser(spec, root)?,
     };
     let seconds = started.elapsed().as_secs_f64();
     let requests = fixture.as_ref().map_or(0, Fixture::requests);

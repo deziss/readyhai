@@ -770,6 +770,152 @@ mod site_tests {
     }
 
     #[test]
+    fn a_page_with_no_visible_text_its_window_is_never_a_catch_all() {
+        // The dangerous direction of the fingerprint window, end to end. Every answer here begins
+        // with a <script> that never closes inside the first 256 KiB, so normalise_text erases the
+        // whole window: the invented not-found paths, the SPA shell and a REAL checkout page all
+        // normalise to the empty string. Before `fingerprint` refused on an empty window they also
+        // hashed alike (sha256 of the empty string is one constant), so the checkout page was
+        // flagged catch-all, given InputSurface::None and dropped from planning and every attack
+        // that filters on it -- a false negative that is never reported anywhere. The site must
+        // instead refuse to calibrate at all and say so.
+        let bundle =
+            |n: usize, payload: &str| format!("<!DOCTYPE html><script>{}", payload.repeat(n));
+        // The link is what makes /checkout a discovered route; it carries no text, so visitor-
+        // visible text inside the window is still nothing.
+        let shell = format!(
+            "<html><body><a href=\"/checkout\"></a>{}</body></html>",
+            bundle(
+                8_000,
+                "window.__APP={build:'generic'};function boot(){/* webpack runtime */}"
+            )
+        );
+        let checkout = bundle(
+            60_000,
+            "async function submitCard(t){const r=await fetch('/api/checkout',{method:'POST'}",
+        );
+        assert!(
+            checkout.len() > shell.len() * 4,
+            "fixture: the real page must be obviously different from the shell, {} vs {}",
+            checkout.len(),
+            shell.len()
+        );
+        let (port, _) = site(move |_host, p| match p.split('?').next().unwrap() {
+            "/checkout" => html(&checkout),
+            // the shell answers everything else, including the random calibration paths -- and it
+            // links /checkout so a real route reaches the matcher
+            _ => html(&shell),
+        });
+        let mut b = budget();
+        let d = discover_scoped(&format!("http://127.0.0.1:{port}"), None, 20, &mut b, None);
+        assert!(
+            d.soft404.is_none(),
+            "a target whose answers carry no visible text inside the window was calibrated anyway              ({:?}) -- there is nothing to compare against",
+            d.soft404
+        );
+        assert!(
+            d.notes
+                .iter()
+                .any(|n| n.contains("fingerprint window") || n.contains("no visible text")),
+            "refusing to calibrate must be reported, not silent: {:?}",
+            d.notes
+        );
+        let c = route(&d, "/checkout");
+        assert!(
+            !c.catch_all,
+            "a real page was discarded as a catch-all (status {}, surface {:?})",
+            c.status_code, c.input_surface
+        );
+    }
+
+    #[test]
+    fn a_refused_calibration_sample_is_reported_even_when_calibration_succeeds() {
+        // A skipped sample is only useful if the operator is told about it, including when the
+        // fingerprint *was* established from the others. `random_paths` asks for two root-level
+        // paths and exactly one nested one (in path order), so the nested request is the one thing
+        // a fixture can steer deterministically: it is answered with a script-only page, and the
+        // rest with a readable template. Without the note the outcome looks like a healthy
+        // calibration, when in fact one of the three answers told us something.
+        let bundle = format!(
+            "<!DOCTYPE html><script>{}",
+            "window.__B={r:function(){return fetch('/api/x',{method:'POST'})}};".repeat(8_000)
+        );
+        let shell = "<html><body><p>Nothing here</p><a href=\"/about\">a</a></body></html>";
+        let (port, _) = site(move |_host, p| {
+            let p = p.split('?').next().unwrap();
+            if p.matches('/').count() >= 2 {
+                html(&bundle)
+            } else {
+                html(shell)
+            }
+        });
+        let mut b = budget();
+        let d = discover_scoped(&format!("http://127.0.0.1:{port}"), None, 20, &mut b, None);
+        assert!(
+            d.soft404.is_some(),
+            "the two readable samples must still establish the fingerprint: {:?}",
+            d.notes
+        );
+        assert!(
+            d.notes.iter().any(|n| n.contains("catch-all")),
+            "{:?}",
+            d.notes
+        );
+        assert!(
+            d.notes
+                .iter()
+                .any(|n| n.contains("no visible text inside the fingerprint window")),
+            "the refused sample was swallowed: {:?}",
+            d.notes
+        );
+    }
+
+    #[test]
+    fn a_target_that_calibrates_still_keeps_a_route_it_cannot_read() {
+        // The other half of the same rule, with the calibration *on*. Here the invented paths
+        // answer with a short readable template, so the target calibrates and every route is
+        // compared against it. /checkout is a large SPA bundle whose visible text begins past the
+        // 256 KiB window, so the crawler reads only script: it cannot be compared at all. Treating
+        // "cannot compare" as "matches" discards a live attack surface exactly as convincingly as
+        // a false match would, and just as silently.
+        // The form is ahead of the script so it survives the byte cut (it is a tag, so it adds no
+        // text and the window still reads as empty): it lets the test check the route is left
+        // marked as something an attack may drive.
+        let bundle = format!(
+            "<!DOCTYPE html><body><form action=\"/api/checkout\"><input name=\"card\"></form>\
+             <script>{}",
+            "window.__B={r:function(){return fetch('/api/x',{method:'POST'})}};".repeat(8_000)
+        );
+        assert!(
+            bundle.len() > 8 * crate::agent::discover::soft404::FINGERPRINT_WINDOW / 5,
+            "fixture: the bundle must comfortably exceed the comparison window, got {}",
+            bundle.len()
+        );
+        let shell = "<html><body><p>Page not found</p><a href=\"/checkout\">c</a>\
+                     <a href=\"/gone\">g</a></body></html>";
+        let (port, _) = site(move |_host, p| match p.split('?').next().unwrap() {
+            "/checkout" => html(&bundle),
+            _ => html(shell),
+        });
+        let mut b = budget();
+        let d = discover_scoped(&format!("http://127.0.0.1:{port}"), None, 20, &mut b, None);
+        assert!(d.soft404.is_some(), "calibration should have succeeded");
+        // /gone answers with the shell, which the window *can* read: matching must still work
+        assert!(
+            route(&d, "/gone").catch_all,
+            "the readable catch-all template stopped being caught -- the guard must not disable \
+             matching"
+        );
+        let c = route(&d, "/checkout");
+        assert!(
+            !c.catch_all,
+            "a route the agent could not read was declared a catch-all (status {}, surface {:?})",
+            c.status_code, c.input_surface
+        );
+        assert_eq!(c.input_surface, InputSurface::Form);
+    }
+
+    #[test]
     fn a_real_404_is_calibrated_too_and_nothing_is_flagged() {
         let (port, _) = site(|_, p| match p {
             "/" => html(r#"<html><body><a href="/real">r</a></body></html>"#),

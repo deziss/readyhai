@@ -16,6 +16,12 @@ pub struct Seen {
     pub headers: Vec<(String, String)>,
     pub body: String,
     pub latency_ms: u64,
+    /// The body was cut short by [`BODY_CAP`], so every signature below it is *unread*, not
+    /// absent. Deliberately conservative in the safe direction: true whenever the read filled
+    /// the cap, which includes an exactly-cap-sized healthy body, and false only when it is
+    /// certain the whole body arrived. A false `truncated` would let a negative verdict claim
+    /// the untested tail was clean, so the bias goes the other way.
+    pub truncated: bool,
 }
 
 /// One outgoing request. `bearer` is the only way a credential can be attached.
@@ -155,12 +161,17 @@ impl Clients {
             .unwrap_or_default();
         let mut buf = Vec::new();
         let _ = resp.take(BODY_CAP as u64).read_to_end(&mut buf);
+        // `let _ =` here (predating this installment) is why the cap was silent: whether the
+        // stream ended at the cap or on its own was read, judged and stored nowhere. The body
+        // is preserved byte-for-byte; only the *honesty* about it changes.
+        let truncated = buf.len() >= BODY_CAP;
         Ok(Seen {
             status,
             content_type,
             headers,
             body: String::from_utf8_lossy(&buf).into_owned(),
             latency_ms: t0.elapsed().as_millis() as u64,
+            truncated,
         })
     }
 }

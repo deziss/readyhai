@@ -240,6 +240,7 @@ pub(crate) fn exec_http(
                 let outcome = oracle::judge(
                     c,
                     &Observation {
+                        truncated: seen.truncated,
                         status: seen.status,
                         content_type: &seen.content_type,
                         headers: &seen.headers,
@@ -380,6 +381,9 @@ pub(crate) fn exec_http(
         "status": seen.status, "content_type": seen.content_type, "latency_ms": seen.latency_ms,
         "headers": redacted_headers(&seen.headers),
         "body_excerpt": crate::llm::untrusted::redact_then_truncate(&seen.body, 4000),
+        // The excerpt is itself clipped, so a reader of the evidence must not be able to tell
+        // either way whether the *transport* saw the whole body. Same fact the judge was told.
+        "body_truncated": seen.truncated,
     });
     if !first_chain.is_empty() {
         detail["response"]["final_url"] = json!(crate::llm::untrusted::redact_then_truncate(

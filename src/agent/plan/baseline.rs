@@ -11,6 +11,73 @@ use super::helpers::{mk, user_or_anon};
 use super::surface::{describe_route, is_walled, ledger_row, liveness_expectation, surface_of};
 use super::types::{SQLI, XSS};
 
+/// Per-family ceilings on how many discovered routes one technique is aimed at. Deliberate: a
+/// plan that tried every technique on every route cannot be sent at any profile. Both are
+/// disclosed when they cut (see `capped`), and `plan/tests.rs` pins both numbers, so raising one
+/// is a decision someone has to make twice.
+const FORGED_BEARER_ROUTES: usize = 3;
+const API_LIVENESS_ROUTES: usize = 3;
+
+/// How many dropped routes a ceiling note spells out before switching to a count. The rest are
+/// still counted, because a note that only says "12 dropped" leaves an operator unable to tell
+/// which surface was left alone.
+const CEILING_NAMES: usize = 5;
+
+/// Take at most `limit` routes of one attack family and, when the ceiling cut any, say so in the
+/// plan notes.
+///
+/// The per-family ceilings exist for a reason -- a plan that aimed every technique at every
+/// discovered route is unaffordable at any profile -- but before this they were the one place a
+/// discovered attack surface could vanish from a run *without a word*: the global `max_cases`
+/// truncation in `plan::plan_cases` already announces itself (`plan_cap_note`), while these
+/// ceilings cut silently, so "no auth finding on /profile" read exactly like "/profile was tested
+/// and held". A drop is now disclosed with the names of the routes that got no case for this
+/// technique. Nothing is claimed about whether something else covered them: that is a question for
+/// the rest of the plan, not something this function can see.
+fn capped<'a>(
+    what: &str,
+    limit: usize,
+    all: impl Iterator<Item = &'a DiscoveredRoute>,
+    notes: &mut Vec<String>,
+) -> Vec<&'a DiscoveredRoute> {
+    let mut all = all.peekable();
+    let taken: Vec<&'a DiscoveredRoute> = all.by_ref().take(limit).collect();
+    let dropped: Vec<&'a DiscoveredRoute> = all.collect();
+    if !dropped.is_empty() {
+        notes.push(ceiling_note(what, limit, &dropped));
+    }
+    taken
+}
+
+/// The note itself. `what` names the technique whose ceiling fired, so the reader learns which
+/// check was not made rather than that "something" was skipped.
+fn ceiling_note(what: &str, limit: usize, dropped: &[&DiscoveredRoute]) -> String {
+    let named: Vec<&str> = dropped
+        .iter()
+        .take(CEILING_NAMES)
+        .map(|r| r.path.as_str())
+        .collect();
+    let more = dropped.len() - named.len();
+    let who = if more > 0 {
+        format!("{}, +{more} more", named.join(", "))
+    } else {
+        named.join(", ")
+    };
+    // Built from parts rather than one long continued literal: the wording is a claim about
+    // coverage, and two attempts at a `\`-continued literal here silently shipped a literal
+    // backslash into the report text. `concat!` joins at compile time with no escape risk.
+    let tail = concat!(
+        ". That check was not made on them. The limit is fixed in the deterministic baseline, so ",
+        "a deeper profile does not raise it (another case may still aim at a route for a ",
+        "different reason)"
+    );
+    format!(
+        "{what} ceiling: this plan aims {what} at {limit} discovered route(s) at most, and {n} \
+         more received no such case: {who}{tail}",
+        n = dropped.len()
+    )
+}
+
 pub(crate) fn baseline(
     d: &Discovery,
     creds: &Credentials,
@@ -152,6 +219,46 @@ pub(crate) fn baseline(
             "deterministic",
         ));
     }
+    // The same core pair under a context path the target *declared for itself*. An app
+    // mounted at `/tenant/v1` keeps its dotfiles at `/tenant/v1/.env`, and a root-anchored
+    // probe plan is blind to it: the oracle (`is_sensitive_path`, `sensitive_checks`)
+    // already judges any such component correctly, so the entire false negative was that
+    // no case was ever aimed there. Two bounds keep this doctrine, not wordlisting: the
+    // prefix comes only from the spec's own `servers[0].url` (nothing is ever *guessed* --
+    // no other context path is probed, and no spec means no extra paths), and only the
+    // always-on core pair replicates -- never the 23-path budget-gated extended family,
+    // which would
+    // multiply request cost with no matching claim. The empty base needs nothing: it is
+    // the root the loop above already plans.
+    if let Some(base) = d
+        .spec
+        .as_ref()
+        .map(|s| s.base_path.trim_end_matches('/'))
+        .filter(|b| b.len() > 1 && b.starts_with('/'))
+    {
+        for (suffix, what) in [
+            (".env", "Environment file"),
+            (".git/config", "Git metadata"),
+        ] {
+            let p = format!("{base}/{suffix}");
+            if out.iter().any(|c| c.component == p) {
+                continue;
+            }
+            out.push(mk(
+                "authz",
+                format!("{what} is not publicly readable under the declared API base ({p})"),
+                "GET",
+                p,
+                "Direct GET for a sensitive file under the context path the spec declares",
+                None,
+                "HTTP 403 or 404; no credentials or configuration in the response",
+                Some(403),
+                "critical",
+                "anon",
+                "deterministic",
+            ));
+        }
+    }
     if tech.is_php {
         out.push(mk(
             "authz",
@@ -168,15 +275,17 @@ pub(crate) fn baseline(
         ));
     }
     // routes that demanded credentials during discovery: a forged token must not open them
-    for r in routes
-        .iter()
-        .filter(|r| {
+    let forged_on = capped(
+        "forged bearer token",
+        FORGED_BEARER_ROUTES,
+        routes.iter().copied().filter(|r| {
             matches!(r.status_code, 401 | 403)
                 && !r.catch_all
                 && !matches!(r.source.as_str(), "probe" | "openapi")
-        })
-        .take(3)
-    {
+        }),
+        notes,
+    );
+    for r in forged_on {
         let mut c = mk(
             "authz",
             format!("Forged bearer token is rejected on {}", r.path),
@@ -368,18 +477,20 @@ pub(crate) fn baseline(
     // The API routes discovery found (no spec describes them): one authenticated read each, the
     // positive path. A walled route is read as the test account; with none there is nothing to
     // learn from the 401 the forged-token case does not already say.
-    for r in real
-        .iter()
-        .filter(|r| {
+    let liveness_on = capped(
+        "API liveness",
+        API_LIVENESS_ROUTES,
+        real.iter().copied().filter(|r| {
             r.is_api
                 && r.path != "/"
                 && r.method.eq_ignore_ascii_case("GET")
                 && !r.catch_all
                 && !r.path.contains(['{', '?'])
                 && (has_role || !is_walled(r))
-        })
-        .take(3)
-    {
+        }),
+        notes,
+    );
+    for r in liveness_on {
         let as_role = has_role && is_walled(r);
         let (expected, behavior) = if as_role {
             (Some(200), "HTTP 2xx with the test account")

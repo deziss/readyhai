@@ -7,6 +7,11 @@
   "homepage": "https://github.com/deziss/readyhai",
   "private": true,
   "type": "module",
+  "//": "scripts.test runs only the browser-less tests (43 cases) and needs NO npm install: each file imports only node: builtins and the module under test, verified by running the suite with node_modules moved away. That is what makes the `runner-tests` job in .github/workflows/ci.yml cheap. scripts.test:browser covers interactMode, which drives a real Chromium page, so it is separate and is not run by ci.yml (see the note in interact.test.mjs). Without scripts.test, `npm test` in this package matched nothing and CI never ran any of it, which is how the credential classifier shipped with 27 tests that no job executed.",
+  "scripts": {
+    "test": "node --test storage.test.mjs navigation.test.mjs devtools.test.mjs",
+    "test:browser": "node --test interact.test.mjs"
+  },
   "dependencies": {
     "axe-core": "4.14.0",
     "chrome-launcher": "1.2.3",

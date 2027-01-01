@@ -1,5 +1,6 @@
 //! Deterministic severity rule table and failure classification metadata.
 
+use super::super::oracle::framing::FRAMING_CODE;
 use super::super::oracle::{Severity, Technique};
 
 /// The single severity rule table. Every failed check in the agent (oracle::judge, the stateful
@@ -80,6 +81,18 @@ pub fn severity_for(code: &str, tech: Technique) -> Severity {
         // severity would be claiming an observation we did not make, the exact error the audited
         // WCVS/autopoisoner/toxicache checks make.
         "cacheable_session_exposure" => Severity::Medium,
+        // Ambiguous message framing: a response declaring both framings, or ending its transfer
+        // codings on something other than `chunked`. Low, and the reason matters: RFC 9112 §6.3 does
+        // call this a condition that "ought to be handled as an error", so it is a real spec defect,
+        // but what it *proves* is only that two hops on the path are allowed to disagree about where
+        // a message ends. The consequence everyone wants to attach to it — request smuggling — needs
+        // a second parser observed disagreeing on a live wire, and this check observes exactly zero
+        // of those (see `oracle/framing.rs`). Grading it at the severity of a demonstrated desync
+        // would be claiming an observation we did not make, which is the same error this table
+        // already refuses for `oast_xxe_oob` (High, not Critical) and `cacheable_session_exposure`
+        // (Medium, not cache-poisoning). Low also sits under the default `warn_severity`, so it
+        // cannot silently inflate a run's headline.
+        FRAMING_CODE => Severity::Low,
         // Names proved to exist, values not proved readable. Deliberately one notch under
         // `graphql_schema_disclosure`, which additionally holds a resolve request returning the
         // field: without that half this is an aid to blind enumeration, not a demonstrated read.
@@ -141,6 +154,7 @@ pub const FAILURE_CODES: &[&str] = &[
     "graphql_name_enumeration",
     "graphql_field_authz_ordering_bypass",
     "cacheable_session_exposure",
+    FRAMING_CODE,
     "control_differential",
     "expected_status",
     "expected_redirect",
@@ -232,6 +246,11 @@ pub(crate) fn class_meta(
             "Send `Cache-Control: private, no-store` (or add a `Vary` covering every header and \
 cookie that changes the body) on any response that sets a cookie or renders a session, so a shared \
 cache cannot hold one user's body under another user's key.",
+        ),
+        FRAMING_CODE => (
+            "Response is ambiguously framed (framing-level blind spot)",
+            "OWASP A05:2021 Security Misconfiguration (CWE-444 Inconsistent Interpretation of HTTP Requests)",
+            "Make every hop agree on one framing: strip `Content-Length` whenever a `Transfer-Encoding` is present (RFC 9112 §6.3 requires an intermediary to do exactly this before forwarding), reject requests whose final transfer coding is not `chunked`, and terminate 1xx/204/304 at the first empty line. Note what this finding does *not* say: no desync was attempted or proven — it reports that the target emits a message two hops may parse differently.",
         ),
         "cookie_hygiene" => (
             "Session cookie missing HttpOnly or Secure attributes",

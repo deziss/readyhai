@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use super::checks::{agent_defects, agent_stats, build_fixture_repo, change_checks, memory_checks};
-use super::types::{Check, Observed, RunStats, SuiteSpec, Thresholds};
+use super::types::{Check, Observed, RunStats, SuiteKind, SuiteSpec, Thresholds};
 
 /// Serialises everything that mutates process environment.
 pub(crate) static ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -250,6 +250,61 @@ pub(crate) fn exec_repo(spec: &SuiteSpec, root: &Path) -> Result<Outcome> {
         .collect();
     Ok(Outcome {
         verdict: format!("{:?}", run.verdict),
+        observed,
+        checks: vec![],
+        stats: RunStats::default(),
+    })
+}
+
+/// Replay a *captured* Playwright report through the parser that live browser scans use
+/// (`web::parse_playwright`), so the storage/classifier wire contract is graded offline: the
+/// crawler needs Docker and a real browser, but the `web.storage_secret` / `web.storage_key_review`
+/// / `web.console` / navigation judgements all live in this pure function. The report is fixture
+/// data; the `location` of every finding is the page URL *inside* the report, so the component
+/// matchers work exactly as in a live run. Kind `browser` is byte-deterministic -- a file in, a
+/// Vec of findings out -- and never starts a server, Docker, or a browser.
+pub(crate) fn exec_browser(spec: &SuiteSpec, root: &Path) -> Result<Outcome> {
+    let path = rel(
+        root,
+        spec.target
+            .browser_report
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("kind browser needs target.browser_report"))?,
+    );
+    let text = std::fs::read_to_string(&path)
+        .with_context(|| format!("read browser report {}", path.display()))?;
+    // The same call the live check makes (src/web/playwright.rs). Err means the *fixture* report
+    // is malformed -- a harness failure -- and fails this run, which is correct.
+    let (findings, _console_lines) = crate::web::parse_playwright(&text)?;
+    let active: Vec<_> = findings
+        .iter()
+        .filter(|f| f.status != crate::model::FindingStatus::Suppressed)
+        .collect();
+    let observed = active
+        .iter()
+        .map(|f| Observed {
+            rules: vec![f.rule.clone()],
+            component: f.location.clone(),
+            title: f.title.clone(),
+        })
+        .collect();
+    // Severity summary so a suite can pin the *shape*, not just a name: e.g. "F6H3M1L2I0" = six
+    // findings, exactly 3 High / 1 Medium / 2 Low / 0 Info. [[expect]] matches rule ids, and rule
+    // ids do not carry severity -- so without this, promoting every Low review row to a High
+    // credential leak would still score recall 1.0 at 0 false positives. Verdict here is not an
+    // engine verdict (no engine runs); it is a deterministic function of the findings, and suites
+    // pin it with `expect_verdict`.
+    let sev = |s: crate::model::Severity| active.iter().filter(|f| f.severity == s).count();
+    let verdict = format!(
+        "F{}H{}M{}L{}I{}",
+        active.len(),
+        sev(crate::model::Severity::High),
+        sev(crate::model::Severity::Medium),
+        sev(crate::model::Severity::Low),
+        sev(crate::model::Severity::Info)
+    );
+    Ok(Outcome {
+        verdict,
         observed,
         checks: vec![],
         stats: RunStats::default(),

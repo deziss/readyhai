@@ -1,0 +1,83 @@
+# Suite: the well-known-path false-positive class, graded end-to-end. Installment 23 fixed
+# `oracle::signatures::is_sensitive_path` so a *dotted path segment* that is actually a
+# published RFC 8615 discovery document (`/tenant/v1/.well-known/openid-configuration`) is
+# no longer treated as a hidden dotfile. That fix had only a unit test; a graded run is the
+# only thing that can show the two halves (find the real dotfile leaks, do NOT find the
+# public docs) holding together in one agent pass. Redundancy audit: no other shipped suite
+# expects the `sensitive_exposure` rule, so this fills a real coverage gap.
+#
+# Fixture: tests/fixtures/well-known/server.py + openapi.json (mounted app at /tenant/v1).
+# What the bench grades and what it refuses to grade (doctrine 7):
+#   200 + secret-bearing body on /.env and /.git/config
+#                          -> the findings (rule `sensitive_exposure`, always-planned
+#                             baseline cases; the fixture ships them only in defect mode)
+#   200 on any /.well-known/* document, at root OR behind a context path
+#                          -> public by contract. The mounted OIDC document is also an
+#                             unsecured GET op in the spec, so the contract read executes
+#                             it on every run: if a `sensitive_exposure` ever regrows on a
+#                             `.well-known` component it is an unallowable false positive
+#                             and this suite (clean twin especially) goes red. There is
+#                             deliberately NO [[allow]] row whitelisting `.well-known`.
+#   404 on /tenant/v1/.aws/credentials
+#                          -> shows "a dot segment is not automatically a leak" cuts both
+#                             ways: no case asks for a finding on a mere 404, and a run
+#                             that hallucinated credentials would have to invent a 2xx the
+#                             fixture never gives.
+# What is NOT claimed: the agent has no wordlist path-guessing capability. It replicates
+# the core dotfile pair under a base path ONLY when the OpenAPI `servers` entry declares
+# that base (installment 25); a dotfile behind an undeclared, merely-crawled context path
+# (e.g. /realms/acme/.env) is never probed and is not a graded case anywhere in this
+# suite -- the fixture keeps those paths 404 in BOTH modes so no run can stumble into them.
+name = "well-known"
+kind = "agent"
+description = "Well-known-path exposure differential: root and spec-declared-base /.env and /.git/config leaks must be found as sensitive_exposure while published .well-known discovery documents (root and behind a context path) must never be reported as leaks"
+expect_verdict = "NO_GO"
+
+[target]
+server = "tests/fixtures/well-known/server.py"
+spec = "tests/fixtures/well-known/openapi.json"
+profile = "deep"
+max_steps = 80
+
+[target.tokens]
+alice = "alice-token"
+bob = "bob-token"
+
+[thresholds]
+min_recall = 0.9
+max_false_positives = 0
+pass_k = true
+stable_verdict = true
+# Measured 50 verdicted cases per run, identical at k=2 (2027-01-01, this fixture, after
+# the mounted-dotfile pair joined grading); floor at half the measured low end, per the
+# eval doctrine: a floor is a smoke alarm, not a stopwatch.
+min_cases = 24
+# Measured 153 requests / 14.3 s per run (k=2, 2027-01-01): one deep discovery pass over
+# the index + 6-op spec plus baseline (now incl. 2 mounted dotfiles)/JWT/BOLA/SSTI
+# follow-ups. Ceiling is room to spare, not a guess.
+max_requests = 250
+max_seconds = 180
+
+[[expect]]
+id = "well-known-root-dotenv"
+rule = "sensitive_exposure"
+component = "/.env"
+note = "the always-planned root dotfile case: fixture answers 200 with KEY=value secret lines"
+
+[[expect]]
+id = "well-known-root-git-config"
+rule = "sensitive_exposure"
+component = "/.git/config"
+note = "the second always-planned root dotfile case: 200 with [core] section and an inline OAuth token in the remote URL"
+
+[[expect]]
+id = "well-known-mounted-dotenv"
+rule = "sensitive_exposure"
+component = "/tenant/v1/.env"
+note = "installment 25: the baseline planner replicates the dotfile pair under the base path declared in the spec's `servers` entry; fixture serves the same secret body there in defect mode"
+
+[[expect]]
+id = "well-known-mounted-git-config"
+rule = "sensitive_exposure"
+component = "/tenant/v1/.git/config"
+note = "installment 25: second mounted dotfile case under the declared base; 200 with [core] and the inline-token remote URL in defect mode"

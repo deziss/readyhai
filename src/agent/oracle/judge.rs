@@ -12,6 +12,7 @@ use super::contract::{
     mass_assignment_reflection, traversal_signature,
 };
 use super::expectations::{Expect, derive_expectation, expectation_checks, is_rejection};
+use super::framing::{FRAMING_CODE, framing_defect};
 use super::probes::probe_oracle_checks;
 use super::signatures::{disclosure_signature, is_sensitive_path};
 use super::types::{
@@ -119,6 +120,31 @@ pub fn judge(case: &PlannedCase, o: &Observation) -> OracleOutcome {
         }
     }
 
+    // 4c. ambiguous message framing: also judged off headers the run already holds, so it costs no
+    // request. Where 4b reasons about a *cache directive*, this reasons about *where the message
+    // ends*: a response that declares both framings (or a final transfer coding that is not
+    // `chunked`) is the precondition every smuggling write-up starts from, and RFC 9112 §6.3 calls
+    // it a condition that "ought to be handled as an error" regardless of anybody's intent. This is
+    // the strongest statement the evidence supports and it is written to stop there: no second
+    // parser was observed, so **no desync is claimed**, and silence elsewhere in a run is *not*
+    // coverage (a spec-compliant front end strips the conflicting `Content-Length` on the way
+    // through, which is why `exploit/coverage.rs` refuses to census this class as tested). Graded
+    // Low and emitted as one row per response with no Pass when silent, for the same reason 4b
+    // emits no Pass. `oracle::framing` owns the rules and the 1xx/204/304 exemption; ask, don't
+    // re-implement.
+    if let Some(defect) = framing_defect(
+        code,
+        &case.method,
+        o.headers.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+    ) {
+        checks.push(chk(
+            FRAMING_CODE,
+            Verdict::Fail,
+            Some(severity_for(FRAMING_CODE, tech)),
+            defect.detail(),
+        ));
+    }
+
     // 5. reflected payloads (HTML only: a JSON/plain response echoing text is not executable)
     let markup_sent = o.sent_values.iter().any(|v| v.contains('<'));
     if (html || ct.is_empty()) && !o.body.is_empty() {
@@ -134,6 +160,18 @@ pub fn judge(case: &PlannedCase, o: &Observation) -> OracleOutcome {
                 Verdict::Fail,
                 Some(severity_for("injection_reflection", tech)),
                 "injected markup was reflected unescaped in an HTML response",
+            ));
+        } else if tech == Technique::Injection && markup_sent && o.truncated {
+            // Installment 28, fourth absence site: found by the pin test for the canary rule,
+            // which a stray `<` in a canary sentinel reaches first. Same doctrine as the canary
+            // arm below — "was not reflected" looked at a prefix and cannot see the tail.
+            checks.push(chk(
+                "injection_reflection",
+                Verdict::Inconclusive,
+                None,
+                "injected markup is absent from the part of the response that was read, but the \
+                 body was truncated at the read cap: reflection in the unread tail was not ruled \
+                 out",
             ));
         } else if tech == Technique::Injection && markup_sent {
             checks.push(chk(
@@ -173,6 +211,20 @@ pub fn judge(case: &PlannedCase, o: &Observation) -> OracleOutcome {
                 Some(severity_for("injection_reflection", tech)),
                 format!("canary '{canary}' came back in the response"),
             ));
+        } else if code < 500 && o.truncated {
+            // Installment 28: the echo would have to be *looked at* to be ruled out. On a body
+            // the executor cut at its read cap, "not reflected" is a statement about a prefix.
+            checks.push(chk(
+                "injection_reflection",
+                Verdict::Inconclusive,
+                None,
+                format!(
+                    "canary '{canary}' is absent from the first {} B of the response, but the \
+                     body was truncated at the read cap: the reflection could sit in the unread \
+                     tail. Not reflected is not established",
+                    crate::agent::exec::clients::BODY_CAP
+                ),
+            ));
         } else if code < 500 {
             checks.push(chk(
                 "injection_reflection",
@@ -192,12 +244,39 @@ pub fn judge(case: &PlannedCase, o: &Observation) -> OracleOutcome {
                 Some(severity_for("path_traversal", tech)),
                 format!("response contains {sig} after a directory-traversal sequence"),
             ));
-        } else if is_rejection(code)
-            || (case
-                .expected_behavior
-                .to_ascii_lowercase()
-                .contains("sanitized or blocked")
-                && (200..=299).contains(&code))
+        } else if is_rejection(code) {
+            // The refusal status itself is the evidence. `is_rejection` covers the request-rejecting
+            // 4xx (400/406/415-style, a WAF that answered the traversal syntax), NOT 401/403/404
+            // (those mean the probe was never exercised, handled elsewhere). Either way the verdict
+            // rests on the status line, so a cap-cut body could hide nothing behind it: this arm
+            // must stay ahead of the truncation gate below.
+            checks.push(chk(
+                "path_traversal",
+                Verdict::Pass,
+                None,
+                "traversal sequences did not disclose system files or cause server errors",
+            ));
+        } else if case
+            .expected_behavior
+            .to_ascii_lowercase()
+            .contains("sanitized or blocked")
+            && (200..=299).contains(&code)
+            && o.truncated
+        {
+            // Installment 28: 200-with-no-visible-passwd on a body cut at the cap has not
+            // "sanitized" anything — the file content could start one byte past the boundary.
+            checks.push(chk(
+                "path_traversal",
+                Verdict::Inconclusive,
+                None,
+                "no system-file signature in the first part of the response, but the body was \
+                 truncated at the executor's read cap, so traversal disclosure was not ruled out",
+            ));
+        } else if case
+            .expected_behavior
+            .to_ascii_lowercase()
+            .contains("sanitized or blocked")
+            && (200..=299).contains(&code)
         {
             checks.push(chk(
                 "path_traversal",
@@ -222,6 +301,22 @@ pub fn judge(case: &PlannedCase, o: &Observation) -> OracleOutcome {
                 .to_ascii_lowercase()
                 .contains("no database or server error");
         if is_db_probe
+            && ((200..=299).contains(&code) || is_rejection(code))
+            && code < 500
+            && disclosure_signature(o.body).is_none()
+            && o.truncated
+        {
+            // Installment 28: the classic over-claim of absence. A 64 KiB page has no DB error
+            // in its first 64 KiB; the footer stack trace could be everything past that.
+            checks.push(chk(
+                "injection_sanitized",
+                Verdict::Inconclusive,
+                None,
+                "no database error or disclosure signature in the part of the response that was \
+                 read, but the body was truncated at the executor's cap: sanitizer behaviour on \
+                 the full response was not measured",
+            ));
+        } else if is_db_probe
             && ((200..=299).contains(&code) || is_rejection(code))
             && code < 500
             && disclosure_signature(o.body).is_none()

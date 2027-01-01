@@ -38,14 +38,32 @@ pub fn save_agent_run(rep: &AgentRunReport) -> Result<()> {
 
 fn write_evidence_files(run_dir: &Path, rep: &AgentRunReport) -> Result<()> {
     for r in &rep.executed_results {
-        if let (Some(detail), Some(rel)) = (&r.evidence_detail, &r.evidence_file)
-            && rel.starts_with("evidence/")
-            && !rel.contains("..")
-        {
-            write_atomic(
-                &run_dir.join(rel),
-                serde_json::to_string_pretty(detail)?.as_bytes(),
-            )?;
+        match (&r.evidence_detail, &r.evidence_file) {
+            // `evidence_detail` is serde-skipped, so a stored row that came off disk has it
+            // None on load and re-saves without fresh detail: nothing new to write, fine.
+            (None, _) => {}
+            (Some(detail), Some(rel)) if rel.starts_with("evidence/") && !rel.contains("..") => {
+                write_atomic(
+                    &run_dir.join(rel),
+                    serde_json::to_string_pretty(detail)?.as_bytes(),
+                )?;
+            }
+            // Fresh detail with nowhere to write it: the finding would ship a claim whose
+            // capture does not exist. Failing the save is the point — the pairing is a
+            // production contract, not a test-only convention.
+            (Some(_), other) => {
+                let got = match other {
+                    Some(rel) => format!("{rel:?} (not a clean evidence/ path)"),
+                    None => "no evidence_file".to_string(),
+                };
+                bail!(
+                    "evidence pairing violated: result {} carries evidence_detail but {} \
+                     — every result with fresh detail must set evidence_file to \
+                     evidence/<case>.json so the capture is actually written",
+                    r.case_id,
+                    got
+                );
+            }
         }
     }
     Ok(())
@@ -669,6 +687,51 @@ mod tests {
         }));
         save_agent_run_in(base, &rep).unwrap();
         rep
+    }
+
+    /// Installment 27: `evidence_detail` is serde-skipped, so the on-disk capture file is the
+    /// ONLY place it survives — and the store writes that file only when `evidence_file` is
+    /// set. An unpaired row was silently dropped, which is how two production paths shipped
+    /// findings with no readable capture. The pairing is now a save-time contract.
+    #[test]
+    fn a_result_with_detail_but_no_evidence_file_fails_the_save_instead_of_losing_evidence() {
+        let base = tmp("pairguard");
+        let mut rep = report("run-pairguard");
+        let mut r = result("TC-001", "authz", "FAIL");
+        r.evidence_detail = Some(serde_json::json!({"proof": "canary"}));
+        r.evidence_file = None;
+        rep.executed_results = vec![r];
+        let err = save_agent_run_in(&base, &rep)
+            .expect_err("detail with no file must not silently drop the capture");
+        let msg = err.to_string();
+        assert!(msg.contains("TC-001"), "{msg}");
+        assert!(msg.contains("evidence_file"), "{msg}");
+        // And the paired shape saves fine: the guard fires only on the violation.
+        let mut ok = result("TC-002", "authz", "FAIL");
+        ok.evidence_detail = Some(serde_json::json!({"proof": "canary"}));
+        ok.evidence_file = Some("evidence/TC-002.json".into());
+        rep.id = "run-pairok".into();
+        rep.executed_results = vec![ok];
+        save_agent_run_in(&base, &rep).unwrap();
+        let on_disk =
+            std::fs::read_to_string(base.join("run-pairok/evidence/TC-002.json")).unwrap();
+        assert!(on_disk.contains("canary"), "{on_disk}");
+        // A stored run re-saved after load (detail None on disk-restored rows) is the other
+        // no-op case that must keep working: loads have detail=None by design.
+        let loaded = {
+            let raw = std::fs::read_to_string(base.join("run-pairok/report.json")).unwrap();
+            serde_json::from_str::<AgentRunReport>(&raw).unwrap()
+        };
+        assert!(
+            loaded.executed_results[0].evidence_detail.is_none(),
+            "detail is serde-skipped, so a restored row has none: the file it references stays intact"
+        );
+        save_agent_run_in(&base, &loaded).unwrap();
+        let still = std::fs::read_to_string(base.join("run-pairok/evidence/TC-002.json")).unwrap();
+        assert!(
+            still.contains("canary"),
+            "re-save must not destroy the capture"
+        );
     }
 
     #[test]

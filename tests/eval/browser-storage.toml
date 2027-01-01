@@ -1,0 +1,102 @@
+# Suite: the browser storage credential pipeline, graded OFFLINE.
+#
+# Why a replay and not a live crawl: the crawler needs Docker plus a real Chromium image, and eval
+# runs with READYHAI_OFFLINE=1 (`src/eval/runner.rs`), which makes `src/agent/browser_sec/playwright.rs`
+# return None before it even checks for Docker. So no kind of suite could reach `web.storage_secret`
+# until now. What IS pure and IS the judgement: `web::parse_playwright` (src/web/playwright.rs) turns
+# a report's JSON into findings -- which rows become High `web.storage_secret`, which become the Low
+# `web.storage_key_review` review note, which become `web.unreachable`. Kind `browser` replays a
+# RECORDED report through that exact function, so the wire contract between the Node classifier
+# (runners/playwright/storage.mjs) and the Rust finding layer is graded, offline and in milliseconds.
+#
+# The report was produced by `tests/fixtures/browser-storage/record.mjs`, which calls the shipped
+# `scanStorageEntries` / `navFailureFields`. It is a recording of what the runner decides, not a
+# hand-written wish. The recorder REFUSES to write if any known false-positive lookalike classifies
+# as a leak, or if the clean side loses its name-only rows -- so this suite cannot be quietly
+# neutered by deleting fixture content.
+#
+# Non-vacuity: 6 observations against 6 expectations at max_false_positives = 0, and expect_verdict
+# pins the SHAPE, not just a name: F6H3M1L2I0 means exactly 3 High, 1 Medium, 2 Low, 0 Info out of
+# 6 findings. Delete either storage rule in parse_playwright and both recall and expect_verdict fail;
+# make `name_only` a High leak (the bug installment 21 removed) and H goes to 5 -> expect_verdict
+# fails; put a navigation error back into page_errors and a High page_error appears -> F6 becomes F7.
+name = "browser-storage"
+kind = "browser"
+description = "Recorded Playwright report replayed through web::parse_playwright: proved credentials become High findings, credential-NAMED non-secrets become Low review rows, and an unreachable URL is not a JS exception"
+
+# Severity shape of the whole replay, pinned as the verdict: F = total findings, then the
+# count per severity (H/M/L/I). [[expect]] matches rule ids and rule ids carry no severity,
+# so without this a rule that promoted every Low review row to a High credential leak would
+# still score recall 1.0 at 0 false positives. Top-level key: must precede [target].
+expect_verdict = "F6H3M1L2I0"
+
+[target]
+browser_report = "tests/fixtures/browser-storage/reports/buggy.json"
+
+
+[thresholds]
+min_recall = 1.0
+# Every observed finding is claimed below. An unclaimed one IS a false positive here, in both
+# directions: a resurrected name-only leak, and a credential the classifier stops recognising
+# would each break recall or this bound.
+max_false_positives = 0
+pass_k = true
+stable_verdict = true
+# A replay starts no server, so the fixture request counter stays at zero; pinned so that
+# "offline, no traffic" is a graded property and not an accident of the harness.
+max_requests = 0
+max_seconds = 5
+
+# --- the credential rows (each pins the credential KIND in the title, because the kind decides
+#     the remediation text, and installments 21 measured wrong-kind bookings: sk_test_* reporting
+#     as generic "token" was one of the defects fixed) ---
+
+[[expect]]
+id = "jwt-in-localstorage-login"
+rule = "web.storage_secret"
+component = "https://shop.example.com/login"
+title = "Sensitive credential (jwt) stored in localStorage"
+note = "A real HS256 JWT in localStorage. High, and the kind must be reported as jwt."
+
+[[expect]]
+id = "slack-token-in-localstorage-login"
+rule = "web.storage_secret"
+component = "https://shop.example.com/login"
+title = "Sensitive credential (api_key) stored in localStorage"
+note = "xoxb- Slack-format token: prefix + digit-bearing body. Booked as api_key, not as a generic token."
+
+[[expect]]
+id = "jwt-in-localstorage-dashboard"
+rule = "web.storage_secret"
+component = "https://shop.example.com/account/dashboard"
+title = "Sensitive credential (jwt) stored in localStorage"
+note = "Second page, second credential: rows are per page, and the SPA repeats the pattern."
+
+# --- the name-only rows: credential-SIZED names holding non-secrets. These must be Low review
+#     notes on the SAME rule id as each other and must NOT be the High rule above. This is the
+#     exact pair of rules that a single "looks sensitive => High" rule used to collapse. ---
+
+[[expect]]
+id = "review-rows-login"
+rule = "web.storage_key_review"
+component = "https://shop.example.com/login"
+title = "client-storage key(s) named like credentials but holding non-secret values"
+note = "apiKey='api-docs-getting-started', sessionStore=<pk_live publishable key>, authMode='sso'. Low, review-naming-only."
+
+[[expect]]
+id = "review-rows-dashboard"
+rule = "web.storage_key_review"
+component = "https://shop.example.com/account/dashboard"
+title = "client-storage key(s) named like credentials but holding non-secret values"
+note = "One row on the dashboard page too: authHint is prose behind a credential-shaped name."
+
+# --- the navigation case, graded in the same replay: a DNS failure must be `web.unreachable` at
+#     Medium, never the High "Uncaught JavaScript exception" the old parser built out of the
+#     crawler's navigation message. ---
+
+[[expect]]
+id = "dead-url-is-unreachable-not-js-error"
+rule = "web.unreachable"
+component = "https://app.internal.invalid/checkout"
+title = "Page unreachable (connection failed)"
+note = "kind=net from navigation.mjs. The absence half of this claim is carried by expect_verdict: F6 means no web.page_error row was invented for this page (an F7 with H4 would be that bug)."

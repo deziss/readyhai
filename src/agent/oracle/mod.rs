@@ -9,6 +9,7 @@ pub mod cache;
 pub mod contract;
 pub mod crlf;
 pub mod expectations;
+pub mod framing;
 pub mod graphql;
 pub mod judge;
 pub mod probes;
@@ -32,6 +33,7 @@ pub use expectations::{
     Expect, derive_expectation, expects_denial, expects_redirect, is_privileged_api_path,
     is_rejection,
 };
+pub use framing::{FRAMING_CODE, FramingDefect, framing_defect};
 pub use graphql::{
     GRAPHQL_CODES, GRAPHQL_INTROSPECTION_CODE, GRAPHQL_SCHEMA_DISCLOSURE_CODE, RESOLVE_ALIAS,
 };

@@ -50,6 +50,7 @@ fn case(tech: &str, method: &str, component: &str) -> PlannedCase {
 
 fn obs<'a>(status: u16, ct: &'a str, body: &'a str) -> Observation<'a> {
     Observation {
+        truncated: false,
         status,
         content_type: ct,
         headers: &[],
@@ -1939,6 +1940,232 @@ fn a_driver_error_rendered_inside_a_200_page_does_not_become_the_false_side() {
     );
 }
 
+/// The DB-error scan in the same call path clipped the lowercased body with `&low[..4096]` — a byte
+/// slice that PANICS whenever byte 4096 falls inside a multibyte character, which is ordinary content:
+/// a typographic apostrophe, an em dash, any CJK. This path runs for all three sides of every boolean
+/// differential, and under `pipeline::run_guarded`'s `catch_unwind` a panic here fails the entire agent
+/// run — so the failure mode was a crashed run on a page with a curly quote at the wrong offset.
+#[test]
+fn a_multibyte_body_at_the_error_scan_clip_offset_is_a_verdict_not_a_panic() {
+    let c = bool_case();
+    // '中' is 3 bytes; put the clip offset (4096) inside one of them.
+    let mut body = "a".repeat(4094); // bytes 0..4094
+    body.push('中'); // bytes 4094..4097, so byte 4096 is mid-character
+    body.push_str(&"b".repeat(12_000)); // well past both the clip and the comparison window
+    assert!(
+        !body.is_char_boundary(4096),
+        "fixture must straddle a character at the clip"
+    );
+    assert!(
+        body.chars().count() > DIFF_BODY_WINDOW,
+        "the body must also exceed the window so the pair lands on the windowed route"
+    );
+    let probe = diff_probe(snap(200, &body), snap(200, &body));
+    let mut o = obs(200, "text/html", &body);
+    o.probe = Some(&probe);
+    // Before the fix this line panicked: `byte index 4096 is not a char boundary`
+    let r = judge(&c, &o);
+    assert!(
+        r.checks
+            .iter()
+            .any(|k| k.code == "boolean_differential_unevaluated"
+                || k.code == "blind_boolean_injection"),
+        "the pair still has to be graded: {:?}",
+        r.checks
+    );
+}
+
+/// A boolean pair whose bodies are longer than the comparator's window cannot be graded negative.
+///
+/// `normalize_diff_body` compares at most the first `DIFF_BODY_WINDOW` characters and
+/// `body_meaningfully_differs` is what grades `blind_boolean_injection`, so two large bodies that are
+/// identical for the first `DIFF_BODY_WINDOW` characters and differ only afterwards come out
+/// "did not diverge". Emitting `Pass` for that is a claim about bytes nobody read, which the module
+/// doc forbids, and it is a *coverage* claim: a report summarizes it as "tested, not vulnerable".
+/// Measured against the unfixed code, the pair below produced exactly that `Pass`.
+#[test]
+fn a_boolean_pair_longer_than_the_comparator_window_is_not_reported_as_tested() {
+    let c = bool_case();
+    // Two bodies identical across the whole window and differing only past it. Same status, so the
+    // status shortcut cannot rescue the comparison; both sides 200, so the error gate cannot fire.
+    let filler = "the quick brown fox jumps over lazy dog ".repeat(400);
+    assert!(filler.chars().count() > DIFF_BODY_WINDOW);
+    let prefix: String = filler.chars().take(DIFF_BODY_WINDOW).collect();
+    let true_body = format!("{prefix} ACCOUNT_EXISTS");
+    let false_body = format!("{prefix} ACCOUNT_MISSING");
+    assert_ne!(true_body, false_body, "the full bytes do differ");
+    let probe = diff_probe(snap(200, &false_body), snap(200, &false_body));
+    let mut o = obs(200, "application/json", &true_body);
+    o.probe = Some(&probe);
+    let r = judge(&c, &o);
+    assert!(
+        !r.checks
+            .iter()
+            .any(|k| k.code == "blind_boolean_injection" && k.verdict == Verdict::Pass),
+        "a pair longer than the window was graded \"tested, not vulnerable\" on bytes outside the \
+         window: {:?}",
+        r.checks
+    );
+    let k = r
+        .checks
+        .iter()
+        .find(|k| k.code == "boolean_differential_unevaluated")
+        .expect("the report must say the pair was not measured, not that it was safe");
+    assert_eq!(
+        k.verdict,
+        Verdict::Inconclusive,
+        "the disclosure's own verdict must refuse to conclude: any `Pass` here is what a report \
+         later summarizes as \"tested, not vulnerability\": {:?}",
+        k
+    );
+    assert!(
+        k.detail.contains("window") || k.detail.contains("prefix"),
+        "the detail has to name the read window as the reason, got `{}`",
+        k.detail
+    );
+    assert_eq!(
+        r.verdict,
+        Verdict::Inconclusive,
+        "the aggregate must not pass on unread bytes: {:?}",
+        r.checks
+    );
+}
+
+/// The guard must not cost a detection: a divergence *inside* the window is a positive witness even
+/// when both bodies are enormous, because nothing past the window can make a visible difference
+/// invisible.
+#[test]
+fn a_divergence_visible_inside_the_window_still_confirms_on_an_oversized_pair() {
+    let c = bool_case();
+    // Both arms longer than the window, but unlike the previous test they are DIFFERENT across the
+    // window (real blind SQLi: the true predicate returns the full listing, the false one a
+    // different listing), so the divergence lives inside the bytes the comparator does read and a
+    // guard that refused on length alone would be a refusal to detect. true arm == baseline, the
+    // shape `judge` needs to confirm.
+    let a: String = "alpha bravo charlie delta echo foxtrot golf hotel ".repeat(400);
+    let b: String = "one two three four five six seven eight ".repeat(400);
+    assert!(a.chars().count() > DIFF_BODY_WINDOW && b.chars().count() > DIFF_BODY_WINDOW);
+    let probe = diff_probe(snap(200, &a), snap(200, &b));
+    let mut o = obs(200, "application/json", &a);
+    o.probe = Some(&probe);
+    let r = judge(&c, &o);
+    assert!(
+        r.checks
+            .iter()
+            .any(|k| k.code == "blind_boolean_injection" && k.verdict == Verdict::Fail),
+        "a real toggle inside the compared prefix was thrown away because the bodies were long: {:?}",
+        r.checks
+    );
+    assert!(
+        !r.checks
+            .iter()
+            .any(|k| k.code == "boolean_differential_unevaluated"),
+        "{:?}",
+        r.checks
+    );
+}
+
+/// The window boundary itself, pinned because the guard's cost is real coverage: a pair that uses
+/// exactly the window is fully read, so refusing it would silently delete true positives.
+#[test]
+fn a_pair_exactly_the_size_of_the_window_is_still_gradeable_negative() {
+    let c = bool_case();
+    let filler = "the quick brown fox jumps over lazy dog ".repeat(400);
+    let exact: String = filler.chars().take(DIFF_BODY_WINDOW).collect();
+    assert_eq!(exact.chars().count(), DIFF_BODY_WINDOW);
+    let probe = diff_probe(snap(200, &exact), snap(200, &exact));
+    let mut o = obs(200, "application/json", &exact);
+    o.probe = Some(&probe);
+    let r = judge(&c, &o);
+    assert!(
+        r.checks
+            .iter()
+            .any(|k| k.code == "blind_boolean_injection" && k.verdict == Verdict::Pass),
+        "an entirely-read pair must still be allowed to answer \"no divergence\", otherwise the \
+         guard has become a refusal to test: {:?}",
+        r.checks
+    );
+}
+
+/// The third confirmation leg, pinned the same way as the negative. `true_matches_base` is *not*
+/// "the true arm equals the baseline" when a body runs past the window: it is the `false` answer of a
+/// prefix-limited comparator, i.e. "the compared prefixes agreed", consumed as though it were a
+/// positive. Here the only support for the finding is that agreement (the arms have equal status and
+/// the true arm is SHORTER, so `true_returns_more` is false, and the divergence driving
+/// `true_vs_false` is real and inside the window) — on three bodies longer than the comparator reads.
+/// The tail of a 9 KB pair is unmeasured, so "same as baseline" is a claim about bytes nobody looked
+/// at, and the finding it carries is a false accusation, not a missed one. Must land on the
+/// unevaluated disclosure.
+#[test]
+fn an_oversized_pair_cannot_confirm_on_baseline_prefix_agreement_alone() {
+    let c = bool_case();
+    let unit: String = "the quick brown fox jumps over lazy dog ".repeat(210);
+    let head: String = unit.chars().take(DIFF_BODY_WINDOW - 200).collect();
+    // Divergence at char ~7992: inside the window, so the divergence claim is witnessed.
+    let true_arm: String = format!("{head}::TRUE-PREDICATE-LISTING{}", unit);
+    let false_arm: String = format!("{head}::FALSE-PREDICATE-NOTHING{}", unit);
+    assert!(true_arm.chars().count() > DIFF_BODY_WINDOW);
+    assert!(false_arm.chars().count() > DIFF_BODY_WINDOW);
+    assert!(
+        true_arm.chars().count() < false_arm.chars().count(),
+        "construction check"
+    );
+    // The baseline agrees with the true arm only as far as the comparator looks: identical prefix,
+    // then a different tail *beyond* the window.
+    let base: String = format!(
+        "{}{}",
+        true_arm.chars().take(DIFF_BODY_WINDOW).collect::<String>(),
+        "-beyond-the-window-the-comparator-never-opens"
+    );
+    let probe = diff_probe(snap(200, &base), snap(200, &false_arm));
+    let mut o = obs(200, "application/json", &true_arm);
+    o.probe = Some(&probe);
+    let r = judge(&c, &o);
+    assert!(
+        !r.checks
+            .iter()
+            .any(|k| k.code == "blind_boolean_injection" && k.verdict == Verdict::Fail),
+        "confirmed on agreement over a prefix that both bodies outgrow: {:?}",
+        r.checks
+    );
+    assert!(
+        r.checks
+            .iter()
+            .any(|k| k.code == "boolean_differential_unevaluated"),
+        "must disclose the differential as unevaluated, not stay silent: {:?}",
+        r.checks
+    );
+    assert_eq!(
+        r.verdict,
+        Verdict::Inconclusive,
+        "an unmeasured confirmation must not change the case outcome: {:?}",
+        r.checks
+    );
+}
+
+/// The window is one number shared by the comparison and the guard that trusts it. The install-16
+/// lesson verbatim: a second literal is how two sides of one judgement drift apart.
+#[test]
+fn the_window_the_comparator_trims_to_is_the_window_the_guard_refuses_at() {
+    let src = include_str!("probes.rs");
+    // Each consumer is pinned by the expression around it, not by a count of mentions: a mutant
+    // that left the trim on the constant and drifted only the guard's comparison to an inline
+    // `8192` kept three mentions in the file and passed a count-based assertion. Anchoring on the
+    // two call sites is what makes the guarantee mean "both sides read the same number".
+    assert!(
+        src.contains(".take(DIFF_BODY_WINDOW)") && !src.contains(".take(8192)"),
+        "`normalize_diff_body` must trim to the shared constant, not an inline literal: the window \
+         the comparator reads and the window the guard refuses at are one decision"
+    );
+    assert!(
+        src.contains("chars().count() <= DIFF_BODY_WINDOW")
+            && !src.contains("chars().count() <= 8192"),
+        "the \"was this pair fully compared\" guard must compare against the shared constant; a \
+         drifted literal here silently re-enables the false \"tested, not vulnerable\" on any body \
+         between the two numbers"
+    );
+}
+
 #[test]
 fn the_error_side_gate_is_reported_once_per_code_and_not_double_counted() {
     // Both the injection-specific check and the "not evaluated" disclosure must exist,
@@ -1984,6 +2211,7 @@ fn hdrs<'a>(
     headers: &'a [(String, String)],
 ) -> Observation<'a> {
     Observation {
+        truncated: false,
         status,
         content_type: ct,
         headers,
@@ -2503,4 +2731,437 @@ fn no_legs_at_all_is_not_evaluated() {
     // And the byte-equality requirement: it is what stops a same-length-but-different body
     // being read as identical, and identical bytes being read as a leak.
     assert_ne!(AJP_HTML.len(), AJP_XML.len());
+}
+
+// ---------------------------------------------------------------- framing advisory ----
+
+fn framing_code(r: &OracleOutcome) -> Option<&OracleCheck> {
+    r.checks.iter().find(|k| k.code == FRAMING_CODE)
+}
+
+#[test]
+fn a_response_declaring_both_framings_fails_once_at_low_and_claims_no_desync() {
+    let mut c = case("boundary", "GET", "/api/orders");
+    c.expected_status = Some(200);
+    let h = hs(&[
+        ("content-length", "5"),
+        ("transfer-encoding", "chunked"),
+        ("content-type", "application/json"),
+    ]);
+    let r = judge(&c, &hdrs(200, "application/json", "{\"ok\":1}", &h));
+    let k = framing_code(&r).unwrap_or_else(|| panic!("must fire: {:?}", r.checks));
+    assert_eq!(
+        k.severity,
+        Some(Severity::Low),
+        "the grade is the claim's ceiling; see `triage::rules`"
+    );
+    assert_eq!(
+        r.checks.iter().filter(|k| k.code == FRAMING_CODE).count(),
+        1,
+        "one advisory per response, not one per matching header"
+    );
+    // The wording is the load-bearing part: the observation is allowed, the consequence is not.
+    for phrase in [
+        "no desync was attempted and none is claimed",
+        "ought to be handled as an error",
+    ] {
+        assert!(k.detail.contains(phrase), "{} missing {phrase:?}", k.detail);
+    }
+    // And it rides alongside the ordinary verdict rather than replacing it: the case still reports
+    // what it was about (here, an expected 200 that arrived).
+    assert!(
+        r.checks.iter().any(|k| k.code != FRAMING_CODE),
+        "the advisory must not crowd out the case's own checks: {:?}",
+        r.checks
+    );
+}
+
+#[test]
+fn an_ordinary_framed_response_gains_no_framing_row_at_all() {
+    // Every response in the graded corpus looks like one of these. Silence must be *literal* --
+    // no row, not a passing row -- or a run's check list fills with noise (same reasoning judge
+    // rule 4b gives for emitting no Pass).
+    for rows in [
+        vec![
+            ("content-type", "application/json"),
+            ("content-length", "12"),
+        ],
+        vec![("transfer-encoding", "chunked")],
+        vec![],
+        // the 304 a conditional GET returns on a healthy CDN every day
+        vec![("content-length", "0"), ("etag", "\"x\"")],
+    ] {
+        let mut c = case("boundary", "GET", "/api/orders");
+        c.expected_status = Some(200);
+        let h = hs(&rows);
+        let r = judge(&c, &hdrs(200, "application/json", "{\"ok\":true}", &h));
+        assert!(
+            framing_code(&r).is_none(),
+            "`{rows:?}` is ordinary framing, got {:?}",
+            r.checks
+        );
+        assert!(
+            !r.checks.iter().any(|k| k.code == FRAMING_CODE),
+            "no row may exist for the advisory code, even a Pass"
+        );
+    }
+}
+
+#[test]
+fn the_advisory_survives_a_304_and_a_head_response_silently() {
+    // The two shapes that make a naive TE+CL test worthless: judge hands both halves to
+    // oracle::framing, and this proves the judge actually passes the case's method through rather
+    // than only the status.
+    for (method, status) in [("GET", 304u16), ("HEAD", 200u16), ("GET", 204u16)] {
+        let c = case("boundary", method, "/index.html");
+        let h = hs(&[("transfer-encoding", "chunked"), ("content-length", "900")]);
+        let r = judge(&c, &hdrs(status, "text/html", "", &h));
+        assert!(
+            framing_code(&r).is_none(),
+            "{method} with HTTP {status} has no body to mis-frame, got {:?}",
+            r.checks
+        );
+    }
+    // Same headers on a GET/200 do fire, so the arms above are exemptions and not a disabled check.
+    let c = case("boundary", "GET", "/index.html");
+    let h = hs(&[("transfer-encoding", "chunked"), ("content-length", "900")]);
+    let r = judge(&c, &hdrs(200, "text/html", "<html>x</html>", &h));
+    assert!(framing_code(&r).is_some(), "GET/200 must still advise");
+}
+
+#[test]
+fn no_fixture_in_the_graded_corpus_can_trigger_the_framing_advisory() {
+    // The claim that lets this ship as a `Fail` instead of an `Inconclusive` is that it cannot fire
+    // on a graded fixture: `tests/eval/*/[...]check` collects `Verdict::Fail` rows as expected
+    // defects, so an advisory firing anywhere in the corpus would move a recall or false-positive
+    // number and every published eval result with it. That claim used to live only in a memo's
+    // prose; it is a measurement now. Scanning the fixture *sources* (no server, no python, no
+    // network) is enough to prove it: `framing_defect` needs either a response `Transfer-Encoding`
+    // header or a non-`chunked` final coding, and neither string appears in any fixture's response
+    // writing. Nor can a server library inject one behind a fixture's back:
+    //
+    // - `http.server.BaseHTTPRequestHandler`, which most fixtures use, has no chunked support of
+    //   any kind (the stdlib module contains no `chunked` token at all; checked against the
+    //   interpreter running this suite), and with its default `protocol_version = "HTTP/1.0"` it
+    //   frames by connection close.
+    // - The WSGI/ASGI fixtures (`resilience/app.py`) frame a streamed body as
+    //   `Transfer-Encoding: chunked` with *no* `Content-Length` and a `chunked` final coding, which
+    //   is exactly the shape rule 1 of `oracle::framing` declines to report; a buffered body gets a
+    //   plain `Content-Length` and no TE, which rule 1 also declines.
+    //
+    // So neither arm is reachable without a fixture writing the header itself -- and the scan above
+    // proves none does.
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let mut files = 0;
+    let mut offenders = vec![];
+    let mut stack = vec![root];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default();
+            if name == "__pycache__" || name == "node_modules" {
+                continue;
+            }
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or_default();
+            if !matches!(
+                ext,
+                "py" | "js" | "ts" | "json" | "toml" | "go" | "java" | "php"
+            ) {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            files += 1;
+            // `Content-Transfer-Encoding` is MIME, not HTTP framing: the xxe fixture uses that name
+            // in a payload description, and a substring match on "transfer-encoding" reports it.
+            let lower = text
+                .to_ascii_lowercase()
+                .replace("content-transfer-encoding", "");
+            if lower.contains("transfer-encoding") {
+                offenders.push(format!("{}: transfer-encoding", path.display()));
+            }
+            // `TE:` is only a header when `TE` starts a word; the first scan for this test flagged
+            // three prose matches ("…route: the…") from a naive substring search, which is precisely
+            // the mistake the framing rules themselves refuse to make about `chunked`.
+            for (i, _) in lower.match_indices("te:") {
+                let before = &lower[..i];
+                if before
+                    .chars()
+                    .next_back()
+                    .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '-'))
+                {
+                    offenders.push(format!("{}: TE:", path.display()));
+                }
+            }
+        }
+    }
+    assert!(
+        files > 30,
+        "fixture scan found only {files} source files -- the tree changed shape and this test's assumption must be re-read rather than silently passing"
+    );
+    assert!(
+        offenders.is_empty(),
+        "a fixture can now make the framing advisory fire, which changes graded recall/FP numbers: {offenders:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// RFC 8615 /.well-known/ is a *published, public* namespace, and it is mounted
+// wherever the application lives, not only at a host's root: Azure AD serves
+// discovery under /{tenant}/v1/.well-known/openid-configuration and Keycloak
+// under /realms/{realm}/.well-known/openid-configuration. When the sensitive-path
+// carve-out only skipped a ROOT-anchored "/.well-known" prefix, a discovery doc
+// behind any context path fell through to the "/." dotfile rule, and the OIDC
+// JSON (its keys token_endpoint / jwks_uri are credential-*named*) tripped the
+// redaction proxy, so a perfectly ordinary clean identity provider was graded
+// sensitive_exposure Critical. This test pins the fix and, by asserting the real
+// dotfile leak still fires, proves the fix did not simply make everything safe.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_well_known_document_behind_a_context_path_is_not_a_critical_leak() {
+    let oidc = r#"{"issuer":"https://idp.example.com/realms/acme","token_endpoint":"https://idp.example.com/realms/acme/protocol/openid-connect/token","authorization_endpoint":"https://idp.example.com/realms/acme/protocol/openid-connect/auth","jwks_uri":"https://idp.example.com/realms/acme/protocol/openid-connect/certs","response_types_supported":["code"]}"#;
+    // The public /.well-known/ namespace, at the root and behind every realistic prefix.
+    for p in [
+        "/.well-known",
+        "/acme/.well-known",
+        "/.well-known/openid-configuration",
+        "/realms/acme/.well-known/openid-configuration",
+        "/tenant/v1/.well-known/openid-configuration",
+        "/proxy/.well-known/assetlinks.json",
+        "/.well-known/acme-challenge/SomeChallengeToken123",
+        "/sites/live/.well-known/security.txt",
+    ] {
+        assert!(
+            !is_sensitive_path(p),
+            "{p} is a public well-known URI (RFC 8615)"
+        );
+        let mut c = case("authz", "GET", p);
+        c.expected_status = Some(200);
+        let r = judge(&c, &obs(200, "application/json", oidc));
+        assert_ne!(
+            r.verdict,
+            Verdict::Fail,
+            "{p}: a discovery doc is not an exposure"
+        );
+        assert!(
+            !r.checks
+                .iter()
+                .any(|k| k.code == "sensitive_exposure" && k.verdict == Verdict::Fail),
+            "{p}: reported a well-known document as a leak: {:?}",
+            r.checks
+        );
+    }
+}
+
+#[test]
+fn the_well_known_carve_out_does_not_hide_a_real_dotfile_leak() {
+    // Control: the fix must not over-widen. A genuine secret file, however deeply
+    // the app is mounted, is still graded Critical.
+    for p in [
+        "/.env",
+        "/gateway/.env",
+        "/realms/acme/.git/config",
+        "/api/.hidden/backup.bak",
+    ] {
+        assert!(is_sensitive_path(p), "{p} is a genuine hidden file");
+    }
+    // The exemption is the *segment* shape "/.well-known/" exactly, never the loose
+    // substring ".well-known": a file merely containing that text is still a file.
+    for p in [
+        "/x.well-known.bak",
+        "/app/.well-known.env",
+        "/well-known-backup.sql",
+    ] {
+        assert!(is_sensitive_path(p), "{p} is not the well-known namespace");
+    }
+    // And a real credential body on any of them is still Critical (unchanged behaviour).
+    let mut c = case("authz", "GET", "/gateway/.env");
+    c.expected_status = Some(200);
+    let r = judge(
+        &c,
+        &obs(
+            200,
+            "text/plain",
+            "DB_PASSWORD=hunter2_super_secret_value_123",
+        ),
+    );
+    assert_eq!(r.verdict, Verdict::Fail);
+    assert_eq!(r.max_fail_severity(), Some(Severity::Critical));
+}
+
+// ---- installment 28: a cap-cut body may never be judged as if it were whole ----
+//
+// Four rules in `judge` answered "is X absent?" by looking at `o.body` — and `o.body` is
+// whatever survived `exec/clients.rs::BODY_CAP`. Each site gets its OWN test rather than one
+// combined test: the mutation matrix has to kill each arm separately, and a shared test dies
+// to the first mutant and proves nothing about the rest. Every test here moves exactly one
+// variable — `Observation::truncated` — so a Pass that survives a `truncated: true` case is
+// unambiguously a rule that failed to look at the flag.
+
+// Fixed payloads, bound once per call site so `Observation`'s borrowed slices outlive the
+// judge call (a temporary `&[...]` dies at the end of the statement).
+fn markup_payload() -> Vec<String> {
+    vec![r#"<img src=x onerror=alert(1)>"#.to_string()]
+}
+fn canary_sentinel() -> Vec<String> {
+    vec!["CANARY_kq7z".to_string()]
+}
+fn traversal_sent() -> Vec<String> {
+    vec!["..%2f..%2f..%2fetc%2fpasswd".to_string()]
+}
+
+/// Site 1 — rule 5, markup reflection. A `<script>` payload answered by a clean-looking page
+/// only proves the payload is absent *from the bytes we read*.
+#[test]
+fn a_truncated_body_cannot_earn_the_markup_not_reflected_pass() {
+    let c = case("injection", "GET", "/search");
+    let site = |truncated: bool| {
+        let mut o = obs(200, "text/html", "<p>results below the fold</p>");
+        let sent = markup_payload();
+        o.sent_values = &sent;
+        o.truncated = truncated;
+        judge(&c, &o)
+            .checks
+            .into_iter()
+            .find(|k| k.code == "injection_reflection")
+            .expect("markup sent to an HTML body always makes this check")
+    };
+    assert_eq!(site(false).verdict, Verdict::Pass); // whole body read: the claim is earned
+    assert_eq!(
+        site(true).verdict,
+        Verdict::Inconclusive,
+        "'not reflected unescaped' on a cap-cut body is a claim about a prefix"
+    );
+}
+
+/// Site 2 — rule 5, the `CANARY_` token. Distinct rule and distinct message from site 1; a
+/// payload with no markup reaches only this one.
+#[test]
+fn a_truncated_body_cannot_earn_the_canary_not_reflected_pass() {
+    let c = case("injection", "GET", "/profile");
+    let site = |truncated: bool| {
+        let mut o = obs(200, "text/html", "<p>your profile has been saved</p>");
+        let sent = canary_sentinel();
+        o.sent_values = &sent;
+        o.truncated = truncated;
+        judge(&c, &o)
+            .checks
+            .into_iter()
+            .find(|k| k.code == "injection_reflection")
+            .expect("a sent CANARY_ token always makes this check")
+    };
+    assert_eq!(site(false).verdict, Verdict::Pass);
+    assert_eq!(
+        site(true).verdict,
+        Verdict::Inconclusive,
+        "the reflection could sit one byte past the cap; 'not reflected' is not established"
+    );
+    // A Fail never softens. If the canary IS visible, nobody cares what came after it.
+    let canary_sent = canary_sentinel();
+    let mut hit = obs(200, "text/html", "<p>CANARY_kq7z</p>");
+    hit.sent_values = &canary_sent;
+    hit.truncated = true;
+    let r = judge(&c, &hit);
+    assert_eq!(
+        r.checks
+            .iter()
+            .find(|k| k.code == "injection_reflection")
+            .map(|k| k.verdict),
+        Some(Verdict::Fail),
+        "positive evidence is never downgraded for truncation"
+    );
+}
+
+/// Site 3 — rule 5b, traversal answered 200 "sanitized or blocked".
+#[test]
+fn a_truncated_body_cannot_earn_the_traversal_sanitized_pass() {
+    let mut c = case("injection", "GET", "/files");
+    c.payload = Some("file=..%2f..%2f..%2fetc%2fpasswd".into());
+    c.expected_behavior =
+        "Path traversal is sanitized or blocked without reading filesystem".into();
+    let site = |truncated: bool| {
+        let mut o = obs(200, "text/html", "<p>an ordinary page</p>");
+        let sent = traversal_sent();
+        o.sent_values = &sent;
+        o.truncated = truncated;
+        judge(&c, &o)
+            .checks
+            .into_iter()
+            .find(|k| k.code == "path_traversal")
+            .expect("a traversal probe answered 2xx always makes this check")
+    };
+    assert_eq!(site(false).verdict, Verdict::Pass);
+    assert_eq!(
+        site(true).verdict,
+        Verdict::Inconclusive,
+        "a cap-cut 200 has not shown sanitization; the file content could start one byte \
+         past the boundary"
+    );
+    // A refusal is judged on the status line, which the cap cannot touch. `is_rejection(400)`
+    // is true (401/403/404 are separately "not exercised"); the gate must stay behind this arm.
+    let refused_sent = traversal_sent();
+    let refused = {
+        let mut o = obs(400, "text/html", "");
+        o.sent_values = &refused_sent;
+        o.truncated = true;
+        o
+    };
+    assert_eq!(
+        judge(&c, &refused)
+            .checks
+            .iter()
+            .find(|k| k.code == "path_traversal")
+            .map(|k| k.verdict),
+        Some(Verdict::Pass),
+        "the refusal itself is the evidence, so truncation must not soften it"
+    );
+    // And a signature that IS in the read prefix still Fails through a truncated body.
+    let leaked_sent = traversal_sent();
+    let leaked = {
+        let mut o = obs(200, "text/plain", "root:x:0:0:root:/root:/bin/bash");
+        o.sent_values = &leaked_sent;
+        o.truncated = true;
+        o
+    };
+    assert_eq!(judge(&c, &leaked).verdict, Verdict::Fail);
+}
+
+/// Site 4 — rule 5bb, `injection_sanitized`. The classic over-claim of absence: stack traces
+/// and database errors habitually live in page footers, i.e. in exactly the tail we cut.
+#[test]
+fn a_truncated_body_cannot_earn_the_injection_sanitized_pass() {
+    let mut c = case("injection", "POST", "/items");
+    c.title = "SQL injection probe".into();
+    let site = |truncated: bool| {
+        let mut o = obs(200, "text/html", "<p>item list</p>");
+        o.truncated = truncated;
+        judge(&c, &o)
+            .checks
+            .into_iter()
+            .find(|k| k.code == "injection_sanitized")
+            .expect("a db probe answered 2xx-clean always makes this check")
+    };
+    assert_eq!(site(false).verdict, Verdict::Pass);
+    assert_eq!(
+        site(true).verdict,
+        Verdict::Inconclusive,
+        "\"no database error\" inferred from the first {}B of a longer page is exactly the \
+         over-claim of absence the truncation flag exists to stop",
+        crate::agent::exec::clients::BODY_CAP
+    );
 }

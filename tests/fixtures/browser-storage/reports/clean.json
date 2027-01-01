@@ -1,0 +1,64 @@
+{
+  "note": "RECORDED fixture (clean target): same routes, credentials gone, names still credential-shaped. `readyhai eval --suite browser-storage-clean` requires zero findings.",
+  "generated_by": "tests/fixtures/browser-storage/record.mjs",
+  "start": "2027-01-02T00:00:00.000Z",
+  "pages": [
+    {
+      "url": "https://shop.example.com/login",
+      "status": 200,
+      "nav_error": null,
+      "console_errors": [],
+      "page_errors": [],
+      "failed_requests": [],
+      "broken_links": [],
+      "storage_leaks": [],
+      "storage_observations": [
+        {
+          "store": "localStorage",
+          "key": "apiKey",
+          "value_len": 24
+        },
+        {
+          "store": "localStorage",
+          "key": "sessionStore",
+          "value_len": 52
+        },
+        {
+          "store": "localStorage",
+          "key": "authMode",
+          "value_len": 3
+        }
+      ],
+      "cookie_issues": [],
+      "sourcemaps": [],
+      "postmessage_issues": [],
+      "screenshot": null
+    },
+    {
+      "url": "https://shop.example.com/account/dashboard",
+      "status": 200,
+      "nav_error": null,
+      "console_errors": [],
+      "page_errors": [],
+      "failed_requests": [],
+      "broken_links": [],
+      "storage_leaks": [],
+      "storage_observations": [
+        {
+          "store": "localStorage",
+          "key": "authHint",
+          "value_len": 39
+        },
+        {
+          "store": "localStorage",
+          "key": "authMode",
+          "value_len": 3
+        }
+      ],
+      "cookie_issues": [],
+      "sourcemaps": [],
+      "postmessage_issues": [],
+      "screenshot": null
+    }
+  ]
+}

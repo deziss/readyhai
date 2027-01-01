@@ -306,7 +306,10 @@ pub fn route_from(
     let catch_all = !is_root
         && (source == "probe" || !auth_wall)
         && sf.is_some_and(|c| {
-            !matches!(c.status, 404 | 410) && soft404::matches(c, &soft404::of_fetched(f, path))
+            !matches!(c.status, 404 | 410)
+                // no fingerprint at all (nothing readable in the window) is not a match: the route
+                // stays live, which is the safe direction
+                && soft404::of_fetched(f, path).is_some_and(|fp| soft404::matches(c, &fp))
         });
     let is_html = f.content_type.contains("text/html");
     let is_api = if is_root {

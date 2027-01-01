@@ -1153,6 +1153,7 @@ mod tests {
         use crate::agent::oracle::{Observation, Severity, Verdict, judge};
 
         let obs = |status: u16| Observation {
+            truncated: false,
             status,
             content_type: "application/json",
             headers: &[],

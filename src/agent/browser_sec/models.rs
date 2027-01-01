@@ -20,6 +20,15 @@ pub struct BrowserSecReport {
     pub dom_sinks: Vec<BrowserDomSink>,
     #[serde(default)]
     pub storage_leaks: Vec<BrowserStorageLeak>,
+    /// Keys that merely LOOK like credential storage. Reported as a run note, never as a finding:
+    /// the runner has already proved these values are not secrets, so a finding here would be a
+    /// false positive by construction. See `BrowserStorageObservation`.
+    #[serde(default)]
+    pub storage_observations: Vec<BrowserStorageObservation>,
+    /// The page denied both storage areas: no storage claim is possible, which must be said rather
+    /// than reported as a clean result.
+    #[serde(default)]
+    pub storage_unreadable: bool,
     #[serde(default)]
     pub cookie_issues: Vec<BrowserCookieIssue>,
     #[serde(default)]
@@ -133,4 +142,19 @@ pub(crate) fn target_url_for_component(target: &str, component: &str) -> String 
     } else {
         format!("{base}/{component}")
     }
+}
+
+/// A client-storage entry whose NAME looks credential-shaped and whose VALUE was checked and is
+/// not a credential. The Chromium runner (`runners/playwright/storage.mjs`) proves the negative,
+/// which is why this is not a `BrowserStorageLeak`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BrowserStorageObservation {
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub store: String,
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub preview: String,
 }

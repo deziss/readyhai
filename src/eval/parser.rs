@@ -51,6 +51,11 @@ fn validate_suite(s: &SuiteSpec) -> Result<()> {
                 bail!("kind repo needs target.path");
             }
         }
+        SuiteKind::Browser => {
+            if s.target.browser_report.is_none() {
+                bail!("kind browser needs target.browser_report");
+            }
+        }
     }
     if s.kind == SuiteKind::Qa && s.target.roles.is_none() {
         bail!("kind qa needs target.roles");

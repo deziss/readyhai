@@ -59,7 +59,36 @@ pub fn tls_findings(
     local: bool,
     out: &mut Vec<Finding>,
 ) {
-    if !audit.is_https || !audit.measured {
+    // An HTTPS target whose handshake could not be observed (openssl missing, timeout, handshake
+    // failure) must not read as "TLS is fine". Silence here looked like a clean pass in the report.
+    if !audit.is_https {
+        return;
+    }
+    if !audit.measured {
+        let mut f = Finding::new(
+            "web.smoke",
+            "web.tls_not_measured",
+            Category::Security,
+            Severity::Info,
+            "TLS hardening could not be measured",
+            url,
+        )
+        .detail(format!(
+            "The HTTPS handshake was not observed ({}), so protocol version, cipher, and \
+             certificate expiry were not assessed. This is a coverage gap, not a clean result.",
+            audit
+                .not_measured
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "reason unavailable".to_string())
+        ))
+        .remediation(
+            "Install/enable openssl so the TLS chain can be probed, or verify the TLS \
+                      configuration out of band.",
+        )
+        .fp_key(format!("{url}#tls_not_measured"));
+        f.finalize();
+        out.push(f);
         return;
     }
     let tv = audit.tls_version.to_ascii_lowercase();
@@ -84,13 +113,22 @@ pub fn tls_findings(
     if let Some(days) = audit.days_remaining
         && days <= 14
     {
-        let sev = if days <= 0 {
+        // `days_remaining` is `(exp - now).div_euclid(86_400)` (src/network/tls.rs:223-233),
+        // which floors toward negative infinity: `Some(0)` means "somewhere in the next 24h"
+        // -- a perfectly VALID certificate -- and only a negative value means the deadline has
+        // actually passed. Gating "expired" on `days <= 0` therefore reported every certificate
+        // in its last day (i.e. every auto-renewing cert near midnight) as High "expired", and
+        // the number it printed said "0 days remaining" while the cert still worked.
+        // `src/network/audit.rs:88` already uses the correct `days < 0`; this now agrees with it.
+        let sev = if days < 0 {
             Severity::High
         } else {
             Severity::Medium
         };
-        let msg = if days <= 0 {
-            "TLS certificate expired".to_string()
+        let msg = if days < 0 {
+            format!("TLS certificate expired ~{} day(s) ago", -days)
+        } else if days == 0 {
+            "TLS certificate expires within 24 hours".to_string()
         } else {
             format!("TLS certificate expires in {days} day(s)")
         };

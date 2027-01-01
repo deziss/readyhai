@@ -27,9 +27,12 @@ pub enum InputSurface {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Soft404Fingerprint {
     pub status: u16,
-    /// Body length in bytes (matching allows a +/-5% tolerance).
+    /// Bytes of the body the fingerprint was taken over (matching allows a +/-5% tolerance). Not
+    /// the document's size: an answer longer than the fingerprint window reports the window, so
+    /// two long-but-different pages can share a `len` — see `discover::soft404::FINGERPRINT_WINDOW`.
     pub len: usize,
-    /// Hash of the normalised visible text (tokens, numbers, timestamps stripped).
+    /// Hash of the normalised visible text (tokens, numbers, timestamps stripped) over the same
+    /// windowed prefix as `len`.
     pub text_hash: String,
 }
 

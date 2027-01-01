@@ -15,6 +15,10 @@ pub enum SuiteKind {
     Agent,
     /// Static scan of a repo directory (`qa.suite.*` / `qa.release.*` checks).
     Repo,
+    /// A *captured* Playwright report replayed through `web::parse_playwright`. The crawler itself
+    /// needs Docker and a real browser, so eval cannot run it offline; it grades the parser that
+    /// turns a browser run's JSON into findings, fed by a report recorded from the real runner.
+    Browser,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -112,6 +116,9 @@ pub struct TargetSpec {
     /// Directory to scan (repo).
     #[serde(default)]
     pub path: Option<String>,
+    /// Captured Playwright JSON report to replay through `web::parse_playwright` (browser).
+    #[serde(default)]
+    pub browser_report: Option<String>,
     #[serde(default = "default_profile")]
     pub profile: String,
     /// Exploration step cap (agent).

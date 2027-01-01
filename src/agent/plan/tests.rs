@@ -2963,3 +2963,250 @@ fn a_tagged_bfla_verb_probe_is_cut_before_an_untagged_business_logic_case() {
         "the dropped verb probe must be reported as slack, not as lost coverage: {note}"
     );
 }
+// ------------------------------------------- per-family ceiling disclosure (installment 20)
+
+/// The forged-token family, identified by its title rather than by `secured`: `secured ==
+/// Some(true)` is also set by the BFLA, trust-header and injection cases, so counting it measures
+/// the wrong thing and a ceiling cut would hide behind the other families.
+fn forged_token_cases(out: &PlanOutcome) -> Vec<&PlannedCase> {
+    out.cases
+        .iter()
+        .filter(|c| c.title.starts_with("Forged bearer token is rejected on"))
+        .collect()
+}
+
+fn liveness_cases(out: &PlanOutcome) -> Vec<&PlannedCase> {
+    out.cases
+        .iter()
+        .filter(|c| c.technique == "state_transition" && c.title.starts_with("API liveness ("))
+        .collect()
+}
+
+fn ceiling_notes(out: &PlanOutcome) -> Vec<&String> {
+    out.notes
+        .iter()
+        .filter(|n| n.contains(" ceiling:"))
+        .collect()
+}
+
+#[test]
+fn walled_routes_past_the_forged_token_ceiling_are_named_in_the_notes() {
+    let routes = vec![
+        route("/admin", 401),
+        route("/api/users", 401),
+        route("/settings", 401),
+        route("/profile", 401),
+        route("/dashboard", 401),
+    ];
+    let creds = Credentials::none().with("user", "t");
+    let out = plan_routes(routes, &creds);
+
+    // The ceiling is deliberate, so it is pinned: five walled routes, three forged-token cases.
+    let forged = forged_token_cases(&out);
+    assert_eq!(
+        forged.len(),
+        3,
+        "the forged-token family is aimed at three routes at most: {:?}",
+        forged.iter().map(|c| c.title.as_str()).collect::<Vec<_>>()
+    );
+
+    // And the two it could not aim at are named, so the plan says what it did not do.
+    let notes = ceiling_notes(&out);
+    assert_eq!(notes.len(), 1, "{:?}", notes);
+    let note = &notes[0];
+    for expected in [
+        "forged bearer token ceiling",
+        "and 2 more received no such case",
+        "/profile",
+        "/dashboard",
+    ] {
+        assert!(note.contains(expected), "missing {expected:?} in: {note}");
+    }
+    // The three it *did* attack must not be listed as dropped.
+    for kept in ["/admin", "/api/users", "/settings"] {
+        assert!(
+            !note.contains(kept),
+            "route {kept} was attacked and must not appear as dropped: {note}"
+        );
+    }
+}
+
+#[test]
+fn api_routes_past_the_liveness_ceiling_are_named_in_the_notes() {
+    // A root route is part of the fixture on purpose. With no "/" in the discovery, the entry
+    // becomes the first API route, and `plan_cases`' dedupe (`helpers::key_of`: method|component|
+    // technique|payload|role|content-type, no title) collapses that route's "Page liveness" and
+    // "API liveness" cases into one -- the ceiling then takes 3 routes while only 2 cases survive,
+    // and the note under-reports ("1 dropped" when 2 discovered routes got no case). A disclosure
+    // that can under-state the drop is the bug this test exists to catch, so the fixture must not
+    // sit on top of it.
+    let mut routes = vec![
+        route("/", 200),
+        route("/api/v1/users", 200),
+        route("/api/v1/orders", 200),
+        route("/api/v1/products", 200),
+        route("/api/v1/reports", 200),
+    ];
+    for r in &mut routes[1..] {
+        r.is_api = true;
+        r.source = "js".into();
+        r.content_type = "application/json".into();
+    }
+    let creds = Credentials::none().with("user", "t");
+    let out = plan_routes(routes, &creds);
+
+    let live = liveness_cases(&out);
+    assert_eq!(
+        live.len(),
+        3,
+        "the API liveness family is aimed at three routes at most: {:?}",
+        live.iter().map(|c| c.title.as_str()).collect::<Vec<_>>()
+    );
+
+    let notes: Vec<&String> = ceiling_notes(&out)
+        .into_iter()
+        .filter(|n| n.contains("API liveness"))
+        .collect();
+    assert_eq!(notes.len(), 1, "{:?}", ceiling_notes(&out));
+    let note = &notes[0];
+    for expected in [
+        "API liveness ceiling",
+        "and 1 more received no such case",
+        "/api/v1/reports",
+    ] {
+        assert!(note.contains(expected), "missing {expected:?} in: {note}");
+    }
+    for kept in ["/api/v1/users", "/api/v1/orders", "/api/v1/products"] {
+        assert!(
+            !note.contains(kept),
+            "{kept} was probed, not dropped: {note}"
+        );
+    }
+}
+
+#[test]
+fn a_ceiling_that_cut_nothing_stays_silent() {
+    // A note printed every run is not a disclosure; it is noise that teaches the reader to skip
+    // the notes. Nothing dropped => no ceiling note at all.
+    let mut routes = vec![
+        route("/admin", 401),
+        route("/settings", 401),
+        route("/api/v1/users", 200),
+        route("/api/v1/orders", 200),
+    ];
+    routes[2].is_api = true;
+    routes[3].is_api = true;
+    routes[2].content_type = "application/json".into();
+    routes[3].content_type = "application/json".into();
+    let creds = Credentials::none().with("user", "t");
+    let out = plan_routes(routes, &creds);
+    assert_eq!(forged_token_cases(&out).len(), 2);
+    assert_eq!(liveness_cases(&out).len(), 2);
+    assert!(
+        ceiling_notes(&out).is_empty(),
+        "nothing was dropped, so nothing may be reported as dropped: {:?}",
+        ceiling_notes(&out)
+    );
+}
+
+/// Installment 25: the core sensitive-file pair must be planned AGAIN under the context
+/// path the target's own spec declares (`servers[0].url` -> `SpecDoc::base_path`). The
+/// oracle judges any sensitive component correctly, so an app mounted at `/tenant/v1` was
+/// a pure planner blind spot: `/tenant/v1/.env` had no case and could never be reported.
+/// Four invariants, each kill-relevant:
+/// 1. a declared non-root base adds `base/.env` + `base/.git/config` (critical, anon,
+///    GET, expected 403), and the root pair is planned unchanged;
+/// 2. an empty base (no `servers`, or `servers: [{"url": "/"}]`) adds NOTHING -- the root
+///    pair is already the base-relative plan, and a duplicate component would double-count;
+/// 3. nothing is ever *guessed*: a second mounted namespace visible in crawled routes
+///    (`/realms/acme`) gets no dotfile cases, because only the spec-declared base is
+///    trusted -- this is the boundary vs wordlisting;
+/// 4. one case per component: running baseline twice through plan_cases (dedup pass)
+///    cannot ship the same sensitive path twice.
+#[test]
+fn sensitive_file_cases_replicate_under_the_spec_declared_base_and_nowhere_else() {
+    use crate::agent::discover::SpecDoc;
+    let mk_spec = |base: &str| SpecDoc {
+        doc: serde_json::json!({"openapi": "3.0.0", "paths": {}}),
+        ops: vec![],
+        base_path: base.to_string(),
+        source: "fixture".into(),
+    };
+    let plan_with = |base: &str, extra_routes: Vec<&str>| -> Vec<String> {
+        let mut d = Discovery::default();
+        d.routes = std::iter::once(route("/", 200))
+            .chain(extra_routes.iter().map(|p| route(p, 200)))
+            .collect();
+        d.spec = Some(mk_spec(base));
+        let mut notes = vec![];
+        baseline(&d, &Credentials::none(), &mut notes)
+            .into_iter()
+            .filter(|c| c.component.starts_with("/.") || c.component.contains("/."))
+            .map(|c| format!("{} {}", c.method, c.component))
+            .collect()
+    };
+
+    // 1. declared mounted base: root pair AND base pair, exact shape
+    let with_base = plan_with("/tenant/v1", vec![]);
+    assert!(
+        with_base.contains(&"GET /.env".to_string())
+            && with_base.contains(&"GET /.git/config".to_string()),
+        "root pair vanished when a base path was declared: {with_base:?}"
+    );
+    assert!(
+        with_base.contains(&"GET /tenant/v1/.env".to_string())
+            && with_base.contains(&"GET /tenant/v1/.git/config".to_string()),
+        "the declared base received no sensitive-file cases: {with_base:?}"
+    );
+    assert_eq!(
+        with_base.len(),
+        4,
+        "exactly the core pair at two bases: {with_base:?}"
+    );
+    let mut d2 = Discovery::default();
+    d2.routes = vec![route("/", 200)];
+    d2.spec = Some(mk_spec("/tenant/v1"));
+    let mut notes = vec![];
+    let owned = baseline(&d2, &Credentials::none(), &mut notes);
+    for c in owned
+        .iter()
+        .filter(|c| c.component == "/tenant/v1/.env" || c.component == "/tenant/v1/.git/config")
+    {
+        assert_eq!(c.method, "GET");
+        assert_eq!(c.expected_status, Some(403));
+        assert_eq!(c.role.as_deref(), Some("anon"));
+        assert_eq!(c.risk_level, "critical");
+        assert_eq!(c.technique, "authz");
+    }
+
+    // 2. root/absent base: no duplicates, no empties
+    for base in ["", "/"] {
+        let plan = plan_with(base, vec![]);
+        let dot_cases = plan
+            .iter()
+            .filter(|s| s.contains("/.env") || s.contains("/.git"))
+            .count();
+        assert_eq!(
+            dot_cases, 2,
+            "base {base:?} must yield exactly the two root dotfile cases, got {plan:?}"
+        );
+    }
+    // a trailing slash must not mint `//tenant/v1/.env` style twins
+    let trailing = plan_with("/tenant/v1/", vec![]);
+    assert_eq!(
+        trailing, with_base,
+        "base_path trailing slash changed the plan"
+    );
+
+    // 3. crawl-visible namespaces the spec does NOT declare get no *dotfile* cases
+    let plan = plan_with(
+        "/tenant/v1",
+        vec!["/realms/acme/.well-known/openid-configuration"],
+    );
+    assert!(
+        !plan.iter().any(|s| s.starts_with("GET /realms/acme/")
+            && (s.ends_with("/.env") || s.ends_with("/.git/config"))),
+        "an undeclared context path received dotfile cases -- that is wordlisting, not a \
+         declared base: {plan:?}"
+    );
+}

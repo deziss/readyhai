@@ -13,11 +13,18 @@ use crate::llm::untrusted::redact_then_truncate;
 /// the recipe; `exploit/tests.rs` pins it against the recipe's own `skill_id`.
 pub(crate) const XXE_SKILL_ID: &str = "xxe-and-entity";
 
+/// How many characters of each body `normalize_diff_body` (and therefore `body_meaningfully_differs`)
+/// actually reads. Exported as a named constant rather than left inline because the guard in
+/// `probe_oracle_checks` must compare body size against the *same* number: a differential whose body
+/// exceeds this window has bytes the comparator never looked at, and install-16 showed what a second,
+/// private literal does to two halves of one judgement.
+pub(crate) const DIFF_BODY_WINDOW: usize = 8192;
+
 /// Normalize volatile digits and whitespace so timestamps/request IDs don't masquerade as boolean diffs.
 pub(crate) fn normalize_diff_body(s: &str) -> String {
-    let mut out = String::with_capacity(s.len().min(8192));
+    let mut out = String::with_capacity(s.len().min(DIFF_BODY_WINDOW));
     let mut prev_space = false;
-    for c in s.chars().take(8192) {
+    for c in s.chars().take(DIFF_BODY_WINDOW) {
         if c.is_ascii_digit() {
             out.push('0');
             prev_space = false;
@@ -124,7 +131,10 @@ fn unusable_differential_side(status: u16, body: &str) -> Option<&'static str> {
         "err unknown command",
     ];
     let low = body.to_ascii_lowercase();
-    let head = &low[..low.len().min(4096)];
+    // Clip by *character*, not byte: `&low[..4096]` panics when byte 4096 lands inside a multibyte
+    // character, which is ordinary content (a curly apostrophe, an em dash, any CJK), and this runs for
+    // every side of every boolean differential — under `run_guarded` that means a whole failed run.
+    let head: String = low.chars().take(4096).collect();
     if DB_ERROR_SIGNATURES.iter().any(|sig| head.contains(sig)) {
         return Some("database error text");
     }
@@ -213,10 +223,32 @@ pub(crate) fn probe_oracle_checks(
                 ));
                 return;
             }
+            // `body_meaningfully_differs` reads at most `DIFF_BODY_WINDOW` characters of each body.
+            // A `true` answer is a *positive* witness (a difference seen inside the window means the
+            // bodies really do differ), so a confirmation never rests on unread bytes: it is already
+            // witnessed by a within-window divergence. A `false` answer is the opposite — it only
+            // says the compared prefixes agreed — so it may not be recorded as "did not diverge" when
+            // a body ran past the window. `compared_wholly` is exactly where that asymmetry bites and
+            // the size is still known here: the full bodies are in hand, so this is a comparison
+            // window we chose, not a transport limit. Refusal posture is the same as the error-side
+            // gate below. The full reasoning is in the `else if !compared_wholly` arm.
+            let compared_wholly = [o.body, &ctrl.body, &base.body]
+                .into_iter()
+                .all(|b| b.chars().count() <= DIFF_BODY_WINDOW);
             let true_vs_false =
                 body_meaningfully_differs(o.status, o.body, ctrl.status, &ctrl.body);
-            let true_matches_base =
-                !body_meaningfully_differs(base.status, &base.body, o.status, o.body);
+            // `true_matches_base` is where the direction asymmetry bites a *positive* leg, and it is
+            // easy to read backwards: `!meaningfully_differs` is not "equals the baseline", it is "what
+            // the comparator read agreed", and past the window that is a `false` answer being consumed
+            // as a `true` one. So this leg may only carry a confirmation when the compared bodies were
+            // wholly read. `true_returns_more` needs no gate and is left alone on purpose: `a.len() >
+            // b.len() + 20` can only hold if b stopped below the read cap on its own (a length above
+            // the cap would make b the larger side), so it witnesses a real size difference. Note the
+            // gate also buys transport completeness for free: chars() <= 8192 bounds a UTF-8 body at 4
+            // bytes per character, so 32768 bytes, which is under the 65536-byte read cap — a wholly
+            // compared body cannot have been cut short in transit.
+            let true_matches_base = compared_wholly
+                && !body_meaningfully_differs(base.status, &base.body, o.status, o.body);
             let true_returns_more = (200..300).contains(&o.status)
                 && (o.status != ctrl.status || o.body.len() > ctrl.body.len().saturating_add(20));
             if true_vs_false && (true_matches_base || true_returns_more) {
@@ -230,6 +262,19 @@ pub(crate) fn probe_oracle_checks(
                         o.body.len(),
                         ctrl.status,
                         ctrl.body.len()
+                    ),
+                ));
+            } else if !compared_wholly {
+                // Same posture as the error-side gate directly above: an unmeasured differential is
+                // disclosed as unevaluated, never recorded as a pass, because a `Pass` is what a
+                // report later summarizes as "tested, not vulnerable".
+                checks.push(chk(
+                    "boolean_differential_unevaluated",
+                    Verdict::Inconclusive,
+                    None,
+                    format!(
+                        "a side of the pair is longer than the {}-character window the boolean                          comparator reads, so agreement here only says the compared prefixes                          agreed: this endpoint was not tested for boolean injection, which is not                          the same as proven safe",
+                        DIFF_BODY_WINDOW
                     ),
                 ));
             } else {

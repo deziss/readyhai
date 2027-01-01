@@ -2,6 +2,8 @@
 // usage: node crawl.mjs <url> [--max-pages N] [--out DIR]
 import { chromium } from 'playwright';
 import { writeFileSync } from 'node:fs';
+import { collectStorageLeaks } from './storage.mjs';
+import { navFailureFields } from './navigation.mjs';
 
 const argv = process.argv.slice(2);
 const start = argv[0];
@@ -62,7 +64,9 @@ async function checkLink(url) {
 while (queue.length && pages.length < maxPages) {
   const url = queue.shift();
   const page = await context.newPage();
-  const rec = { url, status: 0, console_errors: [], page_errors: [], failed_requests: [], broken_links: [], storage_leaks: [], cookie_issues: [], sourcemaps: [], postmessage_issues: [], screenshot: null };
+  // nav_error is separate from page_errors on purpose: page_errors means "this page threw" and
+  // is reported as a High JavaScript exception. A page we could not load threw nothing.
+  const rec = { url, status: 0, nav_error: null, console_errors: [], page_errors: [], failed_requests: [], broken_links: [], storage_leaks: [], storage_observations: [], cookie_issues: [], sourcemaps: [], postmessage_issues: [], screenshot: null };
   page.on('console', (m) => { if (m.type() === 'error' && rec.console_errors.length < 50) rec.console_errors.push(trunc(m.text())); });
   page.on('pageerror', (e) => { if (rec.page_errors.length < 50) rec.page_errors.push(trunc(e && e.message ? e.message : e)); });
   page.on('requestfailed', (r) => {
@@ -86,33 +90,21 @@ while (queue.length && pages.length < maxPages) {
     if (pages.length === 0) {
       try { await page.screenshot({ path: `${outDir}/page-0.png`, fullPage: true, timeout: 15000 }); rec.screenshot = 'page-0.png'; } catch {}
     }
-    const secSnap = await page.evaluate(() => {
-      const leaks = [];
-      const keySensitive = /(?:token|secret|api[_-]?key|password|private[_-]?key|jwt|session|auth)/i;
-      const isJwt = (v) => /^eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}/.test(String(v ?? ''));
-      for (const [storeName, store] of [['localStorage', localStorage], ['sessionStorage', sessionStorage]]) {
-        try {
-          for (let i = 0; i < store.length; i++) {
-            const k = store.key(i);
-            const v = store.getItem(k);
-            if (isJwt(v) || (keySensitive.test(k) && v && v.length >= 6)) {
-              leaks.push({ store: storeName, key: String(k).slice(0, 80), kind: isJwt(v) ? 'jwt' : 'sensitive_key' });
-            }
-          }
-        } catch {}
-      }
-      const scripts = [...document.querySelectorAll('script[src]')].map((s) => s.src).filter(Boolean).slice(0, 10);
-      return { leaks, scripts, pm: window.__rh_pm || [] };
-    }).catch(() => ({ leaks: [], scripts: [], pm: [] }));
-    rec.storage_leaks = secSnap.leaks;
-    rec.postmessage_issues = secSnap.pm;
+    // Storage is read raw and classified in Node (storage.mjs), so a key's NAME alone cannot
+    // make a finding: only the value can. Values never leave this process.
+    const secSnap = await collectStorageLeaks(page).catch(() => ({ leaks: [], nameOnly: [], unreadable: true }));
+    rec.storage_leaks = secSnap.leaks.map((l) => ({ store: l.store, key: String(l.key).slice(0, 80), kind: l.kind, value_len: l.value_len }));
+    rec.storage_observations = secSnap.nameOnly.map((l) => ({ store: l.store, key: String(l.key).slice(0, 80), value_len: l.value_len }));
+    if (secSnap.unreadable) rec.storage_unreadable = true;
+    const pageScripts = await page.$$eval('script[src]', (as) => as.map((s) => s.src).filter(Boolean).slice(0, 10)).catch(() => []);
+    rec.postmessage_issues = await page.evaluate(() => window.__rh_pm || []).catch(() => []);
     const cookies = await context.cookies(url).catch(() => []);
     for (const ck of cookies) {
       if (/(?:session|sid|jwt|auth|token|connect\.sid)/i.test(ck.name) && (!ck.httpOnly || (url.startsWith('https://') && !ck.secure))) {
         rec.cookie_issues.push({ name: trunc(ck.name, 64), httpOnly: !!ck.httpOnly, secure: !!ck.secure });
       }
     }
-    for (const sUrl of secSnap.scripts) {
+    for (const sUrl of pageScripts) {
       if (seenMaps.size >= 10) break;
       try {
         if (new URL(sUrl).origin !== origin) continue;
@@ -126,7 +118,9 @@ while (queue.length && pages.length < maxPages) {
       } catch {}
     }
   } catch (e) {
-    rec.page_errors.push(trunc(`navigation failed: ${e && e.message ? e.message.split('\n')[0] : e}`));
+    // Do NOT push into page_errors: the reported finding would claim an uncaught exception on a
+    // page whose script never ran. Record why the navigation failed and state it as such.
+    Object.assign(rec, navFailureFields(e));
   }
   rec.broken_links = rec.broken_links.map((b) => `${b.url} (${b.status || 'unreachable'})`);
   pages.push(rec);

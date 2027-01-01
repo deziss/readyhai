@@ -98,6 +98,9 @@ pub fn run_browser_security(
         Ok(Some(pw_rep)) => {
             pw_used = true;
             outcome.notes.extend(pw_rep.notes.iter().cloned());
+            outcome
+                .notes
+                .extend(super::report_parser::storage_notes(&pw_rep));
             let (pw_cases, pw_results) = results_from_browser_report(&pw_rep, target);
             outcome.added_cases.extend(pw_cases);
             outcome.added_results.extend(pw_results);

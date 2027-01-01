@@ -153,6 +153,14 @@ fn evaluate_deterministic(failure: &CaseExecutionResult, context: Option<&str>) 
 
     let combined_response = format!("{evidence_str} {reason_str} {detail_body}");
 
+    // A response body that leaks internals or reflects the payload is a finding whatever the
+    // status says: a stack trace on a 404 (debug framework), a SQL error on a 405, reflected
+    // markup on a 429 wait page. Judging those from the status alone deleted real defects at
+    // confidence 90 (`the_juror_does_not_call_a_leaking_404_405_429_harmless` reproduces it).
+    let leaks_evidence = contains_sql_leak(&combined_response)
+        || contains_stack_trace(&combined_response)
+        || contains_injection_reflection(&combined_response);
+
     // 1. False positive detection:
     // - Harmless 404 Not Found without reflected payload
     // - Clean 405 Method Not Allowed
@@ -163,7 +171,9 @@ fn evaluate_deterministic(failure: &CaseExecutionResult, context: Option<&str>) 
         && !contains_stack_trace(&combined_response)
         && !contains_injection_reflection(&combined_response);
 
-    if status_code == 404 || status_code == 405 || status_code == 429 || is_clean_rejection {
+    if !leaks_evidence
+        && (status_code == 404 || status_code == 405 || status_code == 429 || is_clean_rejection)
+    {
         return JurorVerdict {
             is_true_positive: false,
             confidence: 90,

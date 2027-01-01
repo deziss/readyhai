@@ -1023,6 +1023,7 @@ mod tests {
 
     fn observe<'a>(o: &'a Obs<'a>, body: &'a str) -> Observation<'a> {
         Observation {
+            truncated: false,
             status: o.status,
             content_type: "application/json",
             headers: &[],
@@ -1471,6 +1472,7 @@ mod tests {
                 ..Obs::default()
             };
             let obs = Observation {
+                truncated: false,
                 status,
                 content_type: "application/json",
                 headers: &[],
@@ -1501,6 +1503,7 @@ mod tests {
         let mut checks = vec![];
         let body = r#"{"errors":[{"message":"Cannot read properties of undefined"}]}"#;
         let obs = Observation {
+            truncated: false,
             status: 500,
             content_type: "application/json",
             headers: &[],

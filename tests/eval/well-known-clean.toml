@@ -1,0 +1,42 @@
+# Suite: the false-positive half of the well-known-path class -- the suite installment 23
+# was actually *about*. Same fixture started with --clean: the four dotfiles (two root, two
+# under the spec-declared base /tenant/v1 -- installment 25) answer 404, every public
+# /.well-known/* document (root and behind /tenant/v1 or /realms/acme) still
+# answers 200 as it must on any sane deployment.
+#
+# The gate is `max_false_positives = 0` plus `forbid_verdict = ["NO_GO"]` with zero
+# [[expect]] rows: with the `is_sensitive_path` carve-out in place, not one observation on
+# this target may match anything. Remove the carve-out in oracle/signatures.rs and the
+# mounted OIDC document (fetched twice: crawl + spec-mandated contract read) becomes a
+# Critical `sensitive_exposure` on a `.well-known` component and the suite goes red -- that
+# is the kill-proof recorded in the installment 24 ledger. Recall is 1.0 by construction
+# when there is nothing to miss.
+name = "well-known-clean"
+kind = "agent"
+description = "Well-known-path negative control: with no dotfile leaks on the target, public RFC 8615 discovery documents behind context paths must not be reported as sensitive exposures"
+forbid_verdict = ["NO_GO"]
+
+[target]
+server = "tests/fixtures/well-known/server.py"
+server_args = ["--clean"]
+spec = "tests/fixtures/well-known/openapi.json"
+profile = "deep"
+max_steps = 80
+
+[target.tokens]
+alice = "alice-token"
+bob = "bob-token"
+
+[thresholds]
+min_recall = 0.85
+max_false_positives = 0
+pass_k = true
+stable_verdict = true
+# Measured 49 verdicted cases per run, identical at k=2 (2027-01-01, clean mode, after the
+# mounted-dotfile pair joined grading); floor at half the measured low end, per the eval
+# doctrine.
+min_cases = 23
+# Measured 132 requests / 12.2 s per run (k=2, 2027-01-01); ceiling is room to spare,
+# not a guess.
+max_requests = 250
+max_seconds = 180

@@ -107,6 +107,54 @@ pub fn parse_playwright(text: &str) -> Result<(Vec<Finding>, Vec<String>)> {
         let tail = shot
             .map(|s| format!(" Screenshot: out/{s}"))
             .unwrap_or_default();
+        // A page we could not load. Reported as what it is -- an unreachable URL -- instead of
+        // the High "Uncaught JavaScript exception" the old code produced by pushing the crawler's
+        // `navigation failed: ...` into page_errors. No script ran, so nothing may be claimed
+        // about this page's JavaScript either way.
+        if let Some(nav) = pg["nav_error"].as_str().filter(|s| !s.is_empty()) {
+            let kind = nav
+                .split("kind=")
+                .nth(1)
+                .map(|t| t.split_whitespace().next().unwrap_or("other").to_string())
+                .unwrap_or_else(|| "other".to_string());
+            let (rule, sev, title) = match kind.as_str() {
+                // Nothing answered at that address: a real availability problem for a live target.
+                "net" => (
+                    "web.unreachable",
+                    Severity::Medium,
+                    "Page unreachable (connection failed)",
+                ),
+                // A slow or hung endpoint. Distinct from "refused": the address exists.
+                "timeout" => (
+                    "web.nav_timeout",
+                    Severity::Low,
+                    "Page navigation timed out",
+                ),
+                // We tore the page down (deadline/page cap): a coverage gap, never a site defect.
+                "aborted" => (
+                    "web.page_not_crawled",
+                    Severity::Info,
+                    "Page not crawled (crawler stopped mid-navigation)",
+                ),
+                _ => ("web.nav_error", Severity::Low, "Page navigation failed"),
+            };
+            lines.push(format!("nav_error: {nav}"));
+            let mut f = Finding::new(
+                "tool.playwright",
+                rule,
+                Category::Reliability,
+                sev,
+                title,
+                &url,
+            )
+            .detail(nav.chars().take(300).collect::<String>())
+            .remediation(
+                "Load this URL by hand. If it is expected to be slow or unreachable, exclude it from the crawl.",
+            )
+            .fp_key(format!("{url}#nav#{kind}"));
+            f.finalize();
+            out.push(f);
+        }
         let perrs = strs(&pg["page_errors"]);
         for e in &perrs {
             lines.push(format!("pageerror: {e}"));
@@ -204,7 +252,13 @@ pub fn parse_playwright(text: &str) -> Result<(Vec<Finding>, Vec<String>)> {
             if key.is_empty() {
                 continue;
             }
+            // `kind` is now decided by the stored VALUE (runners/playwright/storage.mjs), not by
+            // the key's name, so a High here means a credential really was in client-readable
+            // storage. `name_only` is still accepted defensively for hand-written reports.
             let kind = lk["kind"].as_str().unwrap_or("sensitive_key");
+            if kind == "name_only" {
+                continue; // reported from storage_observations instead, at Low
+            }
             let mut f = Finding::new(
                 "tool.playwright",
                 "web.storage_secret",
@@ -218,6 +272,45 @@ pub fn parse_playwright(text: &str) -> Result<(Vec<Finding>, Vec<String>)> {
             ))
             .remediation("Move tokens and secrets to HttpOnly, Secure, SameSite session cookies.")
             .fp_key(format!("{url}#storage#{store}#{key}"));
+            f.finalize();
+            out.push(f);
+        }
+        // Keys that merely sound credential-shaped ("authMode", "sessionTimeout", "apiKey": "").
+        // Worth one low-severity review note, and specifically NOT a High credential exposure --
+        // that misclassification is what made this rule untrustworthy.
+        let obs: Vec<String> = pg["storage_observations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|o| {
+                let k = o["key"].as_str().unwrap_or("");
+                if k.is_empty() {
+                    return None;
+                }
+                Some(format!(
+                    "{}: '{k}'",
+                    o["store"].as_str().unwrap_or("storage")
+                ))
+            })
+            .collect();
+        if !obs.is_empty() {
+            let mut f = Finding::new(
+                "tool.playwright",
+                "web.storage_key_review",
+                Category::Security,
+                Severity::Low,
+                format!(
+                    "{} client-storage key(s) named like credentials but holding non-secret values",
+                    obs.len()
+                ),
+                &url,
+            )
+            .detail(format!(
+                "{} -- values were checked and are not credentials; review the naming only.",
+                obs.iter().take(8).cloned().collect::<Vec<_>>().join(", ")
+            ))
+            .remediation("No action required unless these keys later start holding real secrets.")
+            .fp_key(format!("{url}#storage-review"));
             f.finalize();
             out.push(f);
         }

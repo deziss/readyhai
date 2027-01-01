@@ -2,6 +2,7 @@
 // usage: node agent_browser.mjs <input.json>
 // Writes /out/browser-sec.json (never records raw secrets, tokens, or cookie values).
 import { chromium } from 'playwright';
+import { collectStorageLeaks, mergeObservations } from './storage.mjs';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
@@ -45,6 +46,9 @@ const result = {
   xss_hits: [],
   dom_sinks: [],
   storage_leaks: [],
+  // Pre-initialised and PUSHED below, exactly like storage_leaks: assigning it inside the page
+  // loop (which an earlier version of this file did) kept only the last page's observations.
+  storage_observations: [],
   cookie_issues: [],
   sourcemaps: [],
   clickjacking: [],
@@ -211,48 +215,44 @@ while (queue.length && result.pages.length < maxPages && !expired()) {
       }
     }
 
-    // 1. Collect browser storage & __NEXT_DATA__ leaks (values redacted!)
-    const secSnap = await page.evaluate(() => {
-      const leaks = [];
-      const keySensitive = /(?:token|secret|api[_-]?key|password|private[_-]?key|jwt|session|auth)/i;
-      const isJwt = (v) => /^eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}/.test(String(v ?? ''));
-      for (const [storeName, store] of [['localStorage', localStorage], ['sessionStorage', sessionStorage]]) {
-        try {
-          for (let i = 0; i < store.length; i++) {
-            const k = store.key(i);
-            const v = store.getItem(k);
-            if (isJwt(v) || (keySensitive.test(k) && v && v.length >= 6)) {
-              leaks.push({ store: storeName, key: k, kind: isJwt(v) ? 'jwt' : 'sensitive_key', raw_len: v.length, prefix: isJwt(v) ? String(v).slice(0, 8) : '' });
-            }
-          }
-        } catch {}
-      }
-      try {
-        const nd = document.getElementById('__NEXT_DATA__')?.textContent;
-        if (nd && /(?:secret|private[_-]?key|api[_-]?key|password_hash|jwt)/i.test(nd)) {
-          leaks.push({ store: '__NEXT_DATA__', key: 'serialized_props', kind: 'sensitive_ssr_state', raw_len: nd.length, prefix: '' });
-        }
-      } catch {}
-      const scripts = [...document.querySelectorAll('script[src]')].map((s) => s.src).filter(Boolean).slice(0, 15);
-      return {
-        leaks,
-        scripts,
+    // 1. Storage & __NEXT_DATA__ leaks. Values are classified in Node (storage.mjs) and never
+    // reported: a credential-shaped key NAME is not evidence, and the old code booked
+    // {"authMode":"saml"} as a High credential exposure. Sinks/handlers still come from the page.
+    const secSnap = await page
+      .evaluate(() => ({
+        scripts: [...document.querySelectorAll('script[src]')].map((s) => s.src).filter(Boolean).slice(0, 15),
         sinks: window.__rh_sec?.sink_events || [],
         pm: window.__rh_sec?.postmessage_handlers || [],
         title: document.title || '',
         has_form: document.forms.length > 0,
-      };
-    }).catch(() => ({ leaks: [], scripts: [], sinks: [], pm: [], title: '', has_form: false }));
+      }))
+      .catch(() => ({ scripts: [], sinks: [], pm: [], title: '', has_form: false }));
+    const storage = await collectStorageLeaks(page).catch(() => ({ leaks: [], nameOnly: [], unreadable: true }));
 
-    for (const lk of secSnap.leaks) {
+    for (const lk of storage.leaks) {
       result.storage_leaks.push({
         url,
         store: lk.store,
         key: trunc(lk.key, 80),
         kind: lk.kind,
-        preview: lk.prefix ? `jwt(${lk.prefix}...redacted, len=${lk.raw_len})` : `<redacted len=${lk.raw_len}>`,
+        // The value never leaves this process; `len` is all the report carries.
+        preview: `<redacted len=${lk.value_len}>`,
       });
     }
+    // Keys that only LOOK credential-shaped are kept as observations, not secrets, so a reviewer
+    // can still see them without a finding claiming a credential is exposed. Deduplicated by
+    // store+key across pages: a SPA repeats `authMode` on every route, and one row per page would
+    // bury the handful of distinct keys a reviewer actually cares about.
+    mergeObservations(
+      result.storage_observations,
+      storage.nameOnly.map((lk) => ({
+        url,
+        store: lk.store,
+        key: trunc(lk.key, 80),
+        preview: `<redacted len=${lk.value_len}>`,
+      })),
+    );
+    if (storage.unreadable && !result.storage_unreadable) result.storage_unreadable = true;
     for (const sk of secSnap.sinks) result.dom_sinks.push(sk);
     for (const pm of secSnap.pm) result.postmessage_issues.push(pm);
 

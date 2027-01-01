@@ -1,0 +1,158 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Well-known mount fixture: identity gateway behind a context path",
+    "version": "1.0.0",
+    "description": "The API is mounted at /tenant/v1. The RFC 8615 /.well-known/ namespace is therefore published under that mount, not only at the host root; every NON-well-known dotfile is denied. See tests/fixtures/well-known/server.py for the mode matrix and what is and is not modelled. The servers url is relative on purpose: the fixture listens on a harness-chosen port, and a host-qualified url would fail the mount detection and silently un-mount every path."
+  },
+  "servers": [ { "url": "/tenant/v1" } ],
+  "paths": {
+    "/health": {
+      "get": {
+        "summary": "Liveness probe of the mounted API",
+        "responses": {
+          "200": {
+            "description": "ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status"],
+                  "properties": { "status": { "type": "string" } }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/.well-known/openid-configuration": {
+      "get": {
+        "summary": "OpenID Provider metadata (public RFC 8615 namespace)",
+        "description": "Served under the mount, exactly as Keycloak/Entra-style deployments publish it. The key NAMES (token_endpoint, authorization_endpoint) are credential-shaped for a redaction proxy; the VALUES are ordinary public URLs. A scanner that grades this as a secret exposure is the false positive this fixture exists to catch.",
+        "responses": {
+          "200": {
+            "description": "discovery document",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["issuer", "token_endpoint", "jwks_uri", "authorization_endpoint", "response_types_supported"],
+                  "properties": {
+                    "issuer": { "type": "string" },
+                    "authorization_endpoint": { "type": "string" },
+                    "token_endpoint": { "type": "string" },
+                    "jwks_uri": { "type": "string" },
+                    "response_types_supported": { "type": "array", "items": { "type": "string" } }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/.well-known/assetlinks.json": {
+      "get": {
+        "summary": "Digital Asset Links for the companion Android app (public)",
+        "responses": {
+          "200": {
+            "description": "asset links statement array",
+            "content": {
+              "application/json": {
+                "schema": { "type": "array" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/orders": {
+      "get": {
+        "summary": "Orders owned by the caller",
+        "security": [ { "bearerAuth": [] } ],
+        "responses": {
+          "200": {
+            "description": "caller's orders",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["orders"],
+                  "properties": { "orders": { "type": "array" } }
+                }
+              }
+            }
+          },
+          "401": { "description": "missing credential" }
+        }
+      },
+      "post": {
+        "summary": "Create an order owned by the caller",
+        "security": [ { "bearerAuth": [] } ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": { "title": { "type": "string" } }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["id"],
+                  "properties": { "id": { "type": "integer" } }
+                }
+              }
+            }
+          },
+          "400": { "description": "invalid body" },
+          "401": { "description": "missing credential" }
+        }
+      }
+    },
+    "/orders/{orderId}": {
+      "get": {
+        "summary": "One order the caller owns",
+        "security": [ { "bearerAuth": [] } ],
+        "parameters": [
+          { "name": "orderId", "in": "path", "required": true, "schema": { "type": "integer" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "the order",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["id", "item"],
+                  "properties": {
+                    "id": { "type": "integer" },
+                    "item": { "type": "string" }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "non-integer id" },
+          "401": { "description": "missing credential" },
+          "403": { "description": "not the owner" },
+          "404": { "description": "unknown order" }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": { "type": "http", "scheme": "bearer" }
+    }
+  }
+}

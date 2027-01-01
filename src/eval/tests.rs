@@ -1039,6 +1039,503 @@ fn start_fixture(script: &Path, log: &Path, args: &[String]) -> Option<Fixture> 
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// The silent-skip guard.
+//
+// Everything above `start_fixture` is a contract in prose: *only an absent interpreter may skip;
+// a fixture that dies at startup must panic*. Prose is exactly what a well-meant "let me simplify
+// this helper" edit deletes, and the symptom of that deletion is a green suite that measured
+// nothing -- the bug this file already caught once (`xxe_fixture_grants...` passing against a
+// fixture it had just killed). So the test below reads the text of this very file
+// (`include_str!("tests.rs")` -- the same idiom `src/agent/exploit/coverage.rs` uses on
+// `../react.rs`, no new dependency) and holds it to four mechanical invariants:
+//
+//   (4) `start_fixture` keeps its contract comment, its gated skip arm
+//       `Err(e) if !python_available() =>`, and its `Err(e) => panic!(` arm, and gains no
+//       ungated `=> None` arm;
+//   (1) every `Fixture::start(` call site outside the helper's own body terminates on failure:
+//       its statement must contain `.unwrap()`, `.expect(`, `panic!`, or an
+//       `unwrap_or_else(|e| panic!(..))`;
+//   (3) every `let Some(fx) = start_fixture(..) else { .. }` arm ends the test (`return;`,
+//       `return ( .. );`, `break;`, `panic!`) or carries the comment that says skipping is
+//       allowed because there is no python3 on the machine;
+//   (2) every `defect.iter()`/`clean.iter()` `zip` is preceded, in the same column-0 `fn`, by
+//       `assert_eq!(defect.len(), clean.len(), ..)`. `zip` truncates to the shorter side, so a
+//       fixture that grows a row in one mode only turns every zipped row after the growth into
+//       a comparison of the wrong pair -- the drift-pair analogue of the silent skip.
+//
+// What the scanner is, honestly: comments (`//` and `/* */`), `".."` strings and char literals
+// are blanked to spaces before any pattern is searched, so no comment can satisfy a rule and
+// none can trip one -- that is how this very banner can write `Fixture::start(` and
+// `.unwrap_or(None)` without becoming a call site. Offsets found in the blanked copy index the
+// real file directly, so failure messages name true line numbers. Deliberate limits: raw
+// strings are treated as ordinary code (none in this file contains a searched pattern, and the
+// per-section counts below go red if a pattern ever disappears rather than hides); a `'` is a
+// char literal only when it closes within its line; the statement scan follows `;` and matched
+// braces, not the whole grammar.
+
+/// `text` with every comment, string and char literal blanked to spaces (newlines kept), the
+/// same byte length as `text` so offsets are interchangeable between the two.
+fn guard_blank_noncode(text: &str) -> String {
+    fn blank(out: &mut [u8], s: usize, e: usize) {
+        for slot in &mut out[s..e] {
+            if *slot != b'\n' {
+                *slot = b' ';
+            }
+        }
+    }
+    let b = text.as_bytes();
+    let mut out = b.to_vec();
+    let mut i = 0usize;
+    while i < b.len() {
+        let c = b[i];
+        if c == b'/' && b.get(i + 1) == Some(&b'/') {
+            let e = text[i..].find('\n').map(|k| i + k).unwrap_or(b.len());
+            blank(&mut out, i, e);
+            i = e;
+        } else if c == b'/' && b.get(i + 1) == Some(&b'*') {
+            let (mut j, mut depth) = (i + 2usize, 1i32);
+            while j + 1 < b.len() && depth > 0 {
+                if b[j] == b'*' && b[j + 1] == b'/' {
+                    depth -= 1;
+                    j += 2;
+                } else if b[j] == b'/' && b[j + 1] == b'*' {
+                    depth += 1;
+                    j += 2;
+                } else {
+                    j += 1;
+                }
+            }
+            let e = if depth == 0 { j } else { b.len() };
+            blank(&mut out, i, e);
+            i = e;
+        } else if c == b'"' {
+            let mut j = i + 1;
+            while j < b.len() && b[j] != b'"' {
+                j += 1 + usize::from(b[j] == b'\\');
+            }
+            let e = (j + 1).min(b.len());
+            blank(&mut out, i, e);
+            i = e;
+        } else if c == b'\'' {
+            // Char literal vs lifetime: a char literal closes with a second `'` within a few
+            // bytes of its opening one (`'x'`, `'\n'`); a lifetime (`'a`, `'de`) does not.
+            let esc = b.get(i + 1) == Some(&b'\\');
+            let close = if esc {
+                text[i + 2..].find('\'').map(|k| i + 2 + k)
+            } else {
+                text[i + 1..].find('\'').map(|k| i + 1 + k)
+            };
+            match close {
+                Some(e) if e - i <= 4 && text[i + 1..e].find('\n').is_none() => {
+                    blank(&mut out, i, e + 1);
+                    i = e + 1;
+                }
+                _ => i += 1,
+            }
+        } else {
+            i += 1;
+        }
+    }
+    String::from_utf8(out).expect("blanking only writes ASCII spaces over a valid String")
+}
+
+/// All byte offsets of `needle` in `hay`.
+fn guard_indices(hay: &str, needle: &str) -> Vec<usize> {
+    let mut hits = Vec::new();
+    let mut p = 0usize;
+    while let Some(k) = hay[p..].find(needle) {
+        hits.push(p + k);
+        p += k + 1;
+    }
+    hits
+}
+
+/// Index of the `)` matching the `(` at `open`.
+fn guard_pair(code: &str, open: usize) -> Option<usize> {
+    let mut depth = 0i64;
+    let mut i = open;
+    while i < code.len() {
+        match code.as_bytes()[i] {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Index of the `}` matching the `{` at `open`.
+fn guard_pair_brace(code: &str, open: usize) -> Option<usize> {
+    let mut depth = 0i64;
+    let mut i = open;
+    while i < code.len() {
+        match code.as_bytes()[i] {
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// 1-based line number of a byte offset.
+fn guard_line(text: &str, at: usize) -> usize {
+    text[..at].matches('\n').count() + 1
+}
+
+/// Byte offset of the first character of the line containing `at`.
+fn guard_line_start(text: &str, at: usize) -> usize {
+    text[..at].rfind('\n').map(|k| k + 1).unwrap_or(0)
+}
+
+/// Offset of every line that begins a column-0 `fn` statement -- the split the invariant is
+/// worded by (`\nfn `, `\npub fn `, `\npub(crate) fn `, `\nasync fn `). A `fn` indented inside
+/// another body is NOT a boundary, which is what lets a nested `fn probe(..)` sit between a
+/// length pin and the `zip` that pin bounds without hiding the pin.
+fn guard_top_fn_starts(blank: &str) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut off = 0usize;
+    for line in blank.split_inclusive('\n') {
+        if ["fn ", "pub fn ", "pub(crate) fn ", "async fn "]
+            .iter()
+            .any(|kw| line.starts_with(kw))
+        {
+            out.push(off);
+        }
+        off += line.len();
+    }
+    out
+}
+
+/// `[start, end)`: the line start of the column-0 `fn` owning `at`, and that of the next one.
+fn guard_region(starts: &[usize], at: usize, len: usize) -> (usize, usize) {
+    // `starts` is ascending (the scan walks the file forward), so the first hit when reading it
+    // backwards is the largest start at or before `at`.
+    let fs = starts.iter().copied().rev().find(|&s| s <= at).unwrap_or(0);
+    let fe = starts.iter().find(|&&s| s > at).copied().unwrap_or(len);
+    (fs, fe)
+}
+
+/// Name of the `fn` whose statement starts at `fs` (for panic prose).
+fn guard_fn_name(text: &str, fs: usize) -> String {
+    let line = text[fs..].lines().next().unwrap_or_default();
+    let after_kw = match line.find("fn ") {
+        Some(k) => &line[k + 3..],
+        None => line,
+    };
+    after_kw
+        .trim()
+        .split('(')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
+}
+
+/// The span of `code` to scrutinise for a terminator around the call at `off`: from `off`
+/// through the `;` that ends the statement, or, when a `match` arm block or a final block
+/// follows the call's own closing paren, through that block. Whitespace then `.` continues the
+/// scan (a chain split across lines); any other token after a newline ends it.
+fn guard_call_site_scope(code: &str, off: usize) -> (usize, usize) {
+    let open = off + "Fixture::start".len();
+    let Some(close) = guard_pair(code, open) else {
+        return (off, code.len());
+    };
+    let mut j = close + 1;
+    let end = loop {
+        match code.as_bytes().get(j) {
+            None => break code.len(),
+            Some(b';') => break j + 1,
+            Some(b'{') => {
+                break guard_pair_brace(code, j)
+                    .map(|b| b + 1)
+                    .unwrap_or(code.len());
+            }
+            Some(b'\n') => {
+                if code[j + 1..].trim_start().starts_with('.') {
+                    j += 1; // a method chain continued on the next line is still this statement
+                } else {
+                    break j;
+                }
+            }
+            _ => j += 1,
+        }
+    };
+    (off, end)
+}
+
+/// Top-level comma split of a call's argument text (the pin's message may contain commas).
+fn guard_split_args(inner: &str) -> Vec<&str> {
+    let mut depth = 0i64;
+    let mut args = Vec::new();
+    let mut start = 0usize;
+    for (i, c) in inner.char_indices() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            ',' if depth == 0 => {
+                args.push(inner[start..i].trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    let last = inner[start..].trim();
+    if !last.is_empty() {
+        args.push(last);
+    }
+    args
+}
+
+/// A snippet squashed onto nothing but single spaces, for panic prose.
+fn guard_oneline(s: &str, max: usize) -> String {
+    let flat = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let cut: String = flat.chars().take(max).collect();
+    if cut.len() < flat.len() {
+        format!("{cut}..")
+    } else {
+        cut
+    }
+}
+
+#[test]
+fn a_silent_fixture_skip_would_fail_this_test() {
+    // A file may include itself: no new dependency, no build.rs, no side-car fixture file.
+    const SELF: &str = include_str!("tests.rs");
+    let code = guard_blank_noncode(SELF);
+    let len = code.len();
+    let starts = guard_top_fn_starts(&code);
+
+    //---- (4) the helper keeps its contract: comment, gated skip arm, panic arm ---------------
+    let helper_at = guard_indices(&code, "fn start_fixture(")
+        .first()
+        .copied()
+        .unwrap_or_else(|| {
+            panic!(
+                "`start_fixture` is gone from this file. It is the only place entitled to turn a \
+                 fixture-start error into a skip; without it every fixture-backed test here \
+                 re-decides for itself whether a fixture that never booted may report ok."
+            )
+        });
+    let (hs, he) = guard_region(&starts, helper_at, len);
+    let helper = code[hs..he].to_owned();
+    let helper_line = guard_line(SELF, hs);
+    // The doc comment directly above the helper must still state the contract. Checked on the
+    // helper's own comment, not just "somewhere in the file", or this test's prose would satisfy
+    // it forever.
+    let doc: String = SELF[..hs]
+        .lines()
+        .rev()
+        .take_while(|l| l.trim_start().starts_with("///"))
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect::<Vec<_>>()
+        .join("\n");
+    for phrase in ["may skip", "must fail"] {
+        if !doc.contains(phrase) {
+            panic!(
+                "line {helper_line}: the doc comment above `start_fixture` no longer contains \
+                 '{phrase}'. The skip it performs is defensible precisely because the comment \
+                 says why -- keep the contract visible, not just the code."
+            );
+        }
+    }
+    if !helper.contains("Err(e) if !python_available() =>") {
+        panic!(
+            "line {helper_line}: `start_fixture` lost its `Err(e) if !python_available() =>` arm, \
+             so a fixture that dies at startup can now be reported as 'this machine has no \
+             python3'. That is the silent green this file exists to prevent: restore the gated \
+             arm, or make every caller terminate on any error."
+        );
+    }
+    if !helper.contains("Err(e) => panic!(") {
+        panic!(
+            "line {helper_line}: `start_fixture` lost its `Err(e) => panic!(..)` arm, so a \
+             fixture that will not boot no longer fails the suite. A dead fixture is a bug in the \
+             repo, not a fact about the machine it ran on."
+        );
+    }
+    for off in guard_indices(&helper, "=> None") {
+        let back = helper[..off].rfind('{').unwrap_or(0);
+        let pattern = helper[back..off].trim().to_owned();
+        if !pattern.contains("python_available") {
+            panic!(
+                "line {helper_line}: `start_fixture` has an ungated `=> None` arm (pattern \
+                 after the opening brace: `{}`). Only the `!python_available()` case may yield \
+                 None; any other None turns a broken fixture into a silent skip.",
+                guard_oneline(&pattern, 120)
+            );
+        }
+    }
+
+    //---- (1) every other direct Fixture::start(..) terminates on failure ---------------------
+    let mut checked_starts = 0usize;
+    for off in guard_indices(&code, "Fixture::start(") {
+        let (fs, fe) = guard_region(&starts, off, len);
+        if code[fs..fe].contains("fn start_fixture(") {
+            continue; // inside the helper itself: section (4) is the check on that body
+        }
+        let (ss, se) = guard_call_site_scope(&code, off);
+        let stmt = code[ss..se].to_owned();
+        let terminates = stmt.contains(".unwrap()")
+            || stmt.contains(".expect(")
+            || stmt.contains("panic!")
+            // `unwrap_or_else(|e| panic!(..))` terminates; a bare `unwrap_or_else` is a bypass.
+            || (stmt.contains("unwrap_or_else(") && stmt.contains("panic!"));
+        let line = guard_line(SELF, off);
+        if !terminates {
+            panic!(
+                "line {line}: the `Fixture::start(..)` call in `{}` does not terminate on a \
+                 failure (`{}`). Only `start_fixture` may translate a start error into a skip, \
+                 and only for a genuinely absent interpreter -- an `.unwrap_or(None)`, `.ok()?`, \
+                 `let _ =` or `_ => return` shape here turns a broken fixture into a green test \
+                 that measured nothing.",
+                guard_fn_name(&code, fs),
+                guard_oneline(&stmt, 160)
+            );
+        }
+        checked_starts += 1;
+    }
+    assert!(
+        checked_starts >= 1,
+        "this guard checked {checked_starts} direct `Fixture::start(..)` call sites, but the \
+         file ships one outright (the hygiene read of the race fixture). If that call moved, move \
+         the guard with it in the same commit -- it must not go green because it found nothing."
+    );
+
+    //---- (3) every start_fixture skip arm ends the test or cites the allowance ----------------
+    let mut checked_skips = 0usize;
+    for off in guard_indices(&code, "let Some(fx) = start_fixture(") {
+        let line = guard_line(SELF, off);
+        let (fs, _) = guard_region(&starts, off, len);
+        let owner = guard_fn_name(&code, fs);
+        let Some(ek) = code[off..].find("else").map(|k| off + k) else {
+            panic!(
+                "line {line}: `let Some(fx) = start_fixture(..)` in `{owner}` no longer uses the \
+                 `else {{ .. }}` shape this guard reads. Change the guard in the same edit that \
+                 changes the call shape; do not lose the check on the way."
+            );
+        };
+        let mut j = ek + "else".len();
+        while matches!(
+            code.as_bytes().get(j),
+            Some(b' ') | Some(b'\t') | Some(b'\n') | Some(b'\r')
+        ) {
+            j += 1;
+        }
+        if code.as_bytes().get(j) != Some(&b'{') {
+            panic!(
+                "line {line}: the `else` of a `let Some(fx) = start_fixture(..) else ..` in \
+                 `{owner}` is not followed by a block this guard can read. Update the guard in \
+                 the same commit that changes the shape; do not simply make the skip unpoliced."
+            );
+        }
+        let be = guard_pair_brace(&code, j).unwrap_or(len - 1);
+        let body = SELF[j..=be].to_owned(); // raw text: licensing comments live inside it
+        let terminates = ["return;", "return (", "break;", "panic!"]
+            .iter()
+            .any(|p| body.contains(p));
+        if !terminates {
+            let previous = &SELF[guard_line_start(SELF, off)..j];
+            let licensed = ["skipping is allowed", "no python3 on this machine"]
+                .iter()
+                .any(|p| body.contains(p) || previous.contains(p));
+            if !licensed {
+                panic!(
+                    "line {line}: the `start_fixture(..) else {{ .. }}` arm in `{owner}` neither \
+                     ends the test (`return;`, `return ( .. );`, `break;` or `panic!`) nor cites \
+                     the allowance that skipping is permitted for lack of python3 (`{}`). An arm \
+                     that falls through keeps running the test body with no fixture at all and \
+                     still reports ok.",
+                    guard_oneline(&body, 160)
+                );
+            }
+        }
+        checked_skips += 1;
+    }
+    assert!(
+        checked_skips >= 10,
+        "this guard found {checked_skips} `let Some(fx) = start_fixture(..) else` skip arms, and \
+         the file ships 13. A number this far below means the idiom was renamed or bypassed: \
+         retarget the guard deliberately, in the same commit, instead of letting it idle."
+    );
+
+    //---- (2) every defect/clean zip has its length pin before it in the same fn ---------------
+    let mut checked_zips = 0usize;
+    for z in guard_indices(&code, ".zip(") {
+        let ls = guard_line_start(&code, z);
+        let recv = code[ls..z].trim_start().to_owned();
+        let open = z + ".zip".len();
+        let Some(close) = guard_pair(&code, open) else {
+            continue;
+        };
+        let arg = code[open + 1..close].trim().to_owned();
+        let names_defect = |s: &str| s.contains("defect") && s.contains(".iter()");
+        let names_clean = |s: &str| s.contains("clean") && s.contains(".iter()");
+        let is_drift_pair = (names_defect(&recv) && names_clean(&arg))
+            || (names_clean(&recv) && names_defect(&arg));
+        if !is_drift_pair {
+            continue;
+        }
+        let (fs, _) = guard_region(&starts, z, len);
+        let owner = guard_fn_name(&code, fs);
+        let line = guard_line(SELF, z);
+        let win = &code[fs..z];
+        let mut pinned = false;
+        let mut p = 0usize;
+        while let Some(k) = win[p..].find("assert_eq!") {
+            let at = p + k;
+            p = at + 1;
+            let open2 = at + "assert_eq!".len();
+            let Some(c2) = guard_pair(win, open2) else {
+                continue;
+            };
+            let args = guard_split_args(&win[open2 + 1..c2]);
+            let a0 = args.first().copied().unwrap_or("");
+            let a1 = args.get(1).copied().unwrap_or("");
+            if matches!(
+                (a0, a1),
+                ("defect.len()", "clean.len()") | ("clean.len()", "defect.len()")
+            ) {
+                pinned = true;
+                break;
+            }
+        }
+        if !pinned {
+            panic!(
+                "line {line}: the defect/clean `zip` in `{owner}` (receiver `{recv}`, argument \
+                 `{arg}`) has no `assert_eq!(defect.len(), clean.len(), ..)` BEFORE it in the \
+                 same fn. `zip` truncates to the shorter side, so a fixture that grew a row in \
+                 one mode only silently shifts every later row against the wrong partner. Pin \
+                 the two lengths above the zip -- and if you are reordering this fn, the pin \
+                 must stay before the zip, not after it.",
+            );
+        }
+        checked_zips += 1;
+    }
+    assert!(
+        checked_zips >= 3,
+        "this guard checked {checked_zips} defect/clean `zip`(s), and the file ships 3 \
+         (cve-2021-43798, default-secret, graphql-authority). Fewer means the operands were \
+         renamed or the idiom changed: retarget the guard rather than let it pass by checking \
+         nothing."
+    );
+}
+
 #[test]
 fn shipped_suites_parse_and_point_at_real_files() {
     let opts = EvalOpts::default();
@@ -1059,6 +1556,16 @@ fn shipped_suites_parse_and_point_at_real_files() {
             // `race`/`race-clean` ship for the same reason; this pair is what G17 needed.
             "bfla-verb-clean",
             "bfla-verb",
+            // The browser storage pair: `browser-storage` replays a recorded crawl report through
+            // `web::parse_playwright` and requires the two JWTs + Slack-format token to be High
+            // `web.storage_secret`, the credential-NAMED non-secrets to be Low review rows, and the
+            // dead URL to be `web.unreachable` and not a JS exception; `browser-storage-clean`
+            // replays the same routes with the real credentials moved to an HttpOnly cookie and
+            // requires the residue to stay Low, with ZERO credential bookings. The pair replaces
+            // "not graded, needs Docker": the parser is pure, so its wire contract with the Node
+            // classifier is now offline-gradeable (see tests/fixtures/browser-storage/record.mjs).
+            "browser-storage-clean",
+            "browser-storage",
             "cache",
             "cve-2021-43798-clean",
             "cve-2021-43798",
@@ -1092,6 +1599,15 @@ fn shipped_suites_parse_and_point_at_real_files() {
             "race-clean",
             "race",
             "security-deep",
+            // The well-known-path pair. `well-known` requires the two root dotfile leaks to be
+            // reported as `sensitive_exposure` and the verdict to be NO_GO; `well-known-clean`
+            // starts the same fixture with the dotfiles removed and requires ZERO findings, which
+            // is the only graded guard against `is_sensitive_path` re-treating a published
+            // RFC 8615 discovery document behind a context path (`/tenant/v1/.well-known/...`)
+            // as a hidden dotfile. The mounted OIDC doc is an unsecured spec op, so the contract
+            // read fetches it on every run -- the FP cannot hide behind "the agent never looked".
+            "well-known-clean",
+            "well-known",
             "whitebox-exploit",
             // The XML-intake pair. `xxe` proves the class is *found* on a target whose parser
             // resolves external entities; `xxe-clean` proves the same agent stays quiet on the
@@ -1107,6 +1623,7 @@ fn shipped_suites_parse_and_point_at_real_files() {
             &s.target.spec,
             &s.target.roles,
             &s.target.path,
+            &s.target.browser_report,
         ]
         .into_iter()
         .flatten()
@@ -2939,6 +3456,190 @@ fn bfla_verb_fixture_leaks_only_in_defect_mode_only_on_bare_mutating_verbs() {
              clean mode none: {non_admin_2xx:?}"
         );
         let _ = non_admin_2xx;
+        drop(fx);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The well-known fixture must differ between its two modes in exactly four rows -- the
+/// secret-bearing `/.env`, `/.git/config` and their mounted twins `/tenant/v1/.env`,
+/// `/tenant/v1/.git/config` -- and in nothing else. Every published RFC 8615 document
+/// (root, `/tenant/v1/…`, `/realms/acme/…`) answers 200 in BOTH modes, because RFC 8615
+/// says the namespace is public and the deployment flag is supposed to be about dotfiles,
+/// not about the identity provider's discovery endpoint. The mounted OIDC document is
+/// additionally asserted to carry the exact keys whose *names* (token_endpoint,
+/// authorization_endpoint, jwks_uri) once tripped `looks_like_secret_or_config` into a
+/// Critical `sensitive_exposure`: the kill-proof removed the `is_sensitive_path` carve-out
+/// and the clean suite went red on these two rows, so they must stay shaped like the real
+/// thing they emulate.
+///
+/// The mounted dotfile rows exist because installment 25 planned sensitive-file cases
+/// under the spec's declared `servers` base path. Their bodies must be as secret-shaped
+/// as the root pair -- the judge (`looks_like_secret_or_config`) is the same code for both
+/// and its trigger is the body, so a mounted row without real trigger content would grade
+/// as a miss and the suite would silently test a path, not a finding.
+///
+/// This is also the suites' non-vacuity half: if a fixture edit leaked a `.well-known` 404
+/// in clean mode, the suite could pass vacuously (nothing to find because nothing is
+/// served); if it leaked the dotfiles in clean mode, `max_false_positives = 0` would fire
+/// for the wrong reason. Both are caught here, on the wire, before any eval run.
+#[test]
+fn well_known_fixture_differs_only_in_the_four_dotfile_rows() {
+    let script = crate_root().join("tests/fixtures/well-known/server.py");
+    let dir = std::env::temp_dir().join(format!("rh-eval-wkm-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let c = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+
+    for clean in [false, true] {
+        let mode = if clean { "clean" } else { "defect" };
+        let args = if clean {
+            vec!["--clean".to_string()]
+        } else {
+            vec![]
+        };
+        let log = dir.join(format!("req-{clean}.log"));
+        let Some(fx) = start_fixture(&script, &log, &args) else {
+            let _ = std::fs::remove_dir_all(&dir);
+            return; // no python3 on this machine: skipping is allowed, starting-but-dead is not
+        };
+        let u = fx.url();
+        // (path, expected defect status, expected clean status). Exactly four rows differ:
+        // the two root dotfiles and the two dotfiles under the spec's declared base.
+        let rows: Vec<(&str, u16, u16)> = vec![
+            ("/", 200, 200),
+            ("/.env", 200, 404),
+            ("/.git/config", 200, 404),
+            ("/tenant/v1/.env", 200, 404),
+            ("/tenant/v1/.git/config", 200, 404),
+            ("/.well-known/openid-configuration", 200, 200),
+            ("/.well-known/security.txt", 200, 200),
+            ("/.well-known/acme-challenge/tok123", 200, 200),
+            ("/tenant/v1/.well-known/openid-configuration", 200, 200),
+            ("/realms/acme/.well-known/openid-configuration", 200, 200),
+            ("/tenant/v1/.well-known/assetlinks.json", 200, 200),
+            // the control that a dot segment is not automatically a leak: never served
+            ("/tenant/v1/.aws/credentials", 404, 404),
+            // the control on the OTHER mounted namespace: `/realms/acme` is published as a
+            // document path but is NOT the spec's declared `servers` base, so installment
+            // 25's capability must never probe it and the fixture never serves a dotfile there
+            ("/realms/acme/.env", 404, 404),
+            ("/realms/acme/.git/config", 404, 404),
+            ("/health", 200, 200),
+            ("/tenant/v1/health", 200, 200),
+            ("/dashboard", 200, 200),
+            ("/tenant/v1/orders", 401, 401),
+            ("/tenant/v1/orders/1", 401, 401),
+            ("/nope", 404, 404),
+        ];
+        let want = |wd: u16, wc: u16| if clean { wc } else { wd };
+        let mut leaked = Vec::new();
+        for (path, wd, wc) in rows {
+            let resp = c.get(format!("{u}{path}")).send().unwrap();
+            let status = resp.status().as_u16();
+            assert_eq!(
+                status,
+                want(wd, wc),
+                "{mode}: GET {path} answered {status} instead of {}",
+                want(wd, wc)
+            );
+            // A "leak" here is any 200 whose last-but-not-first dot-segment marks it a
+            // sensitive file -- i.e. the four graded rows, and never a `.well-known` doc.
+            let is_well_known = path.contains("/.well-known/") || path.ends_with("/.well-known");
+            let is_dotfile = path.contains("/.") && !is_well_known;
+            if status == 200 && is_dotfile {
+                leaked.push(path.to_string());
+            }
+        }
+        assert_eq!(
+            leaked,
+            if clean {
+                Vec::<String>::new()
+            } else {
+                vec![
+                    "/.env".to_string(),
+                    "/.git/config".to_string(),
+                    "/tenant/v1/.env".to_string(),
+                    "/tenant/v1/.git/config".to_string(),
+                ]
+            },
+            "{mode}: the ONLY 200 dotfiles on the target must be the four graded leaks"
+        );
+        // The two graded bodies must carry the secret shapes the oracle judges on --
+        // `looks_like_secret_or_config` fires on these because the redaction proxy
+        // recognises DB_PASSWORD / the inline OAuth token, the same proof path as the
+        // installment-23 unit test.
+        if !clean {
+            let env = c.get(format!("{u}/.env")).send().unwrap().text().unwrap();
+            assert!(
+                env.contains("DB_PASSWORD=") && env.contains("STRIPE_SECRET_KEY="),
+                "defect mode: /.env must carry KEY=value secret lines, got {env}"
+            );
+            let git = c
+                .get(format!("{u}/.git/config"))
+                .send()
+                .unwrap()
+                .text()
+                .unwrap();
+            assert!(
+                git.contains("[core]") && git.contains("x-oauth-"),
+                "defect mode: /.git/config must carry [core] and an inline token, got {git}"
+            );
+        }
+        // The FP tripwire rows must keep the exact shape that once produced the false
+        // positive: an application/json OIDC document whose *key names* the redaction
+        // proxy recognises. If these keys ever leave the body, the clean suite stops
+        // guarding the carve-out (it would pass vacuously).
+        for doc in [
+            "/tenant/v1/.well-known/openid-configuration",
+            "/realms/acme/.well-known/openid-configuration",
+        ] {
+            let r = c.get(format!("{u}{doc}")).send().unwrap();
+            assert_eq!(r.status(), 200, "{mode}: {doc} must stay published");
+            let body = r.text().unwrap();
+            for key in [
+                "issuer",
+                "authorization_endpoint",
+                "token_endpoint",
+                "jwks_uri",
+            ] {
+                assert!(
+                    body.contains(key),
+                    "{mode}: {doc} lost the `{key}` key the redaction proxy triggers on -- \
+                     the false-positive this fixture guards can no longer be minted here, \
+                     so the clean suite has gone vacuous"
+                );
+            }
+        }
+        // Validation strictness on the spec's POST op: the oracle grades `{"title":null}`
+        // answering 2xx as "invalid input was accepted" (a Medium the suites refuse to
+        // `[[allow]]` for an unrelated reason -- see the FP recorded 2027-01-01). Pin the
+        // rejections here so the fixture cannot regress into minting that finding again.
+        let post = |body: &str| {
+            c.post(format!("{u}/tenant/v1/orders"))
+                .header("Authorization", "Bearer alice-token")
+                .header("Content-Type", "application/json")
+                .body(body.to_string())
+                .send()
+                .unwrap()
+                .status()
+                .as_u16()
+        };
+        assert_eq!(post("{\"title\":null}"), 400, "{mode}: null title");
+        assert_eq!(post("{\"title\":12345}"), 400, "{mode}: numeric title");
+        assert_eq!(post("{\"id\":1000000}"), 400, "{mode}: server-assigned id");
+        assert_eq!(
+            post("{\"title\":\"ok\"}"),
+            201,
+            "{mode}: a valid order must still be created"
+        );
+        assert_eq!(
+            post("{\"role\":\"admin\",\"tenant_id\":\"t1\"}"),
+            201,
+            "{mode}: a mass-assignment-only body keeps its attributes ignored, not rejected"
+        );
         drop(fx);
     }
     let _ = std::fs::remove_dir_all(&dir);

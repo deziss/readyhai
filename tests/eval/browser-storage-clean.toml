@@ -1,0 +1,50 @@
+# Suite: the false-positive half of the browser storage class, graded offline.
+#
+# Same replay path as `browser-storage`, on the target where BOTH credentials were moved into an
+# HttpOnly cookie -- which is exactly what the High finding's remediation tells a team to do. What
+# is left is the residue every real app leaves behind: keys named apiKey / sessionStore / authMode /
+# authHint holding a slug, a Stripe *publishable* key, and short config values. Installment 21
+# measured this residue booking as High `api_key` credentials on real crawls; this suite is the
+# gate that keeps it a Low naming review.
+#
+# Non-vacuity, which is the whole problem with zero-expectation suites: the two Low review rows are
+# REQUIRED (min_recall = 1.0 with two expects). Empty the fixture and this suite *fails* instead of
+# passing on nothing. Conversely, if the classifier regresses so that one lookalike becomes a
+# credential again, an unclaimed High `web.storage_secret` appears -> max_false_positives = 0 fails
+# AND expect_verdict's H0 becomes H1. Both halves of the regression are caught by one suite, and
+# `node tests/fixtures/browser-storage/record.mjs` refuses to regenerate a clean report that
+# carries leaks, so the fixture cannot be doctored to hide it.
+name = "browser-storage-clean"
+kind = "browser"
+description = "Same routes with the real credentials gone and only credential-NAMED non-secret values left: one Low review row per page, and no credential finding at all"
+
+# F2 = two findings total, and all of them Low: H0 rules out every credential booking,
+# M0/I0 pin that nothing else was invented for these pages either. Top-level key, so it
+# must be written before the [target] table.
+expect_verdict = "F2H0M0L2I0"
+
+[target]
+browser_report = "tests/fixtures/browser-storage/reports/clean.json"
+
+
+[thresholds]
+min_recall = 1.0
+max_false_positives = 0
+pass_k = true
+stable_verdict = true
+max_requests = 0
+max_seconds = 5
+
+[[expect]]
+id = "login-residue-reviewed-not-booked"
+rule = "web.storage_key_review"
+component = "https://shop.example.com/login"
+title = "client-storage key(s) named like credentials but holding non-secret values"
+note = "apiKey='api-docs-getting-started' (the prefix-only lookalike; no digit in the body), sessionStore=<pk_live_*, public per Stripe's own docs>, authMode='sso'."
+
+[[expect]]
+id = "dashboard-residue-reviewed-not-booked"
+rule = "web.storage_key_review"
+component = "https://shop.example.com/account/dashboard"
+title = "client-storage key(s) named like credentials but holding non-secret values"
+note = "authHint='password_reset_email_needed_for_account': prose behind a credential-shaped name."

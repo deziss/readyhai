@@ -17,6 +17,110 @@ pub fn gate(ctx: &Ctx) -> Option<CheckOutput> {
 
 pub use super::security_headers::{cookie_findings, csp_findings, hdr, tls_findings};
 
+/// What the transport of one response tells us.
+#[derive(Debug, PartialEq, Eq)]
+pub struct TransportVerdict {
+    /// The response arrived over TLS. Whether that came from a redirect or from the typed URL
+    /// makes no difference to any verdict below -- in both cases the content the reader received
+    /// was encrypted, which is what these checks assert.
+    pub tls: bool,
+    /// Whether the host is exempt from the plain-HTTP finding (loopback).
+    pub local: bool,
+}
+
+impl TransportVerdict {
+    /// Report "Target served over plain HTTP"? Only when the connection that was actually made
+    /// carried no TLS and the host is not loopback.
+    pub fn report_plain_http(&self) -> bool {
+        !self.tls && !self.local
+    }
+
+    /// Run the HSTS and certificate checks, which are statements about an HTTPS connection.
+    pub fn check_tls_hardening(&self) -> bool {
+        self.tls
+    }
+}
+
+/// The transport part of a smoke test, decided from the response rather than the typed target.
+pub struct TransportReview {
+    /// HSTS and certificate checks are statements about an HTTPS connection; they apply only
+    /// when the verdict says TLS, and the plaintext finding only when it says plaintext.
+    pub verdict: TransportVerdict,
+    /// "Target served over plain HTTP", when the connection that was made really was plaintext.
+    pub plain_http: Option<Finding>,
+    /// Security headers missing because of transport alone.
+    pub missing: Vec<&'static str>,
+}
+
+/// The transport half of a smoke test.
+///
+/// `typed` is what the operator entered (it decides locality and names the finding); `observed` is
+/// the URL the response finally arrived from (it decides the transport). Both are needed: the
+/// response URL wins on transport, the typed URL wins on scope. This decision used to sit inline as
+/// `url.starts_with("https://")` on the *typed* target, so a site that redirects `http://` to
+/// `https://` -- which is what the plaintext finding itself recommends -- was reported as serving
+/// plaintext while its HSTS and certificate checks were skipped. Keeping the choice inside one
+/// function is what lets the tests pin it.
+pub fn transport_review(
+    typed: &str,
+    observed: &reqwest::Url,
+    headers: &reqwest::header::HeaderMap,
+) -> TransportReview {
+    // `observed` is a `Url`, not a `&str`: the only value that should ever be passed here is
+    // `Response::url()`. That makes the mistake *look* unnatural at the callsite, but it does not
+    // make it impossible -- mutant `S-s3` rewrites `resp.url()` to `Url::parse(&url).unwrap()`,
+    // compiles, and no unit test can see it, because typed and observed are the same string in
+    // every test that has no redirect to perform. Killing it needs an e2e test that redirects
+    // across a scheme, which needs a TLS-capable test server; recorded as deferred rather than
+    // claimed as pinned.
+    //
+    // Locality deliberately comes from the TYPED host while the transport comes from the
+    // response. The typed host is what scope and the loopback exemption were decided on at parse
+    // time (`src/web/client.rs` refuses cross-host redirects, so a redirect cannot move the scan
+    // to another host); taking it from the response instead exempts `http://localhost@evil.test/`
+    // from the plaintext finding. One source, used by every caller below.
+    let verdict = transport_verdict(observed.as_str(), &host_of(typed));
+    let plain_http = verdict.report_plain_http().then(|| {
+        Finding::new(
+            "web.smoke",
+            "web.no_tls",
+            Category::Security,
+            Severity::Medium,
+            "Target served over plain HTTP",
+            typed,
+        )
+        .remediation("Serve over HTTPS and redirect HTTP to HTTPS.")
+    });
+    // HSTS only *requires* attention on a TLS connection that real visitors use; a loopback site
+    // would be reported for a header no browser here would honour.
+    let missing =
+        if verdict.tls && !verdict.local && hdr(headers, "strict-transport-security").is_none() {
+            vec!["Strict-Transport-Security"]
+        } else {
+            vec![]
+        };
+    TransportReview {
+        verdict,
+        plain_http,
+        missing,
+    }
+}
+
+/// Split the transport judgement: the *response* URL decides TLS, the *typed* host decides
+/// locality.
+///
+/// `observed` is `Response::url()`, which reqwest sets to the *last* URL in the redirect chain;
+/// reading `starts_with("https://")` off the typed target instead is what silently re-brands a
+/// working HTTPS site as plaintext. `scope_host` is `host_of(typed)` -- the host scope was
+/// decided on -- precisely so locality cannot drift to whatever host a response claims; see
+/// `transport_review`.
+pub fn transport_verdict(observed: &str, scope_host: &str) -> TransportVerdict {
+    TransportVerdict {
+        tls: observed.starts_with("https://"),
+        local: is_local(scope_host),
+    }
+}
+
 pub fn smoke(ctx: &Ctx) -> Result<CheckOutput> {
     let url = ctx.target.url.clone().context("no target url")?;
     let c = client(true)?;
@@ -92,22 +196,17 @@ pub fn smoke(ctx: &Ctx) -> Result<CheckOutput> {
         ))
         .remediation("Profile the endpoint; add caching or reduce backend latency."));
     }
-    let https = url.starts_with("https://");
+    // The transport to judge is the one the response arrived over, not the one that was typed.
+    // A target entered as `http://` that redirects to `https://` reaches this point holding the
+    // HTTPS response, and reporting it as "served over plain HTTP" is doubly wrong: the site
+    // already implements the findings own remediation, and the HSTS and certificate checks below
+    // -- the checks that speak about the connection actually made -- were skipped for it.
     let host = host_of(&url);
-    if !https && !is_local(&host) {
-        add(Finding::new(
-            "web.smoke",
-            "web.no_tls",
-            Category::Security,
-            Severity::Medium,
-            "Target served over plain HTTP",
-            &url,
-        )
-        .remediation("Serve over HTTPS and redirect HTTP to HTTPS."));
-    }
-    let mut missing = vec![];
-    if https && hdr(&headers, "strict-transport-security").is_none() {
-        missing.push("Strict-Transport-Security");
+    let review = transport_review(&url, resp.url(), &headers);
+    let verdict = review.verdict;
+    let mut missing = review.missing;
+    if let Some(f) = review.plain_http {
+        add(f);
     }
     let mut sec_extra = vec![];
     let csp = hdr(&headers, "content-security-policy");
@@ -116,10 +215,13 @@ pub fn smoke(ctx: &Ctx) -> Result<CheckOutput> {
     } else {
         missing.push("Content-Security-Policy");
     }
-    if https && let Ok(parsed_u) = reqwest::Url::parse(&url) {
+    if verdict.check_tls_hardening() {
+        let parsed_u = resp.url().clone();
         let port = parsed_u.port_or_known_default().unwrap_or(443);
         let audit = crate::network::audit_tls_chain(&parsed_u, &host, port, 5000);
-        tls_findings(&audit, &url, is_local(&host), &mut sec_extra);
+        // `verdict.local`, not a second `is_local(&host)`: one locality decision for the whole
+        // transport block, so no two checks in it can disagree about which host was scanned.
+        tls_findings(&audit, &url, verdict.local, &mut sec_extra);
     }
     for f in sec_extra {
         add(f);

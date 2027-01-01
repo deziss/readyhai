@@ -1669,3 +1669,93 @@ fn an_unjudgeable_finding_is_reported_as_not_evaluated() {
     assert!(!kept[0].juror_evaluated);
     assert_eq!(audit.not_evaluated, 1);
 }
+
+#[test]
+fn the_juror_does_not_call_a_leaking_404_405_429_harmless() {
+    // The rejection-status shortcut judged 404/405/429 false positives from the status
+    // alone. But the status is what the router answered; the BODY is what leaked: a stack
+    // trace on a 404 (debug-mode framework), a SQL error on a 405, reflected markup on a
+    // rate-limit page are each a real finding. Deletion of an unreproduced defect at
+    // confidence 90 on such a response is a false negative the doctrine forbids.
+    let cases = [
+        (
+            404u16,
+            "404 Not Found: Traceback (most recent call last): File \"/app/views.py\", line 4",
+        ),
+        (
+            405,
+            "405 Method Not Allowed: psycopg2.ProgrammingError: syntax error at or near \"x\"",
+        ),
+        (
+            429,
+            "429 Too Many Requests: <script>alert(1)</script> reflected in the wait page",
+        ),
+    ];
+    for (code, evidence) in cases {
+        let mut failure = CaseExecutionResult::default();
+        failure.case_id = format!("TC-LEAK-{code}");
+        failure.status = "FAIL".into();
+        failure.status_code = Some(code);
+        failure.evidence = evidence.into();
+        failure.failure_reason = Some(format!("oracle failed at HTTP {code}"));
+        let verdict = super::juror::evaluate_with_juror(None, &failure, None);
+        assert!(
+            verdict.is_true_positive,
+            "HTTP {code} whose response leaks internals or reflects input is a finding: {verdict:?}"
+        );
+        assert!(verdict.evaluated);
+        assert!(
+            verdict.confidence >= 80,
+            "leak evidence is not a coin flip: {verdict:?}"
+        );
+    }
+}
+
+#[test]
+fn the_juror_still_judges_a_clean_405_or_429_harmless() {
+    // Control for the fix above: responses that carry no leak evidence must still be
+    // judged false positives, or the juror has stopped judging and every junk 405 from
+    // the planner becomes a finding.
+    for code in [405u16, 429] {
+        let mut failure = CaseExecutionResult::default();
+        failure.case_id = format!("TC-CLEAN-{code}");
+        failure.status = "FAIL".into();
+        failure.status_code = Some(code);
+        failure.evidence =
+            "allow: GET, HEAD\r\nthe request line was well-formed and nothing reflected"
+                .to_string();
+        let verdict = super::juror::evaluate_with_juror(None, &failure, None);
+        assert!(
+            !verdict.is_true_positive,
+            "a clean {code} must stay judged harmless"
+        );
+        assert!(verdict.evaluated);
+        assert_eq!(verdict.confidence, 90);
+    }
+}
+
+#[test]
+fn the_juror_cannot_delete_an_unreproduced_finding_that_leaks() {
+    // Audit-level statement of the same hole: identical input to
+    // `the_same_verdict_eliminates_an_unreproduced_finding` except the response leaks.
+    // Nothing measured backs this defect, so the juror MAY delete false positives here --
+    // but this response is not a false positive whatever the status says.
+    let mut defect = reproduced_sql_defect();
+    defect.verified = false;
+    defect.reproduced = None;
+    defect.verification = None;
+    defect.evidence_files.clear();
+    let mut result = sql_failure();
+    result.status_code = Some(404);
+    result.evidence = "404 Not Found: psycopg2.OperationalError: unclosed quotation mark \
+                      after the argument list"
+        .into();
+
+    let (kept, audit) =
+        super::juror::audit_defects_with_juror(None, vec![defect], std::slice::from_ref(&result));
+    assert_eq!(
+        audit.eliminated, 0,
+        "a leaking body is not a harmless rejection"
+    );
+    assert_eq!(kept.len(), 1);
+}

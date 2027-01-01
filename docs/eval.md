@@ -56,6 +56,8 @@ silently and cannot turn the job red for something that is not a regression:
 
 ### Suites
 
+The table below is the descriptive list; the shipped corpus is every `tests/eval/*.toml` (suites are discovered by directory scan in `src/eval/parser.rs`, so a TOML is a suite with no registry edit). Full-corpus pass counts in the next section were measured on 26 suites before the `browser-storage` pair shipped; see the measurement rows for what each numbered run covered.
+
 | Suite | Kind | What runs | Seeded defects |
 |---|---|---|---|
 | `qa-api` | `qa` | `engine::scan` with QA options (what `readyhai qa` calls), profile `standard`, no tools, the spec and roles of `tests/fixtures/qa-api` | the 7 bugs listed in `tests/fixtures/qa-api/server.py` |
@@ -78,6 +80,16 @@ silently and cannot turn the job red for something that is not a regression:
 | `graphql-authority-clean` | `agent` | the identical fixture and spec with `server_args = ["--authority-only", "--clean"]` (`decide` consults the caller's scopes *per field*; same schema, same routes, same tokens, same error text) | none -- that is the point. The gated field stays null in the batch exactly as it is solo, and the suite forbids `NO_GO`. This pair was BORN failing its own `forbid_verdict`, and the failure was the deliverable: `oracle/access.rs`'s 2xx arm answered a credentialed HTTP 200 with an `authz` Critical reading "HTTP 200 without valid credentials on a route that requires them" -- a sentence refuted by the same record it shipped in. The lane refused to soften the suite, edit its frozen fixture, or rewrite an oracle it did not own, and wrote the mechanism into the toml instead. The oracle was then fixed (`fix(oracle): an accepted credential is not \"no valid credentials\"`, with a 7-suite behaviour audit) and the pair moved together exactly as the toml predicted it must: both suites `CONDITIONAL_GO`, and `forbid_verdict = [\"NO_GO\"]` stays as a regression guard on that fix. History in `tests/eval/graphql-authority-clean.toml` |
 | `ghostcat` | `agent` | the agent (`profile = "standard"`, `max_steps = 40`, **no credentials**) against `tests/fixtures/ajp/server.py`, deterministic, no LLM, **no OpenAPI document**; the operator's objective (`[target].goal` -> `custom_instructions`) is what names the transport | one: a forward connector that honours `javax.servlet.include.*` serves `/WEB-INF/web.xml` to an anonymous caller (200, 1278 B) while the same path is 404 over the HTTP listener of the same process -- `ajp_include_file_read`, High, verdict `CONDITIONAL_GO`. Graded on the three measured AJP legs (baseline / include-of-self control / include of the protected path), never on a version token or banner: the fixture sends no `Server:` header in either mode, and its AJP port answers a plain HTTP request with zero bytes. Traversal past `WEB-INF` is a 500 `normalized to [null]` and is not a claim this class makes.
 | `ghostcat-clean` | `agent` | the identical fixture, routes and goal text, started `--mode clean` (the patched default `allowedRequestAttributesPattern`, which no longer covers `javax.servlet.include.*`) | none. The connector stays open and still answers the attribute-free forward 200, but refuses *any* request attribute with `403 unknownAttribute`, which the judge reads as Inconclusive and never as a leak -- and never as clean either. The false-positive guard against a detector that reports "200 here, 403 there" as an include read; forbids `NO_GO` |
+| `browser-storage` | `browser` | a **recorded** Playwright report replayed through `web::parse_playwright` — no browser, no Docker, no server, `READYHAI_OFFLINE=1` compatible | 3 credentials that must be booked High `web.storage_secret` (two JWTs + an `xoxb-` token), 4 credential-NAMED non-secrets that must appear only as Low `web.storage_key_review`, and 1 DNS-dead URL that must be `web.unreachable` (Medium) and never a High `web.page_error`; `expect_verdict = "F6H3M1L2I0"` pins the severity shape because rule ids alone cannot see severity inflation |
+| `browser-storage-clean` | `agent`-analogous (`browser`) | the same routes with both credentials moved to an HttpOnly cookie (the exact remediation the High finding advises); only the residue any app leaves behind (`apiKey="api-docs-getting-started"`, a Stripe `pk_live_` *publishable* key, `authMode="sso"`) | none may be booked: two required Low review rows, ZERO credential findings; `expect_verdict = "F2H0M0L2I0"`. The non-vacuity pair: the residue rows are *required*, so emptying the fixture fails the suite instead of passing it, and `tests/fixtures/browser-storage/record.mjs` refuses to regenerate a clean report that carries a leak |
+| `bfla-verb` | `agent` | the agent against `tests/fixtures/bfla-verb/server.py`: an admin route guarded for `GET` but dispatched on `PUT` (DEFECT mode answers `alice` 200) | one: the different-verb probe must reach the handler, `authz` (the verb-differential BFLA), `min_recall = 0.9`, `max_false_positives = 0`, verdict `NO_GO`; the spec-mismatch sighting of the same leak (`expected_status`) is `[[allow]]`-ed so it is not double-counted |
+| `bfla-verb-clean` | `agent` | the same route with the filter keyed on the **effective method** (`--clean`) | none: no authz finding may be reported once every mutating probe a non-admin can send is denied |
+| `well-known` | `agent` | the agent against `tests/fixtures/well-known/server.py` + spec: a mounted app (`servers url /tenant/v1`) publishing OIDC/asset-links documents at root and behind context paths, seeded with `/.env` and `/.git/config` at the root and — since installment 25 — the same pair under the declared base `/tenant/v1` | four `sensitive_exposure` Criticals (root `/.env`, root `/.git/config`, `/tenant/v1/.env`, `/tenant/v1/.git/config`), verdict `NO_GO` (Criticals clear the floor per `policies/default.toml` `fail_severity = "critical"`) |
+| `well-known-clean` | `agent` | same fixture `--clean`: the four dotfiles 404, every RFC 8615 document stays 200 as any sane deployment serves it | none: this is the graded FP guard for the `is_sensitive_path` `.well-known` carve-out — the mounted OIDC doc is an unsecured spec op so the contract read refetches it every run; kill-proven 2027-01-01 by deleting the carve-out (2 FPs `sensitive_exposure @ /tenant/v1/.well-known/openid-configuration` and `@ /realms/acme/...`, `NO_GO`, suite FAIL) |
+| `default-secret` | `agent` | the agent against `tests/fixtures/default-secret/server.py`: two routes protected by a shared-secret header whose vendor default is published | one `default_shared_secret_bypass` claim per route, and it is a **three-way differential**, not a 401: refused anonymously, opened by the published default, still refused for a wrong value |
+| `default-secret-clean` | `agent` | same fixture, deployment that **rotated** the shipped values | none may be booked: the published defaults now match nothing, so a detector that fires on "a required header exists" fails here |
+| `xxe` | `agent` | the agent against `tests/fixtures/xxe/server.py` + multipart intake `POST /api/feed/upload`: XML parsers that resolve external general entities | blind OOB only: an external entity must produce a callback to this run's listener, `oast_xxe_oob` (High, its own rule since the callback is judgeable only as a *request*, never as content), `expect_verdict = CONDITIONAL_GO` (measured composite 74), `max_false_positives = 0` |
+| `xxe-clean` | `agent` | the same intake with external-entity resolution off | none: same payloads, no callback, nothing to report |
 
 Expected verdicts (`expect_verdict`, every run must end with it): `qa-api` `NoGo/Fail`, `qa-repo` none, `agent-api`, `agent-memory`, `agent-spa`, `security-deep`, `whitebox-exploit` and `cve-2021-43798` `NO_GO`, `agent-diff`, `cache`, `graphql`, `race`, `xxe` and `ghostcat` `CONDITIONAL_GO`, `agent-spa-noauth` `NOT_EVALUATED`. `agent-spa-clean`, `race-clean`, `cve-2021-43798-clean`, `ghostcat-clean` and `graphql-authority-clean` forbid `NO_GO` instead of naming one. `graphql-authority` expects `CONDITIONAL_GO`: its class is High, which on its own clears the `NO_GO` floor, and it read `NO_GO` only while `oracle/access.rs` shipped its false `authz` Critical -- see that clean-suite row. `graphql`, `cache`, `race` and `xxe` ask for `CONDITIONAL_GO` rather than `NO_GO` on purpose, for two different reasons. For `graphql`, `cache` and `graphql-authority`, every exposure those fixtures seed is a disclosure or configuration defect whose evidence shape cannot justify a release block on its own. For `race` the seeded defect is graded High, but `agent/ledger/scoring.rs` reserves `NO_GO` for a *proven Critical* or an overall readiness under 70 (lines 248, 270), and the measured run scores 86. For `xxe` the same rule applies with its own number: the release run of this tree records `composite_score` **74** with `gate_verdict CONDITIONAL_GO` (sub-scores value 100, authority 100, evidence 93, safety 0) -- above the 70 floor, so `NO_GO` is not what the gate computes and asserting it would be an over-claim. `xxe` used to publish `NO_GO`, and only because its callback inherited the Critical of `oast_callback`, a rule shared with blind SSRF and blind RCE; the out-of-band XXE callback is now its own rule, `oast_xxe_oob`, at High, because the judge sees the callback *request* and can never see content -- see the note in `tests/eval/xxe.toml`. In all these cases the assertion therefore doubles as a drift guard: inflating those severities (or a scoring change that pushed readiness down) would flip the gate and fail the suite.
 
@@ -244,6 +256,115 @@ logs; the row values match the harness output except as stated for `xxe*`.
 Unit gates on the merged tree, same session: **1,687 passed / 0 failed / 4 ignored** (1,691
 collected — +5 from the multipart pins, +4 from the floor pins, +1 `#[ignore]`d measurement
 harness), fmt clean, clippy `-D warnings` clean on both profiles.
+
+### The `well-known` pair (2027-01-01, debug, per-suite, with kill-proof)
+
+The two suites shipped with installment 24 graded the `is_sensitive_path` `.well-known`
+carve-out end-to-end for the first time (the fixture is `tests/fixtures/well-known/`, the
+pair's doctrine is in the TOML headers). Per-suite measurements from this tree, debug
+binary, machine-throttled:
+
+| Suite | recall | FP | precision | requests | verdict (run) | cases/run |
+|---|---|---|---|---|---|---|
+| `well-known` | 1.00 | 0 | 1.00 | 143 | `NO_GO` | 48 (k=2: 48, 48) |
+| `well-known-clean` | 1.00 | 0 | 1.00 | 130 | `CONDITIONAL_GO`, `NO_GO` not reached | 47 (k=2: 47, 47) |
+
+`well-known` expected verdict `NO_GO` is not a style choice: both seeded leaks judge
+`sensitive_exposure` **Critical**, and `policies/default.toml` sets `fail_severity =
+"critical"`, so two Criticals are what the gate computes — measured `NO_GO` in every run,
+`verdict_stable` at k=2. The full-corpus `--suite all` re-measurement across the now-28
+shipped suites is a night-batch item; these two rows are from dedicated runs, not from a
+full-corpus session.
+
+Kill-proof, same session: the carve-out at `oracle/signatures.rs:37-39` was deleted from a
+snapshot-copy of the tree, the binary rebuilt, `well-known-clean --k 1` re-run. Result
+**FAIL** as designed — `false positives: worst run 2 vs <= 0`
+(`sensitive_exposure @ /tenant/v1/.well-known/openid-configuration` and
+`@ /realms/acme/.well-known/openid-configuration`, both Critical) and
+`forbidden verdict: must not be NO_GO, got NO_GO`; recall stayed 1.00 (there is nothing to
+miss on the clean target), so the suite failed on exactly the two FP gates and nothing else.
+The snapshot was restored byte-identical and the pair re-measured green (143 / 130 requests
+reproduced identically). The first defect-mode run also recorded a now-fixed fixture
+mistake: the POST handler accepted `{"title": null}`, and the oracle correctly reported
+`expected_status` "invalid input was accepted" as a Medium the pair refused to `[[allow]]`
+for an unrelated class — the fixture now rejects null/typed/server-assigned-`id` bodies
+with 400 and the parity test pins it.
+
+### The pair, graded under the declared base too (2027-01-01, installment 25)
+
+Installment 24's non-claim was a planner blind spot: the always-planned dotfile pair is
+root-anchored, so an app mounted at a context path (`/tenant/v1/.env`) was invisible even
+though the oracle judges any such component correctly. The baseline planner now replicates
+the *core pair* under a base path **only when the spec's own `servers[0].url` declares it**
+(`src/agent/plan/baseline.rs`; no wordlist, no extended-path family, no undeclared context
+path — the fixture keeps `/realms/acme/.env` 404 in both modes and the plan test pins that
+a crawled-but-undeclared namespace gets nothing). The `well-known` fixture gained the two
+mounted rows (defect 200 / clean 404), the defect suite gained two `[[expect]]` rows, and
+the pair was re-measured on this tree, debug binary, machine-throttled:
+
+| Suite | recall | FP | precision | requests | verdict (run) | cases/run |
+|---|---|---|---|---|---|---|
+| `well-known` | 1.00 (4/4) | 0 | 1.00 | 153 | `NO_GO` | 50 (k=2: 50, 50) |
+| `well-known-clean` | 1.00 | 0 | 1.00 | 132 | `CONDITIONAL_GO`, `NO_GO` not reached | 49 (k=2: 49, 49) |
+
+`pass^k` 2/2 on both; every run found all four Criticals (`run 1 cases: FAIL 5` — the four
+dotfiles plus the pre-existing seeded failure), and the clean twin stayed FP 0 with zero
+expect rows, confirming the mounted 404s judge to nothing (rule 4 skips `denied_check` for
+sensitive components expected 403, so a mounted 404 is neither a finding nor an
+`expected_status` FP).
+
+Kill-proof of the *capability* (the false-negative guard, mirror shape of the FP proof):
+with a snapshot copy of `baseline.rs`, the mounted-base block was deleted, the binary
+rebuilt, `well-known --k 1` re-run. Result **FAIL** as designed — `recall 0.50` (only the
+two root dotfiles still found) with `missed: well-known-mounted-dotenv;
+well-known-mounted-git-config` and `pass^k: 0/1`. Restored byte-identical (`cmp` clean),
+rebuilt, k=2 reproduced 153/153 and 132/132 requests identically. A unit-level mutation
+(trim removal for trailing-slash bases) also red the plan test as designed; the
+`len > 1`-style root-base guard proved to be *defense in depth* — the preceding trim makes
+it unreachable, so no test can kill it, and it is recorded as such rather than claimed as
+guard coverage.
+
+### Full-corpus night re-measurement (2027-01-01, debug, `--k 1`, 30/30 suites)
+
+Night batch on the installment-20–26 tree (debug binary, throttled, after `ci-gates.sh full`
+GREEN incl. the `--no-default-features` pass and a 4m07s release build):
+`eval --suite all --k 1` over **all 30 suites in one run** — **30/30 suites met every
+expectation** (276 PASS assertions, zero FAIL lines; log archived as
+`files/p27-night-eval-all30-k1.log`). Recall is 1.00 on every suite; false positives appear
+only at the two declared ceilings (`qa-api` 1 of 8 rule classes, `agent-spa-clean` 1), which
+is the corpus behaving exactly as documented. The `well-known` pair matched the
+installment-25 pinned numbers exactly — `NO_GO` at 4/4 expects with 153 requests, clean twin
+`CONDITIONAL_GO` with 132 — confirming determinism across a full unattended run, not just
+the pairs measured live. Requests across the corpus: 3,279 (sum over the 30 suite summary
+lines). This section supersedes nothing; the earlier per-suite tables stay as the record of
+the trees they measured.
+
+### Truncation gates vs the corpus (2027-01-01, installment 28): deliberately inert, and that is measured
+
+Installment 28 made a cap-cut response body unable to earn four negative verdicts in the oracle
+(canary-not-reflected, markup-not-reflected, traversal-"sanitized", `injection_sanitized`);
+`CHANGELOG.md` and the plan ledger carry the design and the mutation matrix. What belongs here is
+the corpus consequence, stated as the negative result it is. The three suites whose classes the
+gates touch were run against the changed tree — `cve-2021-43798` (a real path-traversal CVE),
+`xxe`, `security-deep` — and reproduce the night baseline on every scored field: recall 1.00,
+precision 1.00, 0 FP, inconclusive 28 % / 14 % / 8 %, requests 110 / 68 / 293, verdicts unchanged.
+
+The reason is a property of the fixtures, not of the gates, and it is measured twice rather
+than asserted once. Indirectly: the largest artifact any fixture server can serve off disk is a
+9,065-byte `openapi.json`, and the largest literal body built in any fixture is 9,000 bytes
+(`tests/fixtures/ajp/server.py`), all under the 65,536-byte read cap. Directly, and this is the better
+measurement because the flag is now written into evidence where the run itself recorded it: the
+same three suites were re-run with `READYHAI_EVAL_KEEP=1`, producing 174 capture files, of which
+160 carry a response block — and **all 160 say `"body_truncated": false`; zero truncations across
+474 requests**. (The other 14 captures are error/skipped rows with no response to speak of, which
+is why they carry neither value.) `truncated` is false on every eval request, so the new arms
+never fire there. Which means this corpus can neither credit nor refute
+the change — the pins (six, one per mutated site) and the 10/10 kill matrix are the evidence, and
+the only claim made from these three runs is the one they can support: no eval expectation was
+re-pinned to accommodate the change. A suite with a deliberately >64 KiB "clean" page — where a
+pre-28 build earns `injection_sanitized` Passes and a post-28 build must answer Inconclusive —
+is the natural graded pair if anyone wants this class corpus-covered the way installment 25 did
+`.well-known`; it is not built, and is recorded here as the known hole rather than as coverage.
 
 ### Measured results (2026-12-28)
 

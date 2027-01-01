@@ -22,7 +22,18 @@ pub fn is_sensitive_path(component: &str) -> bool {
         .next()
         .unwrap_or("")
         .to_ascii_lowercase();
-    if path.starts_with("/.well-known") {
+    // RFC 8615 reserves `/.well-known/` as a *published, public* namespace, and it
+    // is mounted wherever the application lives, not only at the host root: Azure AD
+    // serves discovery under /{tenant}/v1/.well-known/..., Keycloak under
+    // /realms/{realm}/.well-known/.... A root-anchored exemption let every
+    // non-root deployment fall through to the "/." dotfile rule below, and because
+    // the OIDC/asset-links JSON has credential-*named* keys, the redaction proxy in
+    // looks_like_secret_or_config then graded an ordinary clean identity provider as
+    // sensitive_exposure Critical (measured: /tenant/v1/.well-known/openid-configuration
+    // -> Fail/Critical before this carve-out was segment-aware). The exemption is
+    // bounded to the registered name as a whole path segment and never extends to
+    // other dotfiles: /gateway/.env and /realms/acme/.git/config stay sensitive.
+    if path.ends_with("/.well-known") || path.contains("/.well-known/") {
         return false;
     }
     path.contains("/.")

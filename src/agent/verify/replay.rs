@@ -111,6 +111,7 @@ pub(crate) fn replay_http(
     let outcome = oracle::judge(
         case,
         &Observation {
+            truncated: seen.truncated,
             status: seen.status,
             content_type: &seen.content_type,
             headers: &seen.headers,

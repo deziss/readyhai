@@ -150,6 +150,28 @@ jobs:
       - run: npx tsc --noEmit
       - run: npm test
 
+  runner-tests:
+    # The Playwright *runner logic* -- which stored value is a credential, which navigation failure
+    # is which, how a DevTools/CDP record is read. Before this job existed these tests only ran on a
+    # developer's laptop: `runners/playwright/package.json` had no `test` script and the only
+    # `npm test` job runs in `working-directory: frontend`, so 27 classifier tests (the false-positive
+    # guards for credential lookalikes, compressed blobs, base64 prose and Unix paths) were never
+    # executed by CI at all. No `npm ci` here on purpose: every file in this set imports only node:
+    # builtins and the module under test, measured by running the suite with node_modules removed
+    # (43 pass, 0 fail). `interact.test.mjs` is excluded -- it drives a real Chromium page.
+    name: Playwright runner tests (no browser, no npm install)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: runners/playwright
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - run: npm test
+
   python:
     name: Context retriever tests
     runs-on: ubuntu-latest

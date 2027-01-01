@@ -5,6 +5,49 @@
 
 ---
 
+## Shared-Machine Resource Discipline (MANDATORY)
+This tree is built and tested on a shared, CPU-constrained box, and one unbounded build or fuzz loop
+degrades every other job on it. This is a standing rule for all agents and all future sessions:
+
+- **Throttle every heavy command.** Anything CPU- or RAM-heavy (`cargo test`, `cargo build --release`,
+  `cargo clippy --all-targets`, corpus/eval runs, dependency installs, graph/index rebuilds such as
+  `graphify`) runs backgrounded with `nice -n 19` and a pinned core subset, e.g.
+  `nice -n 19 taskset -c 0-5 cargo test --locked` (add `CARGO_BUILD_JOBS=2` for builds), and never
+  alongside another heavy job. Run heavy jobs sequentially; if a wrapper script for this exists in the
+  active session's tooling folder, prefer it, but the `nice`/`taskset` form above is always valid and
+  needs no extra files.
+- **Keep runs short and bounded.** Prefer small, targeted test filters and low load/duration settings
+  over one long whole-suite or soak run. **Break any long test into several small ones** and run them
+  in sequence rather than launching a single multi-minute job; run the full bundle only when a
+  targeted result requires it.
+- **Never run two heavy jobs at once**, and prefer background + check over blocking the machine.
+- **Web search is pre-authorized.** Search the web whenever an answer depends on current external
+  facts (CVEs, upstream behaviour, published tooling, RFC text) — no separate permission is needed.
+  Cite what was verified locally versus what was merely read online.
+
+## Mutation-Evidence Discipline (MANDATORY)
+Every guard added here is expected to be *mutation-proved*: apply the defect the guard prevents, and
+show the suite goes red. Three installments have now been burned by the same two failure modes, so:
+
+- **A surviving mutant is evidence against my model, not exoneration of the code.** Before calling
+  one *equivalent*, reproduce it from live source and re-run it. Equivalent-sounding claims have
+  twice turned out to be a fixture that could not express the case (an ASCII-only body hiding a
+  multibyte truncation bug) or a rule that never applied to that input at all. A mutant that fails
+  to **compile** is not killed and not equivalent — it tested nothing, and is excluded from every
+  count rather than quietly tallied as a win.
+- **Keep mutation tooling and its logs in the persistent session directory, never `/tmp`.** This
+  machine clears `/tmp` mid-session; it has already destroyed a batch's evidence and left two of its
+  results resting on an unreadable log. Same rule for any script whose output is quoted in the
+  CHANGELOG or the parity ledger.
+- **A unit test on a pure function does not pin its callsite.** Three separate mutants have survived
+  because the function was tested with the argument already chosen. Where the decision is *which
+  value to pass*, drive the real entry point against a fixture (an in-process socket, as
+  `qa/graphql.rs` and `qa/pentest/apilogic.rs` do) and keep the argument's provenance in a type that
+  makes the wrong choice unnatural — but never claim a type makes it *impossible* unless a mutant
+  has confirmed that.
+
+---
+
 ## Architectural Guidelines & Modularity Standards
 This codebase adheres to the **Codebase Modularizer & Agent Readiness Skill**:
 See the full specification and protocol in [`codebase_modularizer_skill.md`](file://[/home/user]/Desktop/learn/readyhai/codebase_modularizer_skill.md).

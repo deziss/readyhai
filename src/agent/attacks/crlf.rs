@@ -877,6 +877,11 @@ fn skipped(p: &CrlfProbe, reason: &str, latency_ms: u64) -> CaseExecutionResult 
     row.evidence = "nothing was measured: the raw transport could not carry this probe".into();
     row.failure_reason = Some(reason.chars().take(400).collect());
     row.oracle = Some(transport_outcome(reason));
+    // Paired like every other evidence row: the store only writes a capture file when BOTH
+    // fields are set (store.rs), so a skipped probe without `evidence_file` carries a detail
+    // nobody can ever read off disk. The reason a probe never happened is exactly the kind of
+    // fact an auditor comes back for.
+    row.evidence_file = Some(crate::agent::exec::evidence_rel_path(&p.case.id));
     row.evidence_detail = Some(json!({
         "case_id": p.case.id,
         "class": CRLF_CODE,
@@ -1029,6 +1034,7 @@ fn run_probe(
         ..Default::default()
     };
     let observation = Observation {
+        truncated: false,
         status,
         content_type: &content_type,
         headers: &headers,
@@ -1269,7 +1275,11 @@ pub fn run_crlf_with(
          %0d%0a can only fire where a target URL-decodes and re-emits the value, the double-encoded \
          variant only where it decodes twice; body/JSON and header positions are not probed (the \
          bytes a JSON encoder escapes are not the bytes the class is about); no chained request, \
-         cache-poisoning or smuggling payload is ever sent (detection only).",
+         cache-poisoning or smuggling payload is ever sent (detection only). Framing is OBSERVED, \
+         not probed: an ambiguous `TE`+`CL` response is advised at Low by `oracle::framing` from the \
+         responses this run already holds, which names a blind spot and never a desync — the reverse \
+         is also true, since a spec-compliant front end strips the conflict on the way through, so a \
+         run with no framing advisory has proved nothing about this class.",
     );
     CrlfOutcome {
         results,
@@ -1524,6 +1534,22 @@ mod tests {
         // And the run disclosed what it did.
         assert!(out.note.contains("2 of 2 probe(s) carried"), "{}", out.note);
         assert!(out.note.contains("baseline"), "{}", out.note);
+        // The framing sentence in the ceiling note is load-bearing for how a clean CRLF run reads
+        // next to a Low `framing_ambiguous_message` elsewhere in the same report: without it, a
+        // reader cannot tell that one class is *observed* from held responses and the other is
+        // *never probed*. Pinned in the test where the ceiling string is actually built (an early
+        // bail short-circuits before it), and pinned in both directions because the asymmetry is
+        // the entire content of the claim.
+        assert!(
+            out.note.contains("Framing is OBSERVED, not probed"),
+            "{}",
+            out.note
+        );
+        assert!(
+            out.note.contains("never a desync") && out.note.contains("proved nothing"),
+            "the ceiling must state both directions: {note}",
+            note = out.note
+        );
         // The double-encoded variant must NOT claim a split against a server that decodes once.
         assert_eq!(
             out.results[1].evidence_detail.as_ref().unwrap()["encoding"]
@@ -1626,6 +1652,305 @@ mod tests {
     }
 
     // ------------------------------------------------------- transport honesty ----
+
+    /// Both framings declared on one message, RFC 9112 §6.3-3. Written out **twice** rather than
+    /// shared by claims (1) and (2) below, on purpose: with one constant, dropping a field fails
+    /// whichever assertion is written first, so the second claim would look proved when it was
+    /// never reached. Two literals mean one mutation reds exactly one claim.
+    const AMBIGUOUS_RAW_HEAD: &str =
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n";
+    const AMBIGUOUS_HTTP_HEAD: &str =
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n";
+    const TWO_DIFFERENT_LENGTHS: &str =
+        "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 6\r\n";
+
+    /// The measurement that decides what the framing advisory is *allowed* to claim, recorded
+    /// because the obvious next rule is a trap. `Content-Length` versus the body actually received
+    /// looks like the same §6.3 family as the two rules `framing.rs` does report, and it is not:
+    /// reading our own client proves we cannot observe the quantity. The main transport caps the
+    /// body at `BODY_CAP` with `let _ = ...` discarding the `io::Error`, so any response larger than
+    /// the cap yields a *short* body, and a declared-vs-received comparison would report a permanent
+    /// false positive on every large healthy response (and reqwest's own decoder would have refused
+    /// a genuinely truncated one with a body-length error, so a mismatch here means *we* stopped
+    /// reading, not that the server lied). The raw transport is the honest counter-example, and the
+    /// asymmetry between the two is the point: it refuses to judge at all rather than judge half a
+    /// message.
+    ///
+    /// **Installment 28 update, kept in place because the original wording ("no signal whatsoever")
+    /// stopped being literally true and a stale ceiling note is worse than no note.** `Seen` now
+    /// carries `truncated` (`clients.rs:24`), so the fact that *a* cut happened is knowable. This
+    /// test's conclusion is unchanged, for a reason worth writing down: one bit is not the quantity.
+    /// `truncated` says "this is a prefix", never "how many bytes are missing", and it fires on the
+    /// boundary case of a healthy exactly-cap-sized body too, so `declared - received` would still be
+    /// an invented number -- wrong on every large healthy response, and additionally wrong on healthy
+    /// non-UTF-8 bodies, whose `from_utf8_lossy` length exceeds the bytes that arrived. Installment
+    /// 28 closed the *over-claim of absence* (a judge may no longer read a prefix as a whole
+    /// message); it could not and did not open this rule. The flag itself is pinned by
+    /// [`the_read_cap_is_reported_on_the_observation_instead_of_vanishing`] below -- the two tests
+    /// together are what "impossible, and honestly reported as impossible" means here.
+    #[test]
+    fn a_body_length_cross_check_is_impossible_on_the_main_transport_by_construction() {
+        use crate::agent::exec::clients::{BODY_CAP, Clients, OutReq};
+        let n = BODY_CAP * 3;
+        let big = Fix::spawn(move |_| {
+            let mut v = format!("HTTP/1.1 200 OK\r\nContent-Length: {n}\r\n\r\n").into_bytes();
+            v.extend(std::iter::repeat_n(b'A', n));
+            v
+        });
+        let url = big.target();
+
+        // The healthy, compliant response: one length, honest framing, correct to the byte.
+        // And this is the *production* reader, not a hand-rolled copy of it -- the whole claim is
+        // about what the executor's own read does, so the pin has to go through `Clients::send`.
+        let cl = Clients::new(Duration::from_secs(5), &reqwest::Url::parse(&url).unwrap()).unwrap();
+        let seen = cl
+            .send(&OutReq {
+                method: "GET",
+                url: &url,
+                body: None,
+                headers: &[],
+                bearer: None,
+            })
+            .expect("an ordinary 200 must be fetchable");
+        let declared: usize = seen
+            .headers
+            .iter()
+            .find(|(k, _)| k == "content-length")
+            .and_then(|(_, v)| v.trim().parse().ok())
+            .expect("the fixture declares exactly one Content-Length");
+        assert_eq!(declared, n, "the server told the truth about this body");
+
+        // What the real read then yields: bytes to the cap, the `io::Error` discarded, and the
+        // short body handed to every oracle downstream. Measured, not inferred from the source.
+        assert_eq!(
+            seen.body.len(),
+            BODY_CAP,
+            "the cap must bite silently, or this whole ceiling argument is stale"
+        );
+        assert!(
+            seen.body.len() < declared,
+            "`body.len() != declared` is TRUE here on a perfectly healthy response -- which is \
+             exactly why framing.rs compares header fields to each other and never a field to a \
+             body: on this client a length mismatch has no meaning"
+        );
+
+        // The raw transport, same bytes: it refuses rather than half-judging. Different policy,
+        // same conclusion -- nothing here may treat a received length as a measurable quantity.
+        // The nested Result is the API: outer = "could not even talk to it", inner = "it answered
+        // and I refuse to judge what I received". The cap lands in the inner arm.
+        let raw = RawClient::default().exchange(&url, b"GET /big HTTP/1.1\r\nHost: x\r\n\r\n");
+        match raw {
+            Ok(Err(e)) => assert!(
+                e.contains("read cap"),
+                "the raw path must refuse on its cap, not on something else: {e}"
+            ),
+            Ok(Ok(_)) => panic!(
+                "a reply larger than the raw read cap must be refused outright, not half-parsed \
+                 -- if this ever passes, the raw client grew a truncating mode and the ceiling \
+                 argument above needs re-reading"
+            ),
+            Err(e) => panic!("the loopback listener is reachable; transport failure: {e}"),
+        }
+    }
+
+    /// ...and the cap is now a *reported property*, which is what installment 28 bought. This test
+    /// and [`a_body_length_cross_check_is_impossible_on_the_main_transport_by_construction`] above
+    /// are the two halves of one claim, and each names the other deliberately: that one proves a
+    /// length cross-check is impossible on this transport, this one proves the cut is nonetheless
+    /// reported -- "impossible, and honestly reported as impossible". Neither fact may be quoted
+    /// without the other, which is why they live adjacent to each other here rather than split toward
+    /// the modules whose rules they bound. Four
+    /// body sizes pin one boolean from four directions so each read-site mutant dies on its
+    /// own: larger than the cap (a hard-coded `false` dies), exactly the cap (an off-by-one
+    /// `>` dies, and the conservative `>=` is a decision, not an accident) and smaller than the
+    /// cap (a hard-coded `true` dies, which matters because an always-truncated flag would
+    /// silently dissolve every negative verdict in the product). All three go through
+    /// `Clients::send`, the same reader the executor uses.
+    #[test]
+    fn the_read_cap_is_reported_on_the_observation_instead_of_vanishing() {
+        use crate::agent::exec::clients::{BODY_CAP, Clients, OutReq};
+        let cl_for = |url: &str| {
+            Clients::new(Duration::from_secs(5), &reqwest::Url::parse(url).unwrap())
+                .expect("a loopback client builds")
+        };
+        let read = |n: usize| {
+            let fix = Fix::spawn(move |_| {
+                let mut v = format!("HTTP/1.1 200 OK\r\nContent-Length: {n}\r\n\r\n").into_bytes();
+                v.extend(std::iter::repeat_n(b'A', n));
+                v
+            });
+            let url = fix.target();
+            let seen = cl_for(&url)
+                .send(&OutReq {
+                    method: "GET",
+                    url: &url,
+                    body: None,
+                    headers: &[],
+                    bearer: None,
+                })
+                .expect("an ordinary 200 must be fetchable");
+            (seen.body.len(), seen.truncated)
+        };
+
+        // Below the cap: the whole body arrived, and the oracle may lawfully say "absent".
+        let (len, truncated) = read(BODY_CAP - 1024);
+        assert_eq!((len, truncated), (BODY_CAP - 1024, false));
+        // Exactly the cap: indistinguishable from a cut body at this layer, so it is reported
+        // as truncated. Cost of the doubt, paid in the safe direction.
+        let (len, truncated) = read(BODY_CAP);
+        assert_eq!(
+            (len, truncated),
+            (BODY_CAP, true),
+            "`>=` is deliberate: reading exactly the cap cannot prove the body ended"
+        );
+        // Above the cap: bytes are missing and everybody downstream is told.
+        let (len, truncated) = read(BODY_CAP * 2);
+        assert_eq!(
+            (len, truncated),
+            (BODY_CAP, true),
+            "the body is still the prefix we actually read, plus an honest flag"
+        );
+        // Fourth arm, and the one installment 18's correction demands: the flag describes the
+        // *read*, never the decoded string. `clients.rs` builds the body with
+        // `String::from_utf8_lossy`, which replaces every invalid byte with U+FFFD (3 bytes), so a
+        // whole-and-healthy body ending in an incomplete sequence can decode to *more* bytes than
+        // arrived. Deriving `truncated` from `body.len() >= BODY_CAP` would therefore call this
+        // response truncated although nothing was cut -- a false positive about the ceiling, which
+        // is the one thing the flag must never be. Computed from `buf` it stays false.
+        // Fourth arm, and the one installment 18's correction demands: the flag describes the
+        // *read*, never the decoded string. `clients.rs` builds the body with
+        // `String::from_utf8_lossy`, which replaces every invalid or incomplete sequence with one
+        // U+FFFD (3 bytes), so a body containing them can decode to MORE bytes than arrived. Here
+        // the whole declared body arrives -- nothing was cut -- yet the decoded string is longer
+        // than the cap. Deriving `truncated` from `body.len() >= BODY_CAP` would call this response
+        // truncated, i.e. invent our own ceiling where there was none: the one false statement the
+        // flag is allowed never to make. Computed from `buf` (bytes read), it stays false.
+        let raw = BODY_CAP - 1; // total declared bytes: under the cap, deliberately
+        {
+            let fix = Fix::spawn(move |_| {
+                let mut v =
+                    format!("HTTP/1.1 200 OK\r\nContent-Length: {raw}\r\n\r\n").into_bytes();
+                v.extend(std::iter::repeat_n(b'A', raw - 1));
+                v.push(0xF0); // lead byte of a 4-byte sequence with no continuations
+                v
+            });
+            let url = fix.target();
+            let seen = cl_for(&url)
+                .send(&OutReq {
+                    method: "GET",
+                    url: &url,
+                    body: None,
+                    headers: &[],
+                    bearer: None,
+                })
+                .expect("an ordinary 200 must be fetchable");
+            assert!(
+                seen.body.len() > BODY_CAP,
+                "the trap only exists if the decoded body really outgrows the cap:                  body.len()={} for raw={raw}",
+                seen.body.len()
+            );
+            assert!(
+                !seen.truncated,
+                "all {raw} declared bytes arrived; reporting truncation here would be a false \
+                 statement about our own read (the flag must come from bytes read, never from \
+                 the lossy-decoded string)"
+            );
+        };
+    }
+
+    /// Which framing discrepancies a response can still be *judged* on, measured against both
+    /// transports this repo speaks. This test exists because a design assumed the opposite: an
+    /// advisory reading framing off "the response we already hold" was nearly written off on the
+    /// belief that hyper erases `Content-Length` whenever `Transfer-Encoding` is present. It does
+    /// not -- that removal (`headers.remove(header::CONTENT_LENGTH)`, hyper-1.12.0
+    /// proto/h1/role.rs:286) sits in the **Server** decoder, i.e. what hyper *sends*, not the
+    /// client path (`Client::decoder`, :1279-1341), which only *chooses* a decoder and leaves the
+    /// header map alone. Reading the wrong function is exactly how a plausible ceiling becomes a
+    /// false statement about our own code, so the claim is pinned to bytes here rather than to
+    /// source-reading anywhere below this test.
+    #[test]
+    fn framing_advisories_are_judgable_on_both_transports_but_conflicting_lengths_are_not() {
+        let ambiguous_raw =
+            Fix::spawn(|_| format!("{AMBIGUOUS_RAW_HEAD}\r\n5\r\nhello\r\n0\r\n\r\n").into_bytes());
+        let ambiguous_http = Fix::spawn(|_| {
+            format!("{AMBIGUOUS_HTTP_HEAD}\r\n5\r\nhello\r\n0\r\n\r\n").into_bytes()
+        });
+        let lengths = Fix::spawn(|_| format!("{TWO_DIFFERENT_LENGTHS}\r\nhello").into_bytes());
+        let bodyless =
+            Fix::spawn(|_| b"HTTP/1.1 204 No Content\r\nContent-Length: 7\r\n\r\n".to_vec());
+        let get = b"GET /ambiguous HTTP/1.1\r\nHost: x\r\n\r\n";
+        let count = |hs: &[(String, String)], want: &str| -> Vec<String> {
+            hs.iter()
+                .filter(|(k, _)| k == want)
+                .map(|(_, v)| v.clone())
+                .collect()
+        };
+
+        // (1) Raw transport: it owns no header map, so the message arrives exactly as framed --
+        // both declarations, as separate entries, plus `head` byte-for-byte for the evidence file.
+        let raw = RawClient::default()
+            .exchange(&ambiguous_raw.target(), get)
+            .expect("loopback is reachable over plain http")
+            .expect("the listener answered with a status line");
+        let RawReply::Response { headers, head, .. } = &raw else {
+            panic!("a status line and header block must parse as a Response");
+        };
+        assert_eq!(count(headers, "transfer-encoding"), ["chunked"]);
+        assert_eq!(count(headers, "content-length"), ["5"]);
+        assert!(
+            head.contains("Transfer-Encoding: chunked\r\nContent-Length: 5"),
+            "the verbatim header block is the evidence this class needs: {head:?}"
+        );
+
+        // (2) The main stack, and the load-bearing half: reqwest/hyper *also* surfaces both fields
+        // on a response. So a framing advisory needs no raw transport, no second request, and no
+        // extra byte -- it reads what every ordinary probe already returned. Measured, not assumed.
+        let h = reqwest::blocking::Client::new();
+        let resp = h
+            .get(ambiguous_http.target())
+            .send()
+            .expect("chunked framing alone parses fine")
+            .headers()
+            .clone();
+        let surfaced = |name: &str| -> Vec<String> {
+            resp.get_all(name)
+                .iter()
+                .map(|v| v.to_str().unwrap_or("<bytes>").to_owned())
+                .collect()
+        };
+        assert_eq!(surfaced("transfer-encoding"), ["chunked"]);
+        assert_eq!(
+            surfaced("content-length"),
+            ["5"],
+            "the client decoder picked chunked and kept the field it overrode"
+        );
+
+        // (3) And the shape that genuinely is unreachable: two *different* lengths is not a
+        // discrepancy an advisor can read off a response, because hyper refuses the message
+        // outright (`Parse::content_length_invalid`, role.rs:303-308). This is the ceiling, and it
+        // is narrower than "framing is invisible": conflicting lengths erase the whole response,
+        // while TE-over-CL is resolved silently and stays visible.
+        assert!(
+            h.get(lengths.target()).send().is_err(),
+            "conflicting lengths must fail the transport, not arrive as a header list"
+        );
+
+        // (4) §6.3-1 exemption shape: a 204 carrying `Content-Length`. hyper mandates no body for
+        // 204/304/1xx (role.rs:1301) yet still surfaces the field, so any framing advisory that
+        // does not exempt these would fire on every conditional GET forever. That is a false
+        // positive by construction, which is why `oracle::framing` takes the status as an input.
+        let r = h.get(bodyless.target()).send().expect("204 always parses");
+        assert_eq!(r.status().as_u16(), 204);
+        assert_eq!(
+            r.headers()
+                .get_all("content-length")
+                .iter()
+                .map(|v| v.to_str().unwrap_or("<bytes>").to_owned())
+                .collect::<Vec<_>>(),
+            ["7"],
+            "the exempt-by-status field must still be visible, or the exemption cannot be tested"
+        );
+    }
 
     #[test]
     fn an_unreachable_listener_leaves_the_class_open_instead_of_calling_it_clean() {
@@ -1815,6 +2140,13 @@ mod tests {
         assert_eq!(row.status, "SKIPPED", "{:?}", row.oracle);
         let why = row.failure_reason.clone().unwrap_or_default();
         assert!(why.contains("off-target"), "{why}");
+        // Installment 27: a skipped row records WHY nothing was measured, in detail — so it
+        // must carry the file that detail gets saved as, or the explanation is uncollectable.
+        assert_eq!(
+            row.evidence_file.as_deref(),
+            Some(crate::agent::exec::evidence_rel_path(&probe.case.id).as_str()),
+            "skipped rows pair detail with a file like every executed row"
+        );
     }
 
     #[test]
@@ -2126,6 +2458,7 @@ mod tests {
         };
         let ct = "text/plain";
         let o = Observation {
+            truncated: false,
             status,
             content_type: ct,
             headers: &hs,
@@ -2221,6 +2554,7 @@ mod tests {
         let hs: Vec<(String, String)> = vec![("content-length".into(), "2".into())];
         let ev_none = ProbeEvidence::default();
         let o = Observation {
+            truncated: false,
             status: 200,
             content_type: "text/plain",
             headers: &hs,
@@ -2243,6 +2577,7 @@ mod tests {
             ..Default::default()
         };
         let o2 = Observation {
+            truncated: false,
             probe: Some(&ev_transport),
             ..o
         };

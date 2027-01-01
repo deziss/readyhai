@@ -15,6 +15,7 @@ import { crossBrowserMode, crossViewport } from './cross.mjs';
 import { attachDevtoolsSession, collectVitalsExtras, vitalsExtras } from './devtools.mjs';
 import { interactMode } from './interact.mjs';
 import { runReasoningBrowserAgent } from './browser_agent.mjs';
+import { navFailureFields } from './navigation.mjs';
 
 const OUT = process.env.QA_OUT || '/out';
 const inputPath = process.argv[2] || `${OUT}/qa-ui-input.json`;
@@ -500,7 +501,7 @@ let prevState = null;
 while (queue.length && result.pages.length < maxPages && !expired()) {
   const url = queue.shift();
   const page = await ctx.newPage();
-  const rec = { url, path: new URL(url).pathname + new URL(url).search, status: 0, console_errors: [], page_errors: [], failed_requests: [] };
+  const rec = { url, path: new URL(url).pathname + new URL(url).search, status: 0, nav_error: null, console_errors: [], page_errors: [], failed_requests: [] };
   page.on('console', (m) => { if (m.type() === 'error' && rec.console_errors.length < 30) rec.console_errors.push(trunc(m.text())); });
   page.on('pageerror', (e) => { if (rec.page_errors.length < 30) rec.page_errors.push(trunc(e?.message ?? e)); });
   page.on('response', (r) => { if (r.status() >= 400 && rec.failed_requests.length < 50) rec.failed_requests.push({ url: trunc(r.url(), 300), status: r.status() }); });
@@ -577,7 +578,10 @@ while (queue.length && result.pages.length < maxPages && !expired()) {
     // unavailable DevTools field is absent in the output rather than an empty list.
     if (cdp) Object.assign(rec, cdp.collect());
   } catch (e) {
-    rec.page_errors.push(trunc(`navigation failed: ${String(e?.message ?? e).split('\n')[0]}`));
+    // Not a page exception: nothing on this page necessarily ran. `page_errors` feeds the UI
+    // defect "engine reported exceptions", so pushing a goto failure there invents a JavaScript
+    // bug for a page that never loaded. Keep it as a navigation error instead.
+    Object.assign(rec, navFailureFields(e));
   }
   if (cdp) await cdp.detach();
   result.pages.push(rec);
