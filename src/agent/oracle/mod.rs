@@ -26,7 +26,7 @@ pub use burst::{BurstFacts, BurstResponse, judge_burst, judge_burst_on_path};
 pub use cache::{
     CACHE_CODES, CACHE_KEY_IGNORES_QUERY_CODE, CacheHit, KeyScope, KeyScopeProbe,
     SharedCacheInvitation, interpret_header, interpret_headers, key_scope_verdict,
-    shared_cache_invitation,
+    shared_cache_invitation, shared_storage_permitted,
 };
 pub use contract::{primary_object, traversal_signature};
 pub use expectations::{

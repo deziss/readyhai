@@ -799,6 +799,18 @@ fn redirect_fixture() -> Fixture {
         // differ in nothing but the size of the answer
         ("GET", "/to-big") => to(302, "/big"),
         ("GET", "/to-small") => to(302, "/small"),
+        // installment 32 (installment-31 audit, finding 5): the WARN-entry twin. The judge's
+        // only body-independent warning is session-cookie hygiene, so a cap-cut post-redirect
+        // page that also sets an HttpOnly-less session cookie enters the demotion as PASS-with-
+        // warnings (status WARN) — the exact artifact shape the oracle rewrite was built for,
+        // which the plain /to-big case (no Set-Cookie, status PASS) never exercises.
+        ("GET", "/to-warn") => to(302, "/warn-cap"),
+        ("GET" | "HEAD", "/warn-cap") => (
+            200,
+            "text/html",
+            vec![("Set-Cookie".to_string(), "sess=abc123; Path=/".to_string())],
+            format!("<html><body>{}</body></html>", "A".repeat(crate::agent::exec::clients::BODY_CAP * 2)),
+        ),
         ("GET" | "HEAD", "/big") => (
             200,
             "text/html",
@@ -1109,11 +1121,78 @@ fn a_cap_cut_page_after_a_redirect_withdraws_the_pass_but_claims_no_wall() {
         demotion_recorded,
         "the oracle must carry a check recording why the PASS was withdrawn: {d}"
     );
+    // `attempts` is built from the pre-demotion verdicts. Left alone, the artifact stored
+    // `attempts[0].verdict = "PASS"` next to an INCONCLUSIVE status (installment-31 audit,
+    // finding 1). The per-attempt rows must agree with the case's final structured answer.
+    assert_eq!(
+        d["attempts"][0]["verdict"],
+        serde_json::json!("INCONCLUSIVE"),
+        "the attempt rows must not still claim PASS after the demotion: {d}"
+    );
 
     let w = status_of(&r, "TC-002");
     assert_eq!(w.status, "PASS", "control twin: {w:?}");
     assert_eq!(w.blocked_reason, None);
     assert_eq!(w.failure_reason, None);
+}
+
+/// Installment 32 (installment-31 audit, finding 5): the artifact that motivated the oracle
+/// rewrite — a Pass whose only blemish was advisory warnings (status WARN) — had no pin,
+/// because the plain cap-cut case enters the demotion as plain PASS. This twin adds the
+/// judge's one body-independent warning (a session cookie without HttpOnly) to the same
+/// cap-cut bounce, so the case enters the branch as WARN and leaves it as a fully-coherent
+/// INCONCLUSIVE: status, serialized oracle, demotion check, attempt rows, and the retained
+/// advisory all telling the single same story.
+#[test]
+fn a_pass_with_warnings_entering_the_wall_demotion_leaves_no_stale_pass_anywhere() {
+    let fx = redirect_fixture();
+    let mut o = exec_opts();
+    o.reruns = 0;
+    let mut c = case("TC-001", "state_transition", "GET", "/to-warn");
+    c.expected_status = Some(200);
+    let r = run_cases(&[c], &fx.base, &o);
+
+    let entry_warnings = r[0]
+        .evidence_detail
+        .as_ref()
+        .and_then(|d| d["oracle"]["warnings"].as_array().cloned())
+        .unwrap_or_default();
+    assert!(
+        entry_warnings
+            .iter()
+            .any(|w| w.as_str().is_some_and(|w| w.contains("HttpOnly"))),
+        "the WARN entry must genuinely carry an advisory warning, else this pins nothing: {:?}",
+        r[0]
+    );
+
+    let c = &r[0];
+    assert_eq!(c.status, "INCONCLUSIVE", "{c:?}");
+    assert_eq!(c.blocked_reason, None, "a suspected wall must not BLOCK");
+    let d = c.evidence_detail.as_ref().unwrap();
+    assert_eq!(
+        d["oracle"]["verdict"],
+        serde_json::json!("INCONCLUSIVE"),
+        "the serialized oracle of a WARN-entry case must not still claim a Pass: {d}"
+    );
+    assert_eq!(
+        d["attempts"][0]["verdict"],
+        serde_json::json!("INCONCLUSIVE"),
+        "the attempt rows of a WARN-entry case must not still claim PASS: {d}"
+    );
+    assert!(
+        d["oracle"]["checks"].as_array().is_some_and(|cs| cs
+            .iter()
+            .any(|c| c["code"] == serde_json::json!("auth_wall_suspected"))),
+        "the demotion must be recorded in the oracle: {d}"
+    );
+    assert!(
+        entry_warnings.iter().any(|w| {
+            d["oracle"]["warnings"]
+                .as_array()
+                .is_some_and(|ws| ws.contains(w))
+        }),
+        "the demotion withdraws the PASS, not the advisories that made this a WARN: {d}"
+    );
 }
 
 #[test]

@@ -71,6 +71,8 @@ The table below is the descriptive list; the shipped corpus is every `tests/eval
 | `security-deep` | `agent` | the agent (`profile = "deep"`, `max_steps = 120`, `alice` + `admin` JWTs) against `tests/fixtures/security-deep/server.py` + `openapi.json`, deterministic, no LLM | 12 seeded security loopholes (boolean & time-delay blind SQLi, SSTI, blind OAST SSRF, open redirect, JWT `alg:none`, BFLA, mass assignment, negative quantity, TOCTOU race, DOM XSS, stored XSS) plus clean negative controls; `max_false_positives = 0`, `min_recall = 0.85`, verdict `NO_GO` |
 | `graphql` | `agent` | the agent (`profile = "deep"`, `max_steps = 60`, **no credentials**) against `tests/fixtures/graphql/server.py` + `openapi.json`, deterministic, no LLM | three GraphQL endpoints differing **only** in configuration — introspection enabled; introspection disabled with field suggestions enabled (the parity case: closed to introspection, yet still leaking names); both disabled (the sanitized control). Seeded exposures: `graphql_introspection` on the open endpoint and `graphql_name_enumeration` on the suggestion one; `graphql_schema_disclosure` is `optional`, because whether the stronger claim is earned depends on whether a scalar was among the suggestions, and the alternative outcome is a weaker claim rather than a miss. `min_recall = 1.0`, `max_false_positives = 0`, verdict `CONDITIONAL_GO` |
 | `cache` | `agent` | the agent (`profile = "deep"`, `max_steps = 60`, **no credentials**) against `tests/fixtures/cache/server.py` + `openapi.json`, deterministic, no LLM | six routes that differ only in cache discipline, one of which is a defect: `/account/summary` sets a cookie while `Cache-Control: public, max-age=604800` invites a shared cache to keep it (`cacheable_session_exposure`, Medium). The other five are the counter-fixtures and must stay silent at `max_false_positives = 0`: `private` + `Vary: Cookie` on a day-fresh response, `public` + `immutable` on a static bundle with no identity on it, an `X-Cache: MISS` / `X-Cache-Hits: 0` counter beside a cacheable directive (it counts *misses*), six presence-only CDN headers plus `Age: 10800` on a `no-store` response, `stale-while-revalidate` with a 6-hour `Age` on a `private` response, and a 403 that still sets a cookie. Verdict `CONDITIONAL_GO` because the seeded defect is Medium and the stronger claim (a cache really did serve those bytes to someone else) is never made — it needs a cache write, which this tool does not perform. Non-vacuity is asserted twice: in code (`the_cache_fixture_seeds_one_shared_cache_exposure_and_four_controls` pins every header shape in both modes) and by hand (`RH_FIXTURE_CLEAN=1 target/debug/readyhai eval --suite cache --k 1` fails recall at 0.00 while the defect route answers `private, no-store`) |
+| `cache-key` | `agent` | the agent (`profile = "standard"`, **no credentials**) against `tests/fixtures/cache-key/server.py` + `openapi.json`, deterministic, no LLM | an edge that keys its entry on the **path only**: the three-leg buster differential (fresh `?q=rh…` tokens, rule: a HIT on a query string nobody ever requested is physically impossible under correct keying) must report `cache_key_ignores_query` on `/` and `/docs/1/page`, each verified by `x-cache: HIT` plus byte-identical repeats. The rest of the fixture exists so the finding can only come from the two pages: `/api/*` answers `no-store` (the storability gate refuses a claim there whatever the bytes do), `/metrics` is a contradictory-shape trap (`HIT` + `Age: 604800` on a `no-store` response), `/health`/`/stats` are JSON, and the OpenAPI ops are all served routes with honest status maps (the pair's first draft shipped 302-only ops and the contract engine honestly reported the followed redirect's 200 as undocumented — the FP was real, fixed by deleting the fiction from the spec, never with `[[allow]]`). Verdict `CONDITIONAL_GO` — poisoning precondition, not a proven cross-user write. |
+| `cache-key-clean` | `agent` | the same fixture and spec with `server_args = ["--clean"]` (the edge keys on the **full target**, query included) | none: same pages, same three-leg differential, and every buster leg lands on its own cold entry — a `QueryKeyed` negative, zero `cache_key_ignores_query` bookings, `max_false_positives = 0` |
 | `race` | `agent` | the agent (`profile = "standard"`, `max_steps = 40`, **no credentials**) against `tests/fixtures/race/server.py` + `openapi.json`, deterministic, no LLM | one quota route and one defect: `POST /api/a-quota/consume` decides from a counter it read *outside* its critical section and then subtracts from the live value. Five overlapping spends of a three-unit quota all see quota available, all subtract, and the GET read-back goes negative (`race_condition`, High). The spec declares **exactly one** POST, which is what makes the burst target deterministic: a plan without a diff contributes a single burst, taken from the POST-with-body operations (`plan/openapi.rs`), so there is no dependence on property order. Verdict `CONDITIONAL_GO`, because the gate reserves `NO_GO` for a proven Critical or readiness < 70 (`ledger/scoring.rs`) and this class triages High - measured readiness 86, confidence 92. The other hostile shapes of the class (duplicate vs distinct created ids, idempotency keys, upserts, cache-served bursts, replayed nonces, per-session locking, replica lag, 429-filled bursts, multi-endpoint force-browse) are **not** seeded: no planner sends them, they are pinned by judge tests in `src/agent/oracle/tests.rs` over byte-exact bodies, and seeding routes for them would test the fixture rather than the tool |
 | `race-clean` | `agent` | the same fixture and spec with `server_args = ["--clean"]` (`--clean` decides *and* writes inside one lock, gated on the live value) | none - that is the point. The granted spends take the counter to exactly zero, the surplus callers get a documented 409 with `Retry-After` (measured: statuses `[409, 409, 409, 200, 200]`, "counter 'remaining' moved by 2 for 2 acknowledged requests"), and the burst has nothing to report. The false-positive guard for the class, and deliberately maximal on concurrency *appearance* (it still sleeps inside the window, still answers 409, still returns a changing `remaining`), so a judge grading on any of those instead of on the arithmetic fails here |
 | `whitebox-exploit` | `agent` | the agent (`profile = "standard"`, `max_steps = 40`) with `[target.repo]` (`diff_base = false`, `require_source_context = true`) against `tests/fixtures/whitebox-exploit` | discovers undocumented `/internal/debug-export` via Tree-sitter AST analysis, exploits its SQLi, and attaches `file:line` source linkage (`app.py:9 handler debug_export`); `min_recall = 1.0`, `max_false_positives = 0`, verdict `NO_GO` |
@@ -351,9 +353,11 @@ gates touch were run against the changed tree — `cve-2021-43798` (a real path-
 precision 1.00, 0 FP, inconclusive 28 % / 14 % / 8 %, requests 110 / 68 / 293, verdicts unchanged.
 
 The reason is a property of the fixtures, not of the gates, and it is measured twice rather
-than asserted once. Indirectly: the largest artifact any fixture server can serve off disk is a
-9,065-byte `openapi.json`, and the largest literal body built in any fixture is 9,000 bytes
-(`tests/fixtures/ajp/server.py`), all under the 65,536-byte read cap. Directly, and this is the better
+than asserted once. Indirectly: the largest *stored static spec* artifact is qa-api's 9,065-byte
+`openapi.json` (read from disk by the suite, not served), and the largest literal page any
+other fixture builds is `tests/fixtures/ajp/server.py`'s home page — measured 10,023 bytes by
+importing the fixture module — all far under the 65,536-byte read cap (big-body's own 70,800 B
+page is the exception this sentence exists to exclude). Directly, and this is the better
 measurement because the flag is now written into evidence where the run itself recorded it: the
 same three suites were re-run with `READYHAI_EVAL_KEEP=1`, producing 174 capture files, of which
 160 carry a response block — and **all 160 say `"body_truncated": false`; zero truncations across
@@ -1077,8 +1081,9 @@ everything is wrong somewhere." Installment 28 shipped four judge rules that ans
 (a body the executor cut at its 65,536 B read cap cannot earn a "not reflected", "not sanitized"
 or "no disclosure" PASS) — and the survey that scoped that installment counted **160 captures /
 474 requests with zero over-cap responses on the three suites the gates could touch (the rest of
-the corpus is bounded instead: the largest served fixture artifact anywhere is a 9 KiB
-`openapi.json`)**. At *eval* level, all
+the corpus is bounded instead: the largest stored static spec is qa-api's 9,065 B
+`openapi.json` (read from disk, not served) and the largest literal page any other fixture
+builds is the ajp home page at 10,023 B)**. At *eval* level, all
 four arms could have been deleted and every shipped eval suite stayed green (the unit tests
 `oracle::tests::a_truncated_body_cannot_earn_*` would have reddened `cargo test` — "green" here
 means "green through the graded thresholds", which is the layer a suite can fail a tool at). A
@@ -1134,3 +1139,44 @@ arm" is a fact a future reader needs. The full matrix, the two fixture asymmetri
 that produced honest false positives before being fixed at the fixture (never with `[[allow]]`),
 and the driver bug that aborted a first matrix run are in the installment-29 ledger entry, which
 lives in the (gitignored) `docs/plans/` planning dir of the machine that ran it.
+
+## The cache-key pair (2027-01-02, installment 32, debug, `--k 2`, machine-local numbers)
+
+The pair (`tests/fixtures/cache-key/`, one `server.py`, `--clean` switches the key rule) grades
+the key-scope differential end-to-end: a path-only cache key that produces a real
+`cache_key_ignores_query` booking on two cacheable pages, and a query-keyed deployment that
+produces zero. Both suites were run alone, debug binary, `--k 2`, all runs of each suite
+identical — these numbers are from this machine's runs, not from a CI artifact:
+
+| Suite | recall | FP | precision | requests | seconds | cases/run | verdict |
+|---|---|---|---|---|---|---|---|
+| `cache-key` | 1.00 | 0 | 1.00 | 99 | 9.8 | 17 | `CONDITIONAL_GO` stable |
+| `cache-key-clean` | 1.00 | 0 | 1.00 | 75 | 7.4 | 17 | `CONDITIONAL_GO` stable |
+
+The two bookings are `cache_key_ignores_query @ /` and `@ /docs/1/page`; thresholds
+(`min_cases = 8`, `max_requests = 220`, `max_seconds = 120`) are the default-secret/xxe/cve
+pair ceiling convention, re-captioned against the measured worst run above.
+
+**Why this installment was mostly a fixture post-mortem.** The pair's first shipped version
+failed twice with the *engine* correct, and both causes were proven from wire logs rather than
+guessed:
+
+1. **recall 0.50** — `/docs/1/page` was never planned for a probe. Two stacked fixture bugs made
+   it invisible: the OpenAPI-only ops are appended post-crawl with `status 0` and are never
+   backfilled when later served (by design — the class's `route_eligible` deliberately requires
+   a served 2xx GET), so the crawler was the only path to a probe; and the crawler found only
+   `/` because `PAGES` membership shadowed the `INDEX_HTML` branch — dead code, and the page
+   actually served carried exactly one link, to itself. Fix at the fixture: every page now
+   carries a three-link nav; the dead constant is deleted, not commented.
+2. **2 false positives, `undocumented_status @ /start,@ /latest`** — the spec documented those
+   ops with only a `"302"` response. The functional cases derive no expectation, so the client
+   honestly followed the redirect and honestly judged the final 200 against a map that listed
+   only 302. That FP was *correct behaviour of a working contract engine against a lying spec*.
+   Fix at the spec: the two 302-only routes were deleted from the fixture and the OpenAPI file
+   together; the fixture docstring now says "no redirects at all" and why.
+
+No gate was weakened and no `[[allow]]` was used at any point; the pin test
+(`eval::tests::cache_key_fixture_shares_entries_only_when_the_key_omits_the_query`) drives the
+production `interpret_headers` / `shared_storage_permitted` / `key_scope_verdict` in-process in
+both modes and pins the `/metrics` storability trap, so the fixture cannot silently stop
+exercising the gate it exists to exercise.

@@ -55,6 +55,14 @@ pub struct ProbeEvidence {
     /// from the AJP side channel; the HTTP response the case's primary leg received is the
     /// target answering its own AJP probe request, and it is *not* part of this differential.
     pub ghostcat: Option<crate::agent::exec::ajp::AjpEvidence>,
+    /// The three legs of the cache key-scope differential (`attacks::cachekey` +
+    /// `oracle::cache::key_scope_verdict`): two benign buster-parameter GETs and the
+    /// unparameterised control. `ProbeSnapshot` carries no headers, and the judgement *needs*
+    /// each leg's hit/miss reading, so the legs are stored pre-reduced: status, body, and the
+    /// header-derived [`super::cache::CacheHit`] that the verdict consumes. A `None` here means
+    /// the differential never ran (budget refused, transport died) — which the judge reports as
+    /// "not evaluated", never as a clean answer.
+    pub key_scope: Option<super::cache::KeyScopeProbe>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

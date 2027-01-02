@@ -12,7 +12,8 @@
 # case on THIS fixture (see the canary note below). Before this suite existed, no eval run of
 # the three suites these gates could touch produced a single over-cap response (measured
 # survey: 160 captures / 474 requests there; the rest of the corpus is bounded instead -- the
-# largest served fixture artifact anywhere is a 9 KiB openapi.json), so at eval level those
+# largest stored static spec is qa-api's 9,065 B openapi.json (read from disk, not served)
+# and the largest literal page any other fixture builds is the ajp home at 10,023 B), so at eval level those
 # gates could be deleted and those suites stayed green -- the over-claims-invisible hole
 # `min_inconclusive_cases` (this suite's core threshold, new in installment 29) closes. (The
 # gates never died silently at unit level: `oracle::tests::a_truncated_body_cannot_earn_*`

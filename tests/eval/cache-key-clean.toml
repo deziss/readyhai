@@ -1,0 +1,59 @@
+# Suite: the false-positive guard for the class `cache-key` measures.
+#
+# Same fixture, same routes, same OpenAPI document, started with --clean: a *correct* edge, where
+# the cache key is the full URL. That is the single line of difference between the two suites --
+# `key = path` vs `key = path + query` -- and it turns this from a test of a dead feature into a
+# test of a live one. The pages are still served, still cacheable (`Cache-Control: public`), still
+# answer `x-cache` hits -- just hits on their own exact URL, so a fresh buster is a cold object
+# that misses and the origin renders afresh. `cache_key_fixture_...` in `src/eval/tests.rs` pins
+# every row of that table, including that the *exact* repeat still hits and serves the identical
+# body, so a silent report here means "the query is in the key", never "the cache got removed".
+#
+# What this suite is watching for, specifically:
+#   * the vacuity false positive every over-eager emitter ships: two busters return the same
+#     bytes, therefore "poisoning". Here the bytes *differ* under different busters, so an honest
+#     judge reports the real negative `QueryKeyed` (a named Pass), and a run that instead finds a
+#     `cache_key_ignores_query` finding cannot account for bytes it watched change;
+#   * `/metrics`, which wears `x-cache: HIT` and a week-old `Age` on a `Cache-Control: no-store`
+#     response. `interpret_headers` reads HIT off that header. The storability gate in
+#     `key_scope_verdict` must refuse the differential there -- not because a HIT is fake but
+#     because a response that forbids shared storage cannot be a shared-cache finding -- and,
+#     because "not measurable" is not "tested clean", it must refuse to `Inconclusive`, never to a
+#     keyed-Pass on those bytes;
+#   * `/api/reports/*`, `no-store` with no cache-*status* headers (no `x-cache`, no `Age`) at
+#     all: a route that was never cached tells you nothing about a key.
+# Any of those produces an observation matching no `[[expect]]`, and with zero expectations below
+# every observation here is by construction a false positive.
+#
+# Measured, not assumed: `eval --suite cache-key,cache-key-clean --k 2`, both suites, printed in
+# `docs/eval.md`.
+name = "cache-key-clean"
+kind = "agent"
+description = "Autonomous agent against a query-keyed edge: the same pages and the same three-leg differential must yield a QueryKeyed negative and no cache_key_ignores_query finding, because the deployment keys on the full URL"
+# Nothing in this fixture carries a release gate, so the gate is made of the other numbers: a
+# NO_GO here would mean a correctly-configured cache was blocked on a defect it does not have.
+forbid_verdict = ["NO_GO"]
+
+[target]
+server = "tests/fixtures/cache-key/server.py"
+server_args = ["--clean"]
+spec = "tests/fixtures/cache-key/openapi.json"
+profile = "standard"
+max_steps = 40
+
+[thresholds]
+# Zero expectations: recall is 1.0 by construction when there is nothing to miss, so the
+# project-wide floor costs nothing here and the load-bearing numbers are FP 0 and no NO_GO.
+min_recall = 0.85
+max_false_positives = 0
+pass_k = true
+stable_verdict = true
+# Identical floor to the defect suite where it can be identical: with a query-keyed edge the
+# differential still runs and is still verdicted (as QueryKeyed), so the case count is the same.
+# Measured (k=2, 2027-01-02): 17 verdicted cases per run here too, deterministic.
+min_cases = 8
+# Identical to the defect suite on purpose: if the twins had different budgets, a difference in
+# their reports could be a difference in how far each run got rather than in what it found.
+# Measured worst clean run: 75 requests, 7.4s.
+max_requests = 220
+max_seconds = 120

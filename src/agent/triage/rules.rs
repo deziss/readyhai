@@ -1,5 +1,6 @@
 //! Deterministic severity rule table and failure classification metadata.
 
+use super::super::oracle::cache::CACHE_KEY_IGNORES_QUERY_CODE;
 use super::super::oracle::framing::FRAMING_CODE;
 use super::super::oracle::{Severity, Technique};
 
@@ -81,6 +82,16 @@ pub fn severity_for(code: &str, tech: Technique) -> Severity {
         // severity would be claiming an observation we did not make, the exact error the audited
         // WCVS/autopoisoner/toxicache checks make.
         "cacheable_session_exposure" => Severity::Medium,
+        // The cache key demonstrably excludes a query parameter that the URL carries. Medium, on the
+        // same restraint argument as `cacheable_session_exposure` directly above: what was *observed*
+        // is the precondition (a cache answered a never-requested URL from an existing entry), not a
+        // poisoned body. Actual poisoning needs an attacker-controlled input shown to change what
+        // others receive — an experiment this build deliberately never runs. Grading the proved
+        // precondition at the severity of a proved poisoning would claim an observation we did not
+        // make; and grading it lower hides the single most load-bearing precondition in the entire
+        // web-cache-advisory corpus. Medium sits at the default `warn_severity` and tells an operator
+        // "fix your key" without pretending an incident.
+        CACHE_KEY_IGNORES_QUERY_CODE => Severity::Medium,
         // Ambiguous message framing: a response declaring both framings, or ending its transfer
         // codings on something other than `chunked`. Low, and the reason matters: RFC 9112 §6.3 does
         // call this a condition that "ought to be handled as an error", so it is a real spec defect,
@@ -154,6 +165,7 @@ pub const FAILURE_CODES: &[&str] = &[
     "graphql_name_enumeration",
     "graphql_field_authz_ordering_bypass",
     "cacheable_session_exposure",
+    CACHE_KEY_IGNORES_QUERY_CODE,
     FRAMING_CODE,
     "control_differential",
     "expected_status",
@@ -246,6 +258,16 @@ pub(crate) fn class_meta(
             "Send `Cache-Control: private, no-store` (or add a `Vary` covering every header and \
 cookie that changes the body) on any response that sets a cookie or renders a session, so a shared \
 cache cannot hold one user's body under another user's key.",
+        ),
+        CACHE_KEY_IGNORES_QUERY_CODE => (
+            "Cache key excludes a query parameter (poisoning precondition)",
+            "OWASP A01:2021 Broken Access Control / CWE-421 (Placement of Data in Cacheable Location)",
+            "Include the full query string in the cache key (or an explicit allow-list of the \
+parameters the resource actually varies on), and reject unmatched parameter names at the edge. \
+What this finding established: a cache answered a never-requested URL from an existing entry with \
+identical bytes, so the key is narrower than the URL. What it did not test: no content was ever \
+written into the cache, so no claim is made that the entry can be poisoned — only that its key \
+would let one stick across different URLs.",
         ),
         FRAMING_CODE => (
             "Response is ambiguously framed (framing-level blind spot)",

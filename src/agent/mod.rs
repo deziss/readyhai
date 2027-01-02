@@ -62,7 +62,10 @@ pub use discover::{crawl_and_discover_routes, detect_target_tech, discover_route
 #[allow(unused_imports)]
 pub use exec::{Credentials, ExecOptions, execute_cases, execute_cases_with};
 #[allow(unused_imports)]
-pub use oracle::{OracleCheck, OracleOutcome, Severity, Verdict};
+pub use oracle::{
+    CacheHit, KeyScope, KeyScopeProbe, OracleCheck, OracleOutcome, Severity, Verdict,
+    interpret_headers, key_scope_verdict, shared_storage_permitted,
+};
 #[allow(unused_imports)]
 pub use pipeline::{
     LlmMode, RunOptions, run_agentic_loop, run_agentic_loop_with, run_discovery_scan,

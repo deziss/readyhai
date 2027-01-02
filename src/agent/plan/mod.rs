@@ -258,6 +258,12 @@ pub fn plan_cases_remembered_with_whitebox(
         notes.push(super::attacks::ghostcat::plan_note(
             super::attacks::ghostcat::hinted(d, instructions),
         ));
+        // The cache key differential rides the ordinary transport like defaultsecret, so its plan
+        // note matters for a different reason than ghostcat's: without it, the words this class
+        // can and cannot emit are only discoverable in the report. The disclosure pins the claim
+        // size (precondition, never poisoning) at plan time, which is where doctrine says a
+        // detector must commit to what it will and won't say. See `attacks::cachekey`.
+        notes.push(super::attacks::cachekey::plan_note());
         if let Some(wb) = whitebox {
             cases.extend(super::whitebox::plan_whitebox_cases_noting(
                 wb, creds, depth, &mut notes,

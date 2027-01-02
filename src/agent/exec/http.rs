@@ -430,6 +430,13 @@ pub(crate) fn exec_http(
                     severity: None,
                     detail: w.what,
                 });
+                // `attempts` was built from the pre-demotion verdicts, before this branch ran.
+                // serialising it untouched put `"verdict": "PASS"` for attempt 1 in the same
+                // artifact as an INCONCLUSIVE status and a rewritten oracle — a third answer.
+                // The label comes from the demoted outcome, so the three can never drift again.
+                if let Some(first) = res.attempts.first_mut() {
+                    first.verdict = outcome.verdict.label().to_string();
+                }
             }
         } else {
             res.status = "BLOCKED".into();

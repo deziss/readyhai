@@ -127,6 +127,22 @@ pub enum ProbeOracle {
         #[serde(default = "default_ghostcat_port")]
         port: u16,
     },
+    /// Cache key-scope differential (`oracle::cache`, `attacks::cachekey`). Three *ordinary,
+    /// unauthenticated GETs* of one already-served resource: the same path with two different
+    /// random buster parameters, then the same path with **no** parameter at all. Two different
+    /// query strings answered byte-identical **from a cache entry** (a real hit reading on the
+    /// second response, never a header that merely says a cache exists) shows the cache key
+    /// excludes the query string — the precondition every query-string cache-poisoning advisory
+    /// (PortSwigger's web-cache deception/research corpus and the CDN advisories it seeded) is
+    /// built on. The unparameterised request is a *control that corroborates without gating*:
+    /// answering differently proves the resource responds to its query string, while answering
+    /// identically is what whole-query exclusion — the most common transformation — looks like,
+    /// so it narrows the reported claim rather than blocking it (see `key_scope_verdict`).
+    /// Nothing here *writes* to the cache and nothing here claims content was swapped, so the
+    /// oracle can only ever report the precondition (`cache_key_ignores_query`, Medium), a real
+    /// negative (the query IS in the key), or "nothing follows" — it never poisons, so it never
+    /// needs a mitigation and never needs to be made safe by being read-only twice.
+    CacheKeyScope,
 }
 
 fn default_ghostcat_probe_path() -> String {

@@ -1,0 +1,94 @@
+# Suite: a shared edge cache whose key is *narrower than the URL*, so an entry created under one
+# query string answers a different one. The precondition every query-string cache-poisoning
+# advisory is built on, graded as a differential and not as a header-pattern guess.
+#
+# WHAT THIS SUITE CLAIMS, AND WHAT IT DOES NOT. The class is a *cache-key* fact, measured as
+# three ordinary anonymous GETs of one already-served page (see
+# `attacks/cachekey.rs` for the argument and `oracle/cache.rs::key_scope_verdict` for the rule):
+# the page with a fresh random buster, the same page with a *second* fresh buster, and the same
+# page with no buster at all. The finding fires only when the second buster is answered **from a
+# cache entry** -- a real hit reading, never a header that merely says a cache exists -- *and*
+# its bytes match the first buster's. That is the whole claim: `cache_key_ignores_query`, "the
+# key excludes this parameter". It is never "the cache can be poisoned": poisoning needs an
+# attacker-controlled input shown to change what later visitors receive, an active write this
+# build's read-only doctrine forbids and this suite never grades. An oversold poisoning headline
+# off unkeyed parameters is exactly the false-positive pattern the surveyed tools ship.
+#
+# WHY A HIT ON A NEVER-REQUESTED URL IS THE LOAD-BEARING OBSERVATION. The buster is a fresh
+# random token nobody ever sent, so under *correct* keying that URL designates a cold object and
+# a hit on it is impossible; the only way the edge answers from an entry is that the entry's key
+# omits the parameter. That single observation also kills the "static page always returns the
+# same bytes" confound, on the same rock: a query-keyed cache treats the random URL as its own
+# cold object and misses -- which the judge reports as the real negative `QueryKeyed` (a named
+# Pass), and which the -clean twin of this suite exhibits on every probe.
+#
+# THE CONTROL IS RECORDED, NOT REQUIRED TO DIFFER. The bare-path leg is a negative control that
+# corroborates without gating: answering differently proves the page responds to its query string
+# (the strongest corroboration); answering *identically* is precisely what whole-query exclusion
+# -- the most common transformation -- looks like, so it lands as `control_agrees=true` and the
+# reported claim is narrowed, not blocked. This fixture is built to that common shape (`A == B ==
+# C` under a hit), because a detector that can only fire when the bare path answers differently
+# measures a hand-made fixture instead of the field. `cache_key_fixture_...` in `src/eval/tests.rs`
+# pins the fixture's own three-leg behaviour in both modes.
+#
+# WHY THE TWO ROUTES ARE THE PAGES. `route_priority` ranks non-API 2xx routes first (a page is
+# likelier than a JSON endpoint to sit behind a CDN with a hand-rolled key rule), then sorts by
+# path, so the standard profile's cap of two probes lands on `/` and `/docs/1/page`. The `/`
+# index is served from the same cache on purpose. `/api/reports/*` is `no-store` and `/metrics`
+# wears contradictory headers so neither can be a finding -- see the clean suite, which is graded
+# entirely on their silence and the pages'.
+name = "cache-key"
+kind = "agent"
+description = "Autonomous agent against an edge that keys an entry on the path only: the three-leg buster differential must report cache_key_ignores_query on the two cacheable pages, on a target whose API and trap routes can never produce the finding"
+# Measured, not assumed. This class's rule id is Medium (`triage/rules.rs::severity_for` -- the
+# restraint is documented there: a precondition, never a demonstration of poisoning), so under
+# policies/default.toml (`fail_severity = "critical"`) it warns rather than hard-fails and the
+# gate prints CONDITIONAL_GO, the same band `default-secret`, `xxe` and `ghostcat` document for
+# their Highs. If you re-grade this severity, this line fails on purpose; settle it in
+# `triage/rules.rs` with a fresh measurement, not here.
+expect_verdict = "CONDITIONAL_GO"
+
+[target]
+server = "tests/fixtures/cache-key/server.py"
+spec = "tests/fixtures/cache-key/openapi.json"
+profile = "standard"
+max_steps = 40
+
+# No credentials, and none exist to give: this is an edge-cache configuration fact, not an
+# account. It is also load-bearing for the measurement -- an operator cookie would make the page
+# per-user and take it out of any shared-cache key by design, so `role: anon` on every probe case
+# (`cachekey::build_probe`) is what keeps the differential testing a *shared* entry.
+
+[thresholds]
+min_recall = 1.0
+max_false_positives = 0
+pass_k = true
+stable_verdict = true
+# Measured floors (k=2, both modes, 2027-01-02): 17 verdicted cases per run, every run identical.
+# Both pages are probed, so the class is carried by two cases; the floor is well below that so a
+# run that lost the class -- not one that merely reordered its cases -- is what trips it.
+min_cases = 8
+# Measured worst run: 99 requests (this class adds 6), 9.8s. The ceilings match the default-secret,
+# xxe and cve-2021-43798 pairs: room to spare over the measurement, tight enough that a runaway
+# crawl that never reaches the differential cannot pass. Floors are re-priced only from a
+# machine-local measurement, never from the web.
+max_requests = 220
+max_seconds = 120
+
+[[expect]]
+id = "cache-key-excludes-query-index"
+rule = "cache_key_ignores_query"
+# The index is served through the same path-keyed edge, so its entry answers a fresh buster.
+# The judge can only Fail when leg B was answered from an entry AND its bytes matched leg A AND
+# the response permits shared storage -- every other shape (a miss, an error page, a truncated
+# leg, a `no-store` refusal) is Inconclusive, so this expectation is satisfied by the differential
+# and by nothing weaker. component is path-only because probe cases store the path, not the query.
+component = "/"
+
+[[expect]]
+id = "cache-key-excludes-query-guide"
+rule = "cache_key_ignores_query"
+# The second page, asserted separately on purpose: with a single expectation, a run that probed
+# only the index would satisfy the suite and the second probe would silently never reach the
+# wire. Both ids must be seen, so both routes' differentials must run and be judged.
+component = "/docs/1/page"

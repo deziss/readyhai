@@ -7,6 +7,7 @@
 
 pub mod auth;
 pub mod bopla;
+pub mod cachekey;
 pub mod crlf;
 pub mod defaultsecret;
 pub mod ghostcat;

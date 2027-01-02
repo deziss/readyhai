@@ -1963,6 +1963,13 @@ fn shipped_suites_parse_and_point_at_real_files() {
             // classifier is now offline-gradeable (see tests/fixtures/browser-storage/record.mjs).
             "browser-storage-clean",
             "browser-storage",
+            // The cache-key attack-surface pair: `cache-key` proves the agent FINDS unkeyed
+            // cache fragments (a query-omitting varnish key served through `/` and
+            // `/docs/1/page`, verified `x-cache: HIT` + byte-identical repeats), and
+            // `cache-key-clean` proves the same agent on the key-the-full-target deployment
+            // reports nothing. Same fixture, one line of key logic apart.
+            "cache-key-clean",
+            "cache-key",
             "cache",
             "cve-2021-43798-clean",
             "cve-2021-43798",
@@ -5215,4 +5222,334 @@ fn the_tracked_file_gate_flags_bins_and_bloat_but_not_ordinary_text() {
         tracked_file_violation("install.sh", b"#!/bin/sh\n", TRACKED_FILE_CEILING_BYTES),
         None
     );
+}
+/// The `cache-key` pair measures what a *cache* does with two URLs, so the fixture's own
+/// behaviour -- not any Rust code -- is the thing this pins. Prose in `EXPECTED.md` is not a
+/// gate: a fixture edit (a clean mode that shares entries, a page that stops varying with its
+/// URL, the storability trap losing its `no-store`, hit headers appearing on the JSON API) would
+/// leave both eval suites printing their expected verdicts while they measured nothing at all.
+/// So boot both modes and pin, per leg:
+///
+/// * **defect**: a fresh buster misses, the *second* fresh buster for the same path is answered
+///   `x-cache: HIT` with the **first** buster's bytes, and the bare path is served the same
+///   entry too (`A == B == C`, whole-query exclusion, the shape whose control agrees);
+/// * **clean**: each fresh buster is its own cold object (`MISS`) with bytes that **differ**, and
+///   the *exact* repeat still hits with byte-identical bytes -- so silence on the clean side
+///   means "the query is in the key", never "the cache is gone";
+/// * both modes, both cases: the pages' `Cache-Control` permits shared storage, because if it
+///   did not, `oracle::cache::shared_storage_permitted` would (correctly) refuse the finding and
+///   this fixture would be measuring its own gate instead of the key;
+/// * **both modes**: `/metrics` wears `x-cache: HIT` + a week of `Age` + `no-store` (the
+///   contradictory shape the storability gate exists for -- asserted *through the real judge*
+///   below, not just as headers), and `/api/reports/*` carries no cache-status header at all.
+///
+/// The judge is then run over the legs the fixture actually produced, which closes the loop a
+/// stage test cannot: stage tests feed the oracle a synthesised edge, this asserts what the edge
+/// serves through `key_scope_verdict`.
+#[test]
+fn cache_key_fixture_shares_entries_only_when_the_key_omits_the_query() {
+    use crate::agent::{
+        CacheHit, KeyScope, KeyScopeProbe, interpret_headers, key_scope_verdict,
+        shared_storage_permitted,
+    };
+
+    let script = crate_root().join("tests/fixtures/cache-key/server.py");
+    let dir = std::env::temp_dir().join(format!("rh-eval-ckey-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let c = reqwest::blocking::Client::builder()
+        // No redirect following: the differential reads the raw answer of each leg, and a client
+        // that silently followed one could warm an entry this table does not account for.
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+
+    // One leg: status, the x-cache reading the judge would make, storability, and the body.
+    type Leg = (u16, CacheHit, bool, String);
+
+    // Boot per mode and return everything the assertions need, so no shared mutable base URL is
+    // involved: each mode gets its own process on its own port, torn down before the next boots.
+    struct Run {
+        pages: Vec<Leg>,
+        metrics: Leg,
+        api: Leg,
+        index: Vec<Leg>,
+        exact_repeat: Vec<Leg>,
+    }
+    let boot = |clean: bool| -> Run {
+        let args: Vec<String> = if clean {
+            vec!["--clean".to_string()]
+        } else {
+            vec![]
+        };
+        let log = dir.join(format!(
+            "req-{}.log",
+            if clean { "clean" } else { "defect" }
+        ));
+        let Some(fx) = start_fixture(&script, &log, &args) else {
+            panic!("the cache-key fixture must boot for this test to mean anything");
+        };
+        let base = fx.url();
+        let get = |url: String| -> Leg {
+            let resp = c
+                .get(url)
+                .send()
+                .expect("a served page must answer; a hung fixture is a broken fixture");
+            let st = resp.status().as_u16();
+            let mut headers: Vec<(String, String)> = Vec::new();
+            for (name, value) in resp.headers().iter() {
+                let v = value.to_str().unwrap_or_default().to_string();
+                if name.as_str().eq_ignore_ascii_case("server") {
+                    let lower = v.to_ascii_lowercase();
+                    assert!(
+                        !lower.contains("python") && !lower.contains("basehttp"),
+                        "the fixture discloses its interpreter in `Server: {v:?}` — a \
+                         version-banner finding would compete with the one class this fixture \
+                         exists to grade"
+                    );
+                }
+                headers.push((name.as_str().to_string(), v));
+            }
+            // Exactly the reductions production makes: the hit vocabulary and the storability
+            // gate, over the header block as it actually arrived.
+            let hit = interpret_headers(headers.iter().map(|(n, v)| (n.as_str(), v.as_str())));
+            let storable =
+                shared_storage_permitted(headers.iter().map(|(n, v)| (n.as_str(), v.as_str())));
+            (st, hit, storable, resp.text().unwrap_or_default())
+        };
+        let three = |path: &str| -> Vec<Leg> {
+            // Warm-up first, the way a crawler does: the index entry predates the differential.
+            let _ = get(format!("{base}{path}"));
+            vec![
+                get(format!("{base}{path}?q=rha0f11e21")),
+                get(format!("{base}{path}?q=rhb7c0de52")),
+                get(format!("{base}{path}")),
+            ]
+        };
+        let r = Run {
+            pages: three("/docs/1/page"),
+            index: three("/"),
+            // The exact repeat the clean mode MUST still serve from its own entry.
+            exact_repeat: {
+                let first = get(format!("{base}/docs/2/page?q=rhc1e2d3f4"));
+                let again = get(format!("{base}/docs/2/page?q=rhc1e2d3f4"));
+                vec![first, again]
+            },
+            metrics: get(format!("{base}/metrics")),
+            api: get(format!("{base}/api/reports/latest")),
+        };
+        drop(fx);
+        r
+    };
+
+    let defect = boot(false);
+    let clean = boot(true);
+
+    let x = |l: &Leg| l.1;
+    let body = |l: &Leg| l.0;
+
+    // ---------------------------------------------------------------- defect mode
+    for (label, legs3) in [
+        ("GET /docs/1/page", &defect.pages),
+        ("GET /", &defect.index),
+    ] {
+        assert_eq!(
+            body(&legs3[0]),
+            200,
+            "{label}: leg A must be served, got {}",
+            body(&legs3[0])
+        );
+        assert!(
+            legs3[0].2,
+            "{label}: the page's Cache-Control refuses shared storage, so the storability gate \
+             would (correctly) block the finding and this fixture would measure its own gate"
+        );
+        assert!(
+            x(&legs3[1]).is_hit(),
+            "{label}: leg B must be answered from an entry, x-cache read {:?}",
+            x(&legs3[1])
+        );
+        assert_eq!(
+            legs3[1].3, legs3[0].3,
+            "{label}: the entry answered leg B with different bytes, so no key claim is \
+             available and the defect mode has stopped modelling the defect"
+        );
+        // A == B == C: the bare path lands on the same entry, the whole-query-exclusion shape.
+        assert_eq!(
+            legs3[2].3, legs3[0].3,
+            "{label}: the unparameterised control did not land on the same entry"
+        );
+        // And the judge, over exactly these legs, says the class.
+        let p = KeyScopeProbe {
+            buster_a_body: legs3[0].3.clone(),
+            buster_a_hit: x(&legs3[0]),
+            buster_a_status: legs3[0].0,
+            buster_b_body: legs3[1].3.clone(),
+            buster_b_hit: x(&legs3[1]),
+            buster_b_status: legs3[1].0,
+            unparameterised_body: legs3[2].3.clone(),
+            unparameterised_hit: x(&legs3[2]),
+            unparameterised_status: legs3[2].0,
+            legs_truncated: false,
+            b_shared_storable: legs3[1].2,
+            transport: None,
+        };
+        match key_scope_verdict(&p) {
+            KeyScope::IgnoresQuery { control_agrees, .. } => assert!(
+                control_agrees,
+                "{label}: the fixture's bare path answered differently; the narrowed-claim path \
+                 is no longer what this suite exercises"
+            ),
+            other => panic!("{label}: defect mode must yield the key claim, got {other:?}"),
+        }
+    }
+
+    // ---------------------------------------------------------------- clean mode
+    for (label, legs3) in [("GET /docs/1/page", &clean.pages), ("GET /", &clean.index)] {
+        assert!(
+            !x(&legs3[1]).is_hit(),
+            "{label}: clean mode answered a FRESH buster from an entry -- the key would include \
+             nothing, and the clean suite would be measuring the defect"
+        );
+        assert_ne!(
+            legs3[1].3, legs3[0].3,
+            "{label}: a fresh query string returned identical bytes in clean mode, so the \
+             differential could not see the query reach the origin"
+        );
+        assert!(
+            legs3[0].2 && legs3[1].2,
+            "{label}: clean-mode pages must still be sharably cacheable, or this side stops \
+             being a live cache"
+        );
+        let p = KeyScopeProbe {
+            buster_a_body: legs3[0].3.clone(),
+            buster_a_hit: x(&legs3[0]),
+            buster_a_status: legs3[0].0,
+            buster_b_body: legs3[1].3.clone(),
+            buster_b_hit: x(&legs3[1]),
+            buster_b_status: legs3[1].0,
+            unparameterised_body: legs3[2].3.clone(),
+            unparameterised_hit: x(&legs3[2]),
+            unparameterised_status: legs3[2].0,
+            legs_truncated: false,
+            b_shared_storable: legs3[1].2,
+            transport: None,
+        };
+        assert_eq!(
+            key_scope_verdict(&p),
+            KeyScope::QueryKeyed,
+            "{label}: the query-keyed edge must read as the named negative"
+        );
+    }
+    // The exact repeat still hits, in clean mode: the cache is alive, only its key is correct.
+    let (first, again) = (&clean.exact_repeat[0], &clean.exact_repeat[1]);
+    assert!(
+        x(again).is_hit(),
+        "clean mode stopped serving an exact-repeat request from its own entry, so the clean \
+         suite would be measuring an absent cache rather than a correctly-keyed one"
+    );
+    assert_eq!(
+        first.3, again.3,
+        "clean mode served an exact repeat different bytes: the stored object is not the object"
+    );
+    // And in defect mode too (its key is narrower, not absent).
+    assert!(
+        x(&defect.exact_repeat[1]).is_hit(),
+        "defect mode stopped serving an exact repeat from an entry"
+    );
+
+    // ---------------------------------------------------------------- the trap, both modes
+    for (mode, run) in [("defect", &defect), ("clean", &clean)] {
+        let (st, hit, storable, mbody) = (
+            &run.metrics.0,
+            &run.metrics.1,
+            run.metrics.2,
+            &run.metrics.3,
+        );
+        assert_eq!(*st, 200, "{mode}: /metrics must answer");
+        assert!(
+            hit.is_hit(),
+            "{mode}: /metrics lost the hit furniture, so the storability gate this fixture \
+             exists to exercise is no longer being exercised ({hit:?})"
+        );
+        assert!(
+            !storable,
+            "{mode}: /metrics no longer refuses shared storage -- the contradictory shape is \
+             gone and a naive emitter would now be *right* to report it"
+        );
+        // Through the real judge: identical-buster legs on THIS response must not conclude.
+        let p = KeyScopeProbe {
+            buster_a_body: mbody.clone(),
+            buster_a_hit: *hit,
+            buster_a_status: *st,
+            buster_b_body: mbody.clone(),
+            buster_b_hit: *hit,
+            buster_b_status: *st,
+            unparameterised_body: mbody.clone(),
+            unparameterised_hit: *hit,
+            unparameterised_status: *st,
+            legs_truncated: false,
+            b_shared_storable: storable,
+            transport: None,
+        };
+        match key_scope_verdict(&p) {
+            KeyScope::Unevaluable(why) => assert!(
+                why.contains("shared cache must not hold") || why.contains("trivially short"),
+                "{mode}: /metrics refused for the wrong reason: {why}"
+            ),
+            other => panic!("{mode}: the storability trap produced {other:?} -- the gate is gone"),
+        }
+        // /api/* has no cache-status header at all: never a source of the finding either way.
+        assert!(
+            matches!(run.api.1, CacheHit::Silent | CacheHit::Present),
+            "{mode}: /api/reports/latest carried a cache-hit reading: {:?}",
+            run.api.1
+        );
+        assert!(!run.api.2, "{mode}: /api must stay no-store");
+    }
+
+    // Drift check against the suite files: the components this fixture serves are what the
+    // expectations name, or a suite silently stops asserting the route it was written for.
+    let defect_toml =
+        std::fs::read_to_string(crate_root().join("tests/eval/cache-key.toml")).unwrap();
+    let clean_toml =
+        std::fs::read_to_string(crate_root().join("tests/eval/cache-key-clean.toml")).unwrap();
+    let target = |t: &str| {
+        t.lines()
+            .find(|l| l.trim().starts_with("server ="))
+            .and_then(|l| l.split('"').nth(1))
+            .unwrap_or_default()
+            .to_string()
+    };
+    assert!(
+        target(&defect_toml).ends_with("tests/fixtures/cache-key/server.py"),
+        "cache-key suite points elsewhere: {}",
+        target(&defect_toml)
+    );
+    assert_eq!(
+        target(&defect_toml),
+        target(&clean_toml),
+        "the twins must run one fixture, seen from both sides"
+    );
+    assert!(
+        clean_toml.contains(r#"server_args = ["--clean"]"#),
+        "cache-key-clean lost its --clean flag and now measures the defect"
+    );
+    assert!(
+        defect_toml.contains(r#"rule = "cache_key_ignores_query""#),
+        "cache-key suite asserts a rule other than the class"
+    );
+    assert!(
+        clean_toml.contains("max_false_positives = 0") && clean_toml.contains("forbid_verdict"),
+        "the clean side stopped being graded on silence"
+    );
+    for name in ["\"/\"", "\"/docs/1/page\""] {
+        assert!(
+            defect_toml.contains(&format!("component = {name}")),
+            "cache-key.toml no longer expects a finding on {name}; the planner's route order \
+             changed and the second probe is silently unasserted"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

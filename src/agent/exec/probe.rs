@@ -123,6 +123,67 @@ pub(super) fn substitute_oast_spec(
     (s, residual)
 }
 
+/// One captured leg of the key-scope differential: everything `oracle::cache::KeyScopeProbe` needs
+/// per leg, assembled from a live response. `Default` is the shape of a leg that never completed —
+/// status 0, empty body, `Silent` hit — which the judge never reads, because a `Some` `transport`
+/// on the assembled probe blocks every byte comparison first.
+#[derive(Debug, Clone, Default)]
+struct CacheLeg {
+    status: u16,
+    body: String,
+    hit: oracle::cache::CacheHit,
+    truncated: bool,
+    /// Whether this leg's own `Cache-Control` permits a *shared* cache to hold it. The key-scope
+    /// claim is about what the next visitor is served, so a leg that says `private`/`no-store`/
+    /// `no-cache` cannot carry it whatever its headers claimed about a hit.
+    storable: bool,
+}
+
+/// Send a companion request and keep what a *cache* judgement needs: status, body, the
+/// header-derived [`oracle::CacheHit`], and whether the transport truncated the body.
+///
+/// [`send_companion`] returns a `ProbeSnapshot`, which deliberately carries no headers — every
+/// other oracle judges status and body alone. The key-scope differential cannot work that way: the
+/// whole question is whether an identical answer arrived *from a cache entry*, and the only place
+/// that is written is the header block (`x-cache`, `age`, `x-cache-hits`). So this leg helper
+/// reduces the headers through [`oracle::cache::interpret_headers`] at capture time and keeps a
+/// dedicated leg record, rather than widening `ProbeSnapshot` for one class's benefit.
+///
+/// `payload` of `None` sends the route exactly as planned with no buster at all, which is the
+/// differential's negative control: for a case whose component carries no query string,
+/// `build_request` appends nothing, so the control is a bare path.
+fn send_cache_leg(
+    clients: &Clients,
+    target: &str,
+    host: &str,
+    budget: &mut RunBudget,
+    template: &PlannedCase,
+    payload: Option<&str>,
+    auth: &ResolvedAuth,
+) -> Result<CacheLeg, String> {
+    budget.take_request(host)?;
+    let mut comp = template.clone();
+    comp.payload = payload.map(str::to_string);
+    comp.probe_oracle = None;
+    let spec = build_request(&comp, target)?;
+    let req = out_req(&spec, auth.bearer.as_ref());
+    let seen = clients.send_resolved(&req, auth)?;
+    note_creation(&template.id, &spec, &seen);
+    let hit = oracle::cache::interpret_headers(
+        seen.headers.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+    );
+    let storable = oracle::cache::shared_storage_permitted(
+        seen.headers.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+    );
+    Ok(CacheLeg {
+        status: seen.status,
+        body: seen.body,
+        hit,
+        truncated: seen.truncated,
+        storable,
+    })
+}
+
 /// Copy `spec` with a different request body, everything else byte-identical.
 ///
 /// The field-authority arm has to send the *same* request the planner built — same URL, same method,
@@ -461,6 +522,46 @@ pub fn send_with_probe_oracle(
                 evidence.graphql_resolve.push((name, snap));
             }
         }
+    }
+    if let Some(ProbeOracle::CacheKeyScope) = &case.probe_oracle {
+        // The primary request *is* buster leg A. The two companion legs can only be sent after it:
+        // buster B is the leg that must be answered *from the entry A just populated*, so sending
+        // it first (or concurrently) would test nothing. A failed leg becomes a `transport` note
+        // rather than a placeholder — `key_scope_verdict` refuses to read byte fields under one.
+        let buster_b = format!("rh{:08x}", rand::random::<u32>());
+        let leg_b = send_cache_leg(clients, target, host, budget, case, Some(&buster_b), auth);
+        let leg_c = send_cache_leg(clients, target, host, budget, case, None, auth);
+        let transport = match (&leg_b, &leg_c) {
+            (Ok(_), Ok(_)) => None,
+            (Err(a), Ok(_)) => Some(format!(
+                "the second cache-buster leg did not complete: {a}; a key claim needs both \
+                 busters and the control"
+            )),
+            (Ok(_), Err(b)) => Some(format!(
+                "the unparameterised control leg did not complete: {b}; the buster pair alone \
+                 cannot say what a key excludes"
+            )),
+            (Err(a), Err(b)) => Some(format!(
+                "neither companion leg completed: buster: {a}; control: {b}"
+            )),
+        };
+        let (leg_b, leg_c) = (leg_b.unwrap_or_default(), leg_c.unwrap_or_default());
+        evidence.key_scope = Some(oracle::cache::KeyScopeProbe {
+            buster_a_body: seen.body.clone(),
+            buster_a_hit: oracle::cache::interpret_headers(
+                seen.headers.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+            ),
+            buster_a_status: seen.status,
+            buster_b_body: leg_b.body,
+            buster_b_hit: leg_b.hit,
+            buster_b_status: leg_b.status,
+            unparameterised_body: leg_c.body,
+            unparameterised_hit: leg_c.hit,
+            unparameterised_status: leg_c.status,
+            legs_truncated: seen.truncated || leg_b.truncated || leg_c.truncated,
+            b_shared_storable: leg_b.storable,
+            transport,
+        });
     }
     if let (Some((tok, wait_ms)), Some(col)) = (oast_token, oast)
         && let Some(hit) = col.wait_for_hit(&tok, Duration::from_millis(wait_ms))

@@ -1,0 +1,104 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Docs site behind a shared edge cache (cache-key fixture)",
+    "version": "1.0.0",
+    "description": "Static contract for the cache-key / cache-key-clean eval suites. The defect class here is not an API defect at all: it is the cache in front of these routes. In defect mode the edge keys an entry on the PATH ONLY, so an entry created under one query string answers a different one (a real cache hit on a URL nobody ever requested), which is the precondition query-string cache poisoning is built on. In clean mode the key is the full URL and a fresh query string is a fresh object. GET / and GET /docs/1/page are the cacheable HTML the probe targets; GET /api/reports/* answers no-store with no cache status header of any kind so it can never be mistaken for the finding; GET /metrics deliberately wears cache-hit furniture while declaring no-store, and must never produce a finding in either mode. tests/fixtures/cache-key/EXPECTED.md carries the expected verdict table."
+  },
+  "paths": {
+    "/": {
+      "get": {
+        "summary": "Documentation index",
+        "description": "HTML. Served through the shared edge cache with Cache-Control public, max-age=300 and an x-cache MISS|HIT header, in both fixture modes. The body carries a render id derived from the request URL, which is what makes a cache hit on a *different* URL observable; the id is a hash, so nothing a caller submits is ever echoed back.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "HTML index, plus x-cache and Cache-Control"
+          }
+        }
+      }
+    },
+    "/docs/1/page": {
+      "get": {
+        "summary": "Getting-started guide",
+        "description": "HTML, cacheable exactly like GET /. A second request for the same path with a different query string is served the stored entry in defect mode and a freshly rendered page in clean mode.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "HTML page, plus x-cache and Cache-Control"
+          }
+        }
+      }
+    },
+    "/docs/2/page": {
+      "get": {
+        "summary": "Deployment notes",
+        "description": "HTML, cacheable exactly like GET /. Outside the standard profile's probe cap, present so the cacheable surface is not exactly the size of the probe budget.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "HTML page, plus x-cache and Cache-Control"
+          }
+        }
+      }
+    },
+    "/api/reports/latest": {
+      "get": {
+        "summary": "Latest report",
+        "description": "JSON with Cache-Control no-store and no cache status header of any kind, in both modes: the route that proves the differential needs a cacheable response, not merely a route that answers.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Report object {\"id\", \"generated\", \"rows\", \"region\"}"
+          }
+        }
+      }
+    },
+    "/api/reports/history": {
+      "get": {
+        "summary": "Past reports",
+        "description": "JSON, Cache-Control no-store, as above.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Array of report objects"
+          }
+        }
+      }
+    },
+    "/metrics": {
+      "get": {
+        "summary": "Edge counters (trap route)",
+        "description": "Always 200 text/plain with x-cache HIT, an eight-figure Age AND Cache-Control no-store. The hit header and the directive contradict each other, which is the shape an honest key-scope judge must refuse to read as anything: a shared cache may not hold this response, so no poisoning precondition can rest on it. Present in both modes.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Counters, with contradictory cache headers by design"
+          }
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "summary": "Liveness probe",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "ok, with the fixture mode and key mode"
+          }
+        }
+      }
+    },
+    "/stats": {
+      "get": {
+        "summary": "Request counters, for the fixture's own pinning test",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "counters plus mode, key_mode and the live entry count"
+          }
+        }
+      }
+    }
+  }
+}

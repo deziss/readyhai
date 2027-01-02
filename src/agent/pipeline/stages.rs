@@ -1158,6 +1158,55 @@ pub(crate) fn agent_stages(
         );
         rep.notes.push(gout.note);
     }
+    // Cache key-scope differential: three ordinary anonymous GETs (two fresh buster params + the
+    // bare path) on each eligible served route, judged by oracle/cache.rs. Like defaultsecret it
+    // synthesizes its cases at execution time (a three-leg differential needs coordinated
+    // companions, which only the transport can send) and splices rows into the plan positionally;
+    // unlike ghostcat it never needs a hint, because the requests are plain GETs the ordinary
+    // egress gate already covers.
+    if !req.dry_run && depth != Depth::Quick && !budget.is_cancelled() && !all_non_probe_walled {
+        let kout = super::super::attacks::cachekey::run_cache_key_probes(
+            &req.target,
+            &disc,
+            depth,
+            run_scope.as_ref(),
+            &exec_opts,
+            &mut budget,
+        );
+        if !kout.results.is_empty() {
+            let first_new_id = plan
+                .cases
+                .len()
+                .max(rep.planned_cases.len() - dropped.len())
+                + 1;
+            let mut kout_results = kout.results;
+            for (i, mut case) in kout.cases.into_iter().enumerate() {
+                let id = format!("TC-{:03}", first_new_id + i);
+                case.id.clone_from(&id);
+                kout_results[i].case_id.clone_from(&id);
+                plan.cases.push(case.clone());
+                rep.planned_cases.push(case);
+            }
+            executed.extend(kout_results);
+            if let Some(a) = rep.agents.as_mut() {
+                super::super::lead::recount(a, &executed, &[]);
+            }
+        }
+        rep.stage_sources
+            .insert("cache_key".into(), "deterministic".into());
+        log(
+            &mut rep.steps,
+            "CacheKey",
+            "Cache key-scope differential (GET-only)",
+            &format!(
+                "{} of {} planned probe(s) ran the three-leg key differential",
+                kout.carried, kout.planned
+            ),
+            "completed",
+            Some("deterministic"),
+        );
+        rep.notes.push(kout.note);
+    }
     let drop_reason = format!(
         "dropped: the plan was truncated to {} case(s) by {limit_why}; not sent",
         limit.unwrap_or(0)

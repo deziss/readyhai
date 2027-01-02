@@ -495,6 +495,103 @@ pub(crate) fn probe_oracle_checks(
         ProbeOracle::GhostcatDifferential { probe_path, .. } => {
             ghostcat_check(case, o, probe_path, checks);
         }
+        ProbeOracle::CacheKeyScope => {
+            cache_key_scope_check(case, o, checks);
+        }
+    }
+}
+
+/// Judge the cache key-scope differential.
+///
+/// The claim this can honestly make is a **precondition**, never a poisoning: "this cache's key
+/// excludes the query string", proved by a cache HIT that answered a URL nobody ever requested with
+/// the same bytes as an earlier different URL. That is the fact every query-string cache-poisoning
+/// advisory is built on, and it is strictly weaker than "content can be swapped", which needs an
+/// attacker-controlled input shown to change the served bytes — a different experiment this module
+/// deliberately does not run (sending poison is how a detector becomes an incident).
+///
+/// `control_agrees` narrows the wording, exactly as `oracle::cache::key_scope_verdict` documents:
+/// when the bare path answered with *different* bytes the resource is known to respond to its query
+/// string, so the identical buster pair is unambiguously a caching artefact; when the bare path
+/// answered with the *same* bytes, all three shared one entry — which is what whole-query exclusion
+/// looks like, and also what an origin that ignores unknown parameters looks like for a static body.
+/// Both are reported at Medium (the key is demonstrably narrower than the URL), but only the first
+/// says "the resource varies with its query string", and neither ever says "poisoned".
+fn cache_key_scope_check(case: &PlannedCase, o: &Observation, checks: &mut Vec<OracleCheck>) {
+    use crate::agent::oracle::cache::{CACHE_KEY_IGNORES_QUERY_CODE, KeyScope, key_scope_verdict};
+
+    let path = case.component.split(['?', '#']).next().unwrap_or("");
+    let Some(ev) = o.probe else {
+        checks.push(chk(
+            CACHE_KEY_IGNORES_QUERY_CODE,
+            Verdict::Inconclusive,
+            None,
+            "the key-scope differential recorded no legs at all, so this route's cache key was not \
+             measured; that is not a clean result",
+        ));
+        return;
+    };
+    let Some(probe) = &ev.key_scope else {
+        checks.push(chk(
+            CACHE_KEY_IGNORES_QUERY_CODE,
+            Verdict::Inconclusive,
+            None,
+            "the key-scope differential did not complete on {path}: the legs that answered are not \
+             enough to make a key claim, and an unfinished probe refutes nothing",
+        ));
+        return;
+    };
+    match key_scope_verdict(probe) {
+        KeyScope::IgnoresQuery {
+            bytes,
+            hit_evidence,
+            control_agrees,
+        } => {
+            let corroboration = if control_agrees {
+                "The unparameterised request received the same bytes, which is what whole-query \
+                 exclusion (the most common key transformation) looks like — all three URLs share \
+                 one path-only entry. It is also consistent with an origin that ignores unknown \
+                 parameters for a static body, so this finding claims the key excludes the \
+                 parameter, and nothing more."
+            } else {
+                "The unparameterised request received different bytes, so the resource \
+                 demonstrably responds to its query string and the identical buster pair is a \
+                 caching artefact rather than an origin that never varies."
+            };
+            checks.push(chk(
+                CACHE_KEY_IGNORES_QUERY_CODE,
+                Verdict::Fail,
+                Some(severity_for(CACHE_KEY_IGNORES_QUERY_CODE, Technique::Authz)),
+                format!(
+                    "{path} answered two different query strings with byte-identical {bytes}-byte \
+                     bodies, and the second arrived from a cache entry (`{hit_evidence}`). The \
+                     second buster was a freshly generated value no visitor had ever requested, so \
+                     under correct keying its URL designates a cold object that cannot be answered \
+                     from an entry — the hit is only possible because the key omits that \
+                     parameter. {corroboration} This is the precondition for query-string cache \
+                     poisoning (web cache poisoning/deception), not a demonstration of it: nothing \
+                     here wrote to the cache and no content was swapped."
+                ),
+            ));
+        }
+        KeyScope::QueryKeyed => checks.push(chk(
+            CACHE_KEY_IGNORES_QUERY_CODE,
+            Verdict::Pass,
+            None,
+            format!(
+                "{path} answered the two cache-busting query strings with different bodies, so \
+                 that part of the query reaches the origin and is part of the cache key: this \
+                 route is not exposed to the query-string key-scope defect"
+            ),
+        )),
+        KeyScope::Unevaluable(why) => {
+            checks.push(chk(
+                CACHE_KEY_IGNORES_QUERY_CODE,
+                Verdict::Inconclusive,
+                None,
+                format!("{path}: {why}"),
+            ));
+        }
     }
 }
 
