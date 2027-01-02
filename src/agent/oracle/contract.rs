@@ -110,14 +110,33 @@ fn same_json(a: &serde_json::Value, b: &serde_json::Value) -> bool {
 
 /// Privileged attributes of the request body that the response echoes back with the same value:
 /// the server bound a client-supplied role/admin flag to the object (mass assignment).
-pub(crate) fn mass_assignment_reflection(o: &Observation) -> Option<String> {
-    let body = o.request_body?;
+/// What a mass-assignment probe's answer can support. Three outcomes, because two of them used
+/// to collapse into one silence: the echo could be *absent* (we read the whole answer), or it
+/// could be *unread* (the answer is JSON by its own content type but the executor cut it before
+/// the JSON ended). Only the first is evidence.
+pub(crate) enum MassAssignment {
+    /// The injected privileged attribute came back in the response: a real finding.
+    Echoed(String),
+    /// Privileged keys were sent to an answer that says it is JSON, but the bytes read do not
+    /// parse AND the executor says it stopped at its read cap — an echo in the unread tail is
+    /// neither seen nor ruled out. Not a finding; not an all-clear either.
+    Unreadable,
+    /// Nothing this case can support a verdict on: no privileged key was sent, the answer cannot
+    /// carry a JSON echo, or the whole answer was read and no privileged key came back.
+    Nothing,
+}
+
+pub(crate) fn mass_assignment_reflection(o: &Observation) -> MassAssignment {
+    use MassAssignment as Ma;
+    let Some(body) = o.request_body else {
+        return Ma::Nothing;
+    };
     if !(200..=299).contains(&o.status) {
-        return None;
+        return Ma::Nothing;
     }
     let sent: Vec<(String, serde_json::Value)> = match json_of(body) {
         Some(serde_json::Value::Object(m)) => m.into_iter().collect(),
-        Some(_) => return None,
+        Some(_) => return Ma::Nothing,
         None => body
             .split('&')
             .filter_map(|kv| kv.split_once('='))
@@ -129,21 +148,35 @@ pub(crate) fn mass_assignment_reflection(o: &Observation) -> Option<String> {
         .filter(|(k, _)| PRIVILEGED_KEYS.contains(&k.to_ascii_lowercase().as_str()))
         .collect();
     if sent.is_empty() {
-        return None;
+        return Ma::Nothing;
     }
-    let resp = json_of(o.body)?;
-    let obj = primary_object(&resp)?;
+    let Some(resp) = json_of(o.body) else {
+        // Installment 31, the last verdict-affecting arm of installment 28's survey that was
+        // recorded rather than built ("silently None on an unparseable body", FN direction).
+        // An answer that SAYS it is JSON, arrived on a body the executor cut at the read cap,
+        // and does not parse is the one shape where "no echo seen" means nothing: the echo
+        // object may simply be past the prefix. Suspicion only — never the finding, never the
+        // all-clear. A non-JSON content type is honestly outside this check's reach, and an
+        // unparseable body the executor read whole is the server's own doing: both stay silent.
+        if o.truncated && o.content_type.to_ascii_lowercase().contains("json") {
+            return Ma::Unreadable;
+        }
+        return Ma::Nothing;
+    };
+    let Some(obj) = primary_object(&resp) else {
+        return Ma::Nothing;
+    };
     for (k, v) in &sent {
         if let Some((_, got)) = obj.iter().find(|(rk, _)| rk.eq_ignore_ascii_case(k))
             && same_json(v, got)
         {
-            return Some(format!(
+            return Ma::Echoed(format!(
                 "the response echoes the injected privileged attribute '{k}' = {} (mass assignment / BOPLA)",
                 crate::llm::untrusted::redact_then_truncate(&v.to_string(), 40)
             ));
         }
     }
-    None
+    Ma::Nothing
 }
 
 /// "a" or "an" for the word that follows ("an injection", "a boundary").

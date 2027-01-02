@@ -188,10 +188,11 @@ pub fn auth_wall_signal(
         // it moves a *status*, not a check". Whether the bounced request ended on the login page
         // or on the app's real page is decided by the form, and on a cap-cut body the form may
         // sit one byte past the prefix. "No form in the first {} B" proves nothing either way,
-        // so this returns NEITHER wall nor no-wall. `redirected: false` is load-bearing: it keeps
-        // the signal out of the BLOCKED path (BLOCKED would itself claim "you are behind a wall",
-        // which is exactly the claim the unread tail forbids). The consumer may only do the
-        // weaker thing — take a PASS's confidence away.
+        // so this returns NEITHER wall nor no-wall. `redirected: false` states the narrow claim
+        // honestly: no login redirect is PROVEN (the consumer today routes on `suspected` alone,
+        // so this field shifts no behaviour — but a future reader of `redirected` as
+        // proven-wall evidence must not be handed a suspicion). Only BLOCKED may assert "you are
+        // behind a wall", and that assertion is exactly what the unread tail forbids.
         if truncated {
             return Some(WallSignal {
                 what: format!(

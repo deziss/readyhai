@@ -25,7 +25,7 @@ inside the limit.
 - `stateful.rs`: Stateful chain and cross-actor verification (`StatefulFacts`, `judge_stateful`).
 - `burst.rs`: Concurrency burst oracles (`BurstFacts`, `BurstResponse`, `judge_burst`, `judge_burst_on_path`).
 - `judge.rs`: Central orchestration engine (`judge(case: &PlannedCase, o: &Observation) -> OracleOutcome`).
-- `tests.rs`: Comprehensive test suite (82 tests in `agent::oracle::tests` as of installment 30, counted by running `cargo test --offline agent::oracle::tests`; recount with that command rather than trusting this number).
+- `tests.rs`: Comprehensive test suite (83 tests in `agent::oracle::tests` as of installment 31, counted by running `cargo test --offline agent::oracle::tests`; recount with that command rather than trusting this number).
 
 ## Public Interfaces
 - `judge(case: &PlannedCase, o: &Observation) -> OracleOutcome`: Main oracle evaluation function.
@@ -33,6 +33,7 @@ inside the limit.
 `framing_defect(status, method, headers) -> Option<FramingDefect>`: pure framing reading of one observed response; `FRAMING_CODE` is its failure code.
 - `judge_burst(f: &BurstFacts) -> OracleOutcome`: Concurrency / race condition invariant verdict.
 - `auth_wall_signal(status, ct, headers, body, chain, truncated) -> Option<WallSignal>`: Auth wall heuristic for login redirect/form discovery. On a cap-cut body after a redirect it can only *suspect* a wall (`WallSignal::suspected`), which withdraws a PASS but never BLOCKS.
+- `mass_assignment_reflection(o: &Observation) -> MassAssignment`: Three-way reading of a mass-assignment probe's answer — `Echoed` (a Fail finding), `Unreadable` (privileged keys sent to a body that claims JSON, does not parse, and was cut at the executor's read cap: an Inconclusive, never an all-clear), `Nothing` (silent: no privileged key sent, non-JSON answer, or the whole answer read clean).
 - `disclosure_signature(...)`, `is_sensitive_path(...)`, `primary_object(...)`, `traversal_signature(...)`: Security primitives.
 
 ## Architectural Rules

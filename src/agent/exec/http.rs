@@ -8,7 +8,7 @@ use super::dispatch::{Ctx, NEXT_STEP_AUTH_WALL, evidence_rel_path};
 use super::probe::{ProbeOutcome, send_with_probe_oracle};
 use crate::agent::budget::RunBudget;
 use crate::agent::oracle::{
-    self, Observation, OracleOutcome, Severity, Technique, Verdict, is_cors_case,
+    self, Observation, OracleCheck, OracleOutcome, Severity, Technique, Verdict, is_cors_case,
 };
 use crate::agent::types::{
     AttemptRecord, BlockReason, CaseExecutionResult, PlannedCase, RedirectHop, SRC_AUTH_WALL,
@@ -303,7 +303,7 @@ pub(crate) fn exec_http(
         "request": {"method": spec.method, "url": spec.url, "curl": curl, "payload": c.payload, "auth": match &spec.auth { Auth::None => "none".to_string(), Auth::Forged => "forged-token".to_string(), Auth::Role(r) => format!("role:{r} (token not recorded)") }, "auth_note": auth.note},
     });
 
-    let (Some(seen), Some(outcome)) = (first_seen, first_outcome) else {
+    let (Some(seen), Some(mut outcome)) = (first_seen, first_outcome) else {
         let e = first_err.unwrap_or_else(|| "unknown error".into());
         res.status = "BLOCKED".into();
         res.blocked_reason = Some(BlockReason::Transport);
@@ -414,7 +414,23 @@ pub(crate) fn exec_http(
                     w.what
                 ),
             });
-            detail["auth_wall_suspected"] = json!(w.what);
+            detail["auth_wall_suspected"] = json!(w.what.clone());
+            // The stored and serialised oracle must say what the status says. A PASS-with-
+            // warnings enters this branch as WARN; rewriting only `status` left
+            // `detail["oracle"]` and `res.oracle` claiming a confident Pass next to an
+            // INCONCLUSIVE status — and the structured readers (verify severity, exploit
+            // judgements, eval rule attribution, memory buckets) all read the outcome, not
+            // the string. The check named here is the demotion's own record, and it rides
+            // into `res.oracle` with the outcome below.
+            if outcome.verdict == Verdict::Pass {
+                outcome.verdict = Verdict::Inconclusive;
+                outcome.checks.push(OracleCheck {
+                    code: "auth_wall_suspected".into(),
+                    verdict: Verdict::Inconclusive,
+                    severity: None,
+                    detail: w.what,
+                });
+            }
         } else {
             res.status = "BLOCKED".into();
             res.blocked_reason = Some(BlockReason::AuthWall);

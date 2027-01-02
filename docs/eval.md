@@ -1078,8 +1078,11 @@ everything is wrong somewhere." Installment 28 shipped four judge rules that ans
 or "no disclosure" PASS) — and the survey that scoped that installment counted **160 captures /
 474 requests with zero over-cap responses on the three suites the gates could touch (the rest of
 the corpus is bounded instead: the largest served fixture artifact anywhere is a 9 KiB
-`openapi.json`)**. All four arms could be
-deleted and every suite stay green. A guard with no end-to-end coverage is a comment.
+`openapi.json`)**. At *eval* level, all
+four arms could have been deleted and every shipped eval suite stayed green (the unit tests
+`oracle::tests::a_truncated_body_cannot_earn_*` would have reddened `cargo test` — "green" here
+means "green through the graded thresholds", which is the layer a suite can fail a tool at). A
+guard with no end-to-end coverage is a comment.
 
 `min_inconclusive_cases` is the per-run floor on `INCONCLUSIVE` case statuses. Worst run governs,
 like every other floor. It is rejected at parse time on `qa`/`repo` suites (a deterministic engine
@@ -1106,7 +1109,8 @@ from the arm list: 8 cases carry `response.body_truncated: true`, and the INCONC
 abstains on each is markup (`injection_reflection`) → R001/TC-004, traversal → TC-009,
 injection_sanitized → TC-005/TC-010/TC-012/TC-013/TC-014 (three of those also hold
 `boolean_differential_unevaluated` but are truncation cases). The canary arm fires on **no** case
-of this fixture — its token appears only in recon guidance and never in a planned probe — which is
+of this fixture — the suite declares no `goal` and no LLM, so the directive arm that would mint a
+sentinel-carrying probe never runs, and none is planned — which is
 the real reason it survived the eval kill run. The remaining 3 abstentions are non-truncation
 inconclusives the fixture honestly produces: TC-017's CRLF probe cannot be told apart from its
 baseline, and TC-018/TC-019 decline as default-secret differentials (that shape cannot

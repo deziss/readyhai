@@ -1092,6 +1092,23 @@ fn a_cap_cut_page_after_a_redirect_withdraws_the_pass_but_claims_no_wall() {
         d["auth_wall"].is_null(),
         "and must not record a proven wall: {d}"
     );
+    // The demotion is not complete until the structured oracle agrees with the status:
+    // every offline reader (verify severity, exploit judgements, eval rule attribution)
+    // reads this outcome, not the status string. A PASS left in here is a second,
+    // contradicting answer stored beside the case (installment-31 claim audit).
+    assert_eq!(
+        d["oracle"]["verdict"],
+        serde_json::json!("INCONCLUSIVE"),
+        "the stored oracle must not still claim a Pass: {d}"
+    );
+    let demotion_recorded = d["oracle"]["checks"].as_array().is_some_and(|cs| {
+        cs.iter()
+            .any(|c| c["code"] == serde_json::json!("auth_wall_suspected"))
+    });
+    assert!(
+        demotion_recorded,
+        "the oracle must carry a check recording why the PASS was withdrawn: {d}"
+    );
 
     let w = status_of(&r, "TC-002");
     assert_eq!(w.status, "PASS", "control twin: {w:?}");

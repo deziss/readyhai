@@ -8,8 +8,8 @@ use super::super::types::PlannedCase;
 use super::access::{cors_check, denied_check, sensitive_checks};
 use super::cache::{CacheHit, interpret_headers, shared_cache_invitation};
 use super::contract::{
-    class_evidence, contract_checks, excessive_data_exposure_check, is_traversal_probe, json_of,
-    mass_assignment_reflection, traversal_signature,
+    MassAssignment, class_evidence, contract_checks, excessive_data_exposure_check,
+    is_traversal_probe, json_of, mass_assignment_reflection, traversal_signature,
 };
 use super::expectations::{Expect, derive_expectation, expectation_checks, is_rejection};
 use super::framing::{FRAMING_CODE, framing_defect};
@@ -331,13 +331,28 @@ pub fn judge(case: &PlannedCase, o: &Observation) -> OracleOutcome {
     }
 
     // 5c. mass assignment: a privileged attribute we injected is echoed back
-    if let Some(detail) = mass_assignment_reflection(o) {
-        checks.push(chk(
+    match mass_assignment_reflection(o) {
+        MassAssignment::Echoed(detail) => checks.push(chk(
             "mass_assignment",
             Verdict::Fail,
             Some(severity_for("mass_assignment", tech)),
             detail,
-        ));
+        )),
+        // Installment 31: the echo lives in bytes the executor never read. The PASS this arm
+        // used to quietly withhold stayed a PASS by silence; a silent absence claim on a
+        // truncated body is exactly what installments 28-30 made visible everywhere else.
+        MassAssignment::Unreadable => checks.push(chk(
+            "mass_assignment",
+            Verdict::Inconclusive,
+            None,
+            format!(
+                "privileged attributes were sent and the answer calls itself JSON, but what the \
+                 executor read of it (the first {} B) does not parse: an echo in the unread tail \
+                 is neither seen nor ruled out",
+                crate::agent::exec::clients::BODY_CAP
+            ),
+        )),
+        MassAssignment::Nothing => {}
     }
 
     // 6. contract: what the spec documents about the response (statuses, 2xx body schema, latency)

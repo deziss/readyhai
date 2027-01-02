@@ -685,8 +685,9 @@ fn min_inconclusive_cases_fails_a_run_with_no_honest_abstention() {
     // The hole this closes: `max_inconclusive_rate` is only ever a CEILING, so nothing in the
     // suite vocabulary could demand an INCONCLUSIVE. A guard whose whole job is to answer "not
     // established" (the truncation gates of installment 28) could be deleted wholesale and every
-    // suite stayed green -- the over-claims-invisible hole the installment-29 survey measured
-    // (160 captures / 474 requests, zero responses at the read cap). A floor is the minimal new
+    // shipped eval suite stayed green -- the over-claims-invisible hole the installment-29 survey
+    // measured on the three suites those gates could touch (160 captures / 474 requests, zero
+    // responses at the read cap; the rest of the corpus is bounded by artifact size). A floor is the minimal new
     // capability that grades those gates end-to-end.
     let s = agent_spec("forbid_verdict = [\"NO_GO\"]\n[thresholds]\nmin_inconclusive_cases = 2\n");
     assert_eq!(s.thresholds.min_inconclusive_cases, Some(2));
@@ -1947,8 +1948,9 @@ fn shipped_suites_parse_and_point_at_real_files() {
             // but `min_inconclusive_cases = 11`: the measured count of cases the four truncation
             // arms of `judge.rs` hold Inconclusive per run. Delete any one arm and the floor goes
             // red, which is the only end-to-end proof those arms do anything — the pre-pair survey
-            // counted 160 captures / 474 requests with zero over-cap responses, so without this
-            // fixture all four arms could be deleted with every other suite green.
+            // counted 160 captures / 474 requests with zero over-cap responses on the suites these
+            // gates could reach, so without this fixture all four arms could be removed with every
+            // other suite still green at threshold level (unit tests would red).
             "big-body-clean",
             "big-body",
             // The browser storage pair: `browser-storage` replays a recorded crawl report through

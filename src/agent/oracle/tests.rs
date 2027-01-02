@@ -801,6 +801,64 @@ fn mass_assignment_reflection_check() {
     assert_eq!(judge(&c, &form).verdict, Verdict::Fail);
 }
 
+/// Installment 31: the mass-assignment arm used to answer silence for "no echo" and "could not
+/// look" with the same nothing. Only the second is the dangerous one — and it is shaped exactly
+/// like the first: an answer that calls itself JSON, cut at the read cap before its last byte, so
+/// the strict parse fails on a prefix that is perfect JSON right up to the cut.
+#[test]
+fn a_cap_cut_json_answer_leaves_mass_assignment_suspected_not_absolved() {
+    let mut c = case("boundary", "POST", "/users");
+    c.payload = Some(r#"{"name":"x","role":"admin","is_admin":true}"#.into());
+    let body = r#"{"name":"x","role":"admin","is_admin":true}"#;
+    // A JSON prefix that would go on to echo role=admin in the unread tail. Cut honestly at the
+    // cap: everything read is well-formed up to the cut, and the cut is what breaks the parse.
+    let cut = format!(
+        "{{\"id\":7,\"padding\":\"{}\"",
+        "P".repeat(crate::agent::exec::clients::BODY_CAP)
+    );
+    let mut o = obs(200, "application/json", &cut);
+    o.request_body = Some(body);
+    o.truncated = true;
+    let r = judge(&c, &o);
+    let ma = r
+        .checks
+        .iter()
+        .find(|k| k.code == "mass_assignment")
+        .expect("a cap-cut self-declared JSON answer cannot be silent on the echo it never read");
+    assert_eq!(ma.verdict, Verdict::Inconclusive);
+    assert!(
+        r.verdict != Verdict::Pass,
+        "an unread echo must not leave a PASS behind: {r:?}"
+    );
+    // The same unparseable body WITHOUT the cap cut is the server's own bad JSON: honestly
+    // outside this check's reach (its verdict comes from elsewhere), never a suspicion.
+    let mut whole = obs(200, "application/json", "{oops");
+    whole.request_body = Some(body);
+    let rw = judge(&c, &whole);
+    assert!(
+        !rw.checks.iter().any(|k| k.code == "mass_assignment"),
+        "no cap cut means nothing unread: {:?}",
+        rw.checks
+    );
+    // And an answer that never claimed to be JSON cannot hide a JSON echo in its tail.
+    let mut not_json = obs(200, "text/html", &cut);
+    not_json.request_body = Some(body);
+    not_json.truncated = true;
+    assert!(
+        !judge(&c, &not_json)
+            .checks
+            .iter()
+            .any(|k| k.code == "mass_assignment"),
+        "HTML says what it is; nothing here was unread in a way this check could use"
+    );
+    // Positive evidence still outranks everything: an echo inside the read prefix is a FAIL even
+    // when the rest of the page went unread.
+    let mut echoed = obs(201, "application/json", r#"{"id":7,"role":"admin"}"#);
+    echoed.request_body = Some(body);
+    echoed.truncated = true;
+    assert_eq!(judge(&c, &echoed).verdict, Verdict::Fail);
+}
+
 #[test]
 fn cors_probe_is_judged_on_the_allow_origin_header() {
     let mut c = case("authz", "OPTIONS", "/");
@@ -1304,8 +1362,9 @@ fn a_cap_cut_body_after_a_redirect_leaves_the_wall_suspected_never_proven() {
     // Installment 30: the same answer, byte-for-byte, except that the executor says it cut the
     // body at its read cap. A wall can no longer be ruled out (the password form could be one
     // byte past the prefix), and it cannot be asserted either — so the signal must exist, be
-    // flagged suspected, and crucially NOT claim `redirected`, which is what routes a signal into
-    // the BLOCKED path of the executor.
+    // flagged suspected, and must NOT claim `redirected`, which this API reserves for a PROVEN
+    // login redirect. (The executor routes the demotion on `suspected` — the installment-31
+    // claim audit corrected an earlier comment here that named `redirected` as the routing key.)
     let cut = auth_wall_signal(
         200,
         "text/html",
@@ -1318,7 +1377,7 @@ fn a_cap_cut_body_after_a_redirect_leaves_the_wall_suspected_never_proven() {
     assert!(cut.suspected);
     assert!(
         !cut.redirected,
-        "a suspected wall must stay out of the BLOCKED path"
+        "a suspected wall may not claim the proven-redirect field"
     );
     assert!(
         cut.what.contains("executor") && cut.what.contains("neither seen nor ruled out"),
