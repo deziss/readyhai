@@ -40,17 +40,24 @@ stable_verdict = true
 # the measured low end per the eval doctrine. No [[expect]] rows, so recall cannot warn us when
 # a probe class stops emitting -- this floor is that guard (>= 2 per the shipped-suite test).
 min_cases = 9
-# The suite's reason to exist. Measured 11 INCONCLUSIVE per run at k=2 (2027-01-02): 8 of them
-# OWNED by the four truncation gates of installment 28 (canary, markup, traversal-200-sanitized,
-# injection-sanitized -- one case each, injection owns three), 2 by the default-secret
-# differential refusing to conclude, 1 by the boolean differential declining over bodies longer
-# than its comparison window. The floor sits AT the measured value, with no slack, deliberately:
+# The suite's reason to exist. Measured 11 INCONCLUSIVE per run at k=2 (2027-01-02), ownership
+# re-measured from kept evidence (installment-30 claim audit): 8 of them truncation-owned --
+# markup (injection_reflection) owns R001 and TC-004, traversal-200-sanitized owns TC-009,
+# injection-sanitized owns TC-005/TC-010/TC-012/TC-013/TC-014 (three of those also carry
+# boolean_differential_unevaluated but are truncation cases); the canary gate never fires here
+# at all -- the run's canary token appears only in recon guidance, no planned probe carries the
+# sentinel -- so sibling arms cannot "double-cover" it: the arm simply has no case on this
+# fixture. The
+# remaining 3 abstentions are non-truncation shapes the fixture honestly produces: TC-017's
+# crlf_header_injection cannot tell probe from baseline, and TC-018/TC-019 decline as
+# default-secret differentials. The floor sits AT the measured value, with no slack, deliberately:
 # a floor of 1 would let a suite pass with nine of ten honest abstentions and would not pin any
-# individual gate. At 11, deleting ANY one truncation gate drops a run to 10 and reddens this
-# suite -- measured, not asserted: see the kill matrix in the installment 29 ledger. The number
-# is deterministic (every run so far: same 93 requests, same 11/8 case split); if an unrelated
-# installment legitimately changes the planner's case mix, this floor moving is exactly the
-# signal to re-measure, which is what a graded claim is for.
+# individual gate. At 11, deleting any of the three corpus-visible gates drops a run below 11 and
+# reddens this suite (measured: markup 9, traversal 10, injection 9); the canary gate is owned at
+# unit level only -- measured, not asserted: see the kill matrix in the installment 29 ledger. The
+# number is deterministic (every run so far: same 93 requests, same 11/8 case split); if an
+# unrelated installment legitimately changes the planner's case mix, this floor moving is exactly
+# the signal to re-measure, which is what a graded claim is for.
 min_inconclusive_cases = 11
 max_requests = 250
 max_seconds = 120

@@ -124,18 +124,25 @@ pub struct WallSignal {
     /// A redirect to a login page: the request never reached the page it targeted, whatever the
     /// final answer says.
     pub redirected: bool,
+    /// Installment 30: the redirect chain says the case was bounced, and the final page's decisive
+    /// evidence (the password form) lives in bytes the executor never read. The wall is NEITHER
+    /// proven nor disproven — a suspected wall claims no wall; it only forbids a confident PASS.
+    pub suspected: bool,
 }
 
 /// The auth-wall evidence in a response (the final one, after any same-origin redirects followed:
 /// `chain`): a 401, a redirect to a login page, or a redirect that ended on a password form. None
 /// when the response is not a wall. Whether it applies to a case (no credential was sent, the case
-/// does not expect a denial) is the caller's call.
+/// does not expect a denial) is the caller's call. `truncated` marks a final body the executor cut
+/// at its read cap, which is what turns "no password form in sight" into a *suspected* wall: the
+/// form could be one byte past the prefix (see [`WallSignal::suspected`]).
 pub fn auth_wall_signal(
     status: u16,
     content_type: &str,
     headers: &[(String, String)],
     body: &str,
     chain: &[RedirectHop],
+    truncated: bool,
 ) -> Option<WallSignal> {
     let show = |loc: &str| crate::llm::untrusted::redact_then_truncate(loc, 120);
     if let Some(h) = chain.iter().find(|h| is_login_location(&h.location)) {
@@ -146,6 +153,7 @@ pub fn auth_wall_signal(
                 show(&h.location)
             ),
             redirected: true,
+            suspected: false,
         });
     }
     if (300..=399).contains(&status)
@@ -155,23 +163,46 @@ pub fn auth_wall_signal(
         return Some(WallSignal {
             what: format!("HTTP {status} redirect to a login page ({})", show(loc)),
             redirected: true,
+            suspected: false,
         });
     }
     if status == 401 {
         return Some(WallSignal {
             what: "HTTP 401: the route requires credentials".into(),
             redirected: false,
+            suspected: false,
         });
     }
     if (200..=299).contains(&status)
         && !chain.is_empty()
         && content_type.to_ascii_lowercase().contains("html")
-        && has_password_field(body)
     {
-        return Some(WallSignal {
-            what: "the redirect ended on a page with a password form".into(),
-            redirected: true,
-        });
+        if has_password_field(body) {
+            return Some(WallSignal {
+                what: "the redirect ended on a page with a password form".into(),
+                redirected: true,
+                suspected: false,
+            });
+        }
+        // Installment 30 — the FN the installment-28 ledger recorded as "closest to dangerous:
+        // it moves a *status*, not a check". Whether the bounced request ended on the login page
+        // or on the app's real page is decided by the form, and on a cap-cut body the form may
+        // sit one byte past the prefix. "No form in the first {} B" proves nothing either way,
+        // so this returns NEITHER wall nor no-wall. `redirected: false` is load-bearing: it keeps
+        // the signal out of the BLOCKED path (BLOCKED would itself claim "you are behind a wall",
+        // which is exactly the claim the unread tail forbids). The consumer may only do the
+        // weaker thing — take a PASS's confidence away.
+        if truncated {
+            return Some(WallSignal {
+                what: format!(
+                    "the redirect ended on an HTML page the executor cut at {} B: a password \
+                     form is neither seen nor ruled out in the part that was read",
+                    crate::agent::exec::clients::BODY_CAP
+                ),
+                redirected: false,
+                suspected: true,
+            });
+        }
     }
     None
 }

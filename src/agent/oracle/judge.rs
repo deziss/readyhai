@@ -348,6 +348,22 @@ pub fn judge(case: &PlannedCase, o: &Observation) -> OracleOutcome {
         .is_some_and(|c| contract_checks(c, o, tech, &mut checks, &mut warnings));
     if !schema_judged && !case.expect_fields.is_empty() && (200..=299).contains(&code) {
         match json_of(o.body) {
+            None if o.truncated => checks.push(chk(
+                "contract_fields",
+                Verdict::Inconclusive,
+                None,
+                // Installment 30 (ledger-recorded in 28: honest verdict, lying prose). The parse
+                // failed, but on a cap-cut body the failure is OURS, not the app's: a prefix of
+                // JSON does not parse even when the whole document would. Saying "response is not
+                // JSON" imputes malformed JSON to the server from evidence the executor itself
+                // clipped. The verdict was already Inconclusive; this makes the reason true.
+                format!(
+                    "required fields could not be checked: only the first {} B of the response \
+                     were read (the executor's cap), and a truncated document does not parse \
+                     even when the whole one would — this says nothing about the server's JSON",
+                    crate::agent::exec::clients::BODY_CAP
+                ),
+            )),
             None => checks.push(chk(
                 "contract_fields",
                 Verdict::Inconclusive,

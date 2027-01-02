@@ -795,6 +795,22 @@ fn redirect_fixture() -> Fixture {
             vec![],
             "<html><input type=\"password\"></html>".into(),
         ),
+        // installment 30: a bounce onto an HTML page, in a cap-cut and a whole-body twin that
+        // differ in nothing but the size of the answer
+        ("GET", "/to-big") => to(302, "/big"),
+        ("GET", "/to-small") => to(302, "/small"),
+        ("GET" | "HEAD", "/big") => (
+            200,
+            "text/html",
+            vec![],
+            format!("<html><body>{}</body></html>", "A".repeat(crate::agent::exec::clients::BODY_CAP * 2)),
+        ),
+        ("GET" | "HEAD", "/small") => (
+            200,
+            "text/html",
+            vec![],
+            "<html><body>short</body></html>".into(),
+        ),
         _ => json(404, serde_json::json!({"error": "no such route"})),
     }
     }))
@@ -1038,6 +1054,49 @@ fn a_401_with_no_credential_is_an_auth_wall_but_a_failure_or_a_denial_is_not() {
     assert_eq!(status_of(&r, "TC-006").status, "PASS");
     assert_eq!(status_of(&r, "TC-007").status, "PASS");
     assert!(r.iter().filter(|c| c.blocked_reason.is_some()).count() == 2);
+}
+
+/// Installment 30: a bounce onto an HTML page longer than the executor's read cap can neither
+/// prove nor disprove a login wall (the password form may live past the cut), so the case that
+/// expected 200 must lose its PASS without being told it is BLOCKED. The whole-body twin of the
+/// same page must still PASS: the rule is about unread bytes, not about big pages.
+#[test]
+fn a_cap_cut_page_after_a_redirect_withdraws_the_pass_but_claims_no_wall() {
+    let fx = redirect_fixture();
+    let mut o = exec_opts();
+    o.reruns = 0;
+    let mut cut = case("TC-001", "state_transition", "GET", "/to-big");
+    cut.expected_status = Some(200);
+    let mut whole = case("TC-002", "state_transition", "GET", "/to-small");
+    whole.expected_status = Some(200);
+    let r = run_cases(&[cut, whole], &fx.base, &o);
+
+    let c = status_of(&r, "TC-001");
+    assert_eq!(c.status, "INCONCLUSIVE", "{c:?}");
+    assert_eq!(
+        c.blocked_reason, None,
+        "a suspected wall must not BLOCK: {c:?}"
+    );
+    let reason = c.failure_reason.clone().unwrap_or_default();
+    assert!(
+        reason.contains("auth wall suspected") && reason.contains("not proven"),
+        "the reason must name the suspicion, not assert a wall: {reason}"
+    );
+    let d = c.evidence_detail.as_ref().unwrap();
+    assert_eq!(d["response"]["body_truncated"], serde_json::json!(true));
+    assert!(
+        d["auth_wall_suspected"].is_string(),
+        "the evidence must record the suspected wall: {d}"
+    );
+    assert!(
+        d["auth_wall"].is_null(),
+        "and must not record a proven wall: {d}"
+    );
+
+    let w = status_of(&r, "TC-002");
+    assert_eq!(w.status, "PASS", "control twin: {w:?}");
+    assert_eq!(w.blocked_reason, None);
+    assert_eq!(w.failure_reason, None);
 }
 
 #[test]

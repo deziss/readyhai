@@ -268,10 +268,20 @@ pub(crate) fn contract_checks(
         return false;
     }
     let Some(body) = json_of(o.body) else {
-        warnings.push(
-            "the response body is not (complete) JSON: the documented schema was not checked"
-                .into(),
-        );
+        // Installment 30, companion to the judge's contract_fields arm: on a cap-cut body the
+        // missing closing byte is the executor's doing, and "(complete)" was doing a lot of
+        // un-disclosed hedging in that sentence. Same doctrine — the outcome (schema not
+        // checked) never changes; the reason must name who clipped the document.
+        warnings.push(if o.truncated {
+            format!(
+                "the response body was cut at the executor's read cap ({} B), so it does not \
+                 parse and the documented schema was not checked — no statement about the \
+                 server's JSON either way",
+                crate::agent::exec::clients::BODY_CAP
+            )
+        } else {
+            "the response body is not (complete) JSON: the documented schema was not checked".into()
+        });
         return false;
     };
     out.push(match contract::schema_mismatch(&c.responses, code, &body) {

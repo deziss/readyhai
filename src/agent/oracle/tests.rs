@@ -1234,10 +1234,10 @@ fn hop(status: u16, to: &str) -> RedirectHop {
 fn auth_wall_signals_are_a_401_a_login_redirect_or_a_password_form_after_a_redirect() {
     let loc = |v: &str| vec![("location".to_string(), v.to_string())];
     // a 401
-    let w = auth_wall_signal(401, "application/json", &[], "{}", &[]).unwrap();
+    let w = auth_wall_signal(401, "application/json", &[], "{}", &[], false).unwrap();
     assert!(w.what.contains("401") && !w.redirected);
     // a redirect to a login page that was not followed
-    let w = auth_wall_signal(307, "text/plain", &loc("/login"), "", &[]).unwrap();
+    let w = auth_wall_signal(307, "text/plain", &loc("/login"), "", &[], false).unwrap();
     assert!(w.what.contains("307") && w.what.contains("/login") && w.redirected);
     // ... or one that was followed
     let w = auth_wall_signal(
@@ -1246,6 +1246,7 @@ fn auth_wall_signals_are_a_401_a_login_redirect_or_a_password_form_after_a_redir
         &[],
         "<h1>Sign in</h1>",
         &[hop(302, "/accounts/login?next=/")],
+        false,
     )
     .unwrap();
     assert!(w.redirected && w.what.contains("login"));
@@ -1256,25 +1257,101 @@ fn auth_wall_signals_are_a_401_a_login_redirect_or_a_password_form_after_a_redir
         &[],
         r#"<input type="password">"#,
         &[hop(302, "/welcome")],
+        false,
     )
     .unwrap();
     assert!(w.redirected && w.what.contains("password"));
     // not walls: a page with a password field that nothing redirected to, a plain 200, a
     // redirect to somewhere else, a 403
     assert_eq!(
-        auth_wall_signal(200, "text/html", &[], r#"<input type="password">"#, &[]),
+        auth_wall_signal(
+            200,
+            "text/html",
+            &[],
+            r#"<input type="password">"#,
+            &[],
+            false
+        ),
         None
     );
     assert_eq!(
-        auth_wall_signal(200, "application/json", &[], "{}", &[]),
+        auth_wall_signal(200, "application/json", &[], "{}", &[], false),
         None
     );
-    assert_eq!(auth_wall_signal(302, "", &loc("/home"), "", &[]), None);
     assert_eq!(
-        auth_wall_signal(200, "text/html", &[], "<p>ok</p>", &[hop(301, "/new-home")]),
+        auth_wall_signal(302, "", &loc("/home"), "", &[], false),
         None
     );
-    assert_eq!(auth_wall_signal(403, "text/html", &[], "no", &[]), None);
+    assert_eq!(
+        auth_wall_signal(
+            200,
+            "text/html",
+            &[],
+            "<p>ok</p>",
+            &[hop(301, "/new-home")],
+            false
+        ),
+        None
+    );
+    assert_eq!(
+        auth_wall_signal(403, "text/html", &[], "no", &[], false),
+        None
+    );
+}
+
+#[test]
+fn a_cap_cut_body_after_a_redirect_leaves_the_wall_suspected_never_proven() {
+    // Installment 30: the same answer, byte-for-byte, except that the executor says it cut the
+    // body at its read cap. A wall can no longer be ruled out (the password form could be one
+    // byte past the prefix), and it cannot be asserted either — so the signal must exist, be
+    // flagged suspected, and crucially NOT claim `redirected`, which is what routes a signal into
+    // the BLOCKED path of the executor.
+    let cut = auth_wall_signal(
+        200,
+        "text/html",
+        &[],
+        "<h1>Dashboard</h1><!-- 65 KiB of markup the executor never saw -->",
+        &[hop(302, "/welcome")],
+        true,
+    )
+    .expect("a truncated post-redirect HTML body cannot rule the login wall out");
+    assert!(cut.suspected);
+    assert!(
+        !cut.redirected,
+        "a suspected wall must stay out of the BLOCKED path"
+    );
+    assert!(
+        cut.what.contains("executor") && cut.what.contains("neither seen nor ruled out"),
+        "the reason must blame the read cap, not the app: {}",
+        cut.what
+    );
+    // ... and the identical non-truncated answer is still, correctly, no wall at all.
+    assert_eq!(
+        auth_wall_signal(
+            200,
+            "text/html",
+            &[],
+            "<h1>Dashboard</h1>",
+            &[hop(302, "/welcome")],
+            false,
+        ),
+        None
+    );
+    // a body the cap cut but whose read part ALREADY shows the form stays a proven wall: the
+    // suspected arm must never downgrade evidence that was actually seen.
+    let seen = auth_wall_signal(
+        200,
+        "text/html",
+        &[],
+        r#"hi <input type="password">"#,
+        &[hop(302, "/welcome")],
+        true,
+    )
+    .expect("a seen form is still a wall even on a cut body");
+    assert!(seen.redirected && !seen.suspected);
+    // cap-blind arms are unaffected by the flag: 401s and login redirects need no body at all
+    let c401 = auth_wall_signal(401, "application/json", &[], "{}", &[], true).unwrap();
+    assert!(!c401.suspected);
 }
 
 #[test]
@@ -3163,5 +3240,88 @@ fn a_truncated_body_cannot_earn_the_injection_sanitized_pass() {
         "\"no database error\" inferred from the first {}B of a longer page is exactly the \
          over-claim of absence the truncation flag exists to stop",
         crate::agent::exec::clients::BODY_CAP
+    );
+}
+
+/// Installment 30 (the ledger-recorded prose site from 28): a cap-cut JSON body must make the
+/// contract reason name the EXECUTOR'S cap, not the server's syntax. The verdict was already
+/// Inconclusive — this pair pins that the reason stayed honest, in both directions: a body cut
+/// at the cap says so, and a body that genuinely is not JSON still says THAT.
+#[test]
+fn a_cap_cut_json_prefix_blames_the_cap_not_the_server() {
+    let mut c = case("state_transition", "GET", "/orders/2");
+    c.expected_status = Some(200);
+    c.expect_fields = vec!["id".into(), "total".into()];
+    let site = |truncated: bool| {
+        let mut o = obs(
+            200,
+            "application/json",
+            r#"{"id":2,"total":10,"note":"a story that goes on and on and on and on and on an"#,
+        );
+        o.truncated = truncated;
+        judge(&c, &o)
+            .checks
+            .into_iter()
+            .find(|k| k.code == "contract_fields")
+            .expect("expect_fields on a 2xx always makes this check")
+    };
+    let cut = site(true);
+    assert_eq!(
+        cut.verdict,
+        Verdict::Inconclusive,
+        "no verdict may ride a document we clipped ourselves"
+    );
+    assert!(
+        cut.detail.contains("read")
+            && cut
+                .detail
+                .contains(&crate::agent::exec::clients::BODY_CAP.to_string()),
+        "the reason must name the executor's cap, got: {}",
+        cut.detail
+    );
+    assert!(
+        !cut.detail.starts_with("response is not JSON"),
+        "a prefix of JSON that fails to parse indicts the reader, not the server: {}",
+        cut.detail
+    );
+    let whole = site(false);
+    assert_eq!(whole.verdict, Verdict::Inconclusive);
+    assert_eq!(
+        whole.detail, "response is not JSON; required fields could not be checked",
+        "a body read in full and still unparseable is honestly the server's — the old reason stays"
+    );
+}
+
+/// The documented-schema companion: the WARNING (not a check) takes the same honest turn.
+#[test]
+fn the_schema_warning_names_the_cap_on_a_cut_body() {
+    let mut c = case("state_transition", "GET", "/orders/2");
+    c.expected_status = Some(200);
+    c.contract = Some(order_contract(false));
+    let mut o = obs(200, "application/json", r#"{"id":2,"total":10,"histo"#);
+    o.truncated = true;
+    let r = judge(&c, &o);
+    assert!(
+        r.warnings.iter().any(|w| w.contains("read cap")
+            && w.contains(&crate::agent::exec::clients::BODY_CAP.to_string())
+            && w.contains("not checked")),
+        "the warning must say the schema went unchecked BECAUSE the executor clipped the body: {:?}",
+        r.warnings
+    );
+    // and no check may claim a schema verdict from the clipped document
+    assert!(
+        !r.checks.iter().any(|k| k.code == "contract_fields"),
+        "expect_fields is empty here; a cut body must mint no contract_fields check: {:?}",
+        r.checks
+    );
+    let mut o2 = obs(200, "application/json", "<html>not json at all</html>");
+    o2.truncated = false;
+    let r2 = judge(&c, &o2);
+    assert!(
+        r2.warnings
+            .iter()
+            .any(|w| w.contains("not (complete) JSON")),
+        "an uncut non-JSON body keeps the original warning: {:?}",
+        r2.warnings
     );
 }

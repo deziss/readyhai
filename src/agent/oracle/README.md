@@ -25,14 +25,14 @@ inside the limit.
 - `stateful.rs`: Stateful chain and cross-actor verification (`StatefulFacts`, `judge_stateful`).
 - `burst.rs`: Concurrency burst oracles (`BurstFacts`, `BurstResponse`, `judge_burst`, `judge_burst_on_path`).
 - `judge.rs`: Central orchestration engine (`judge(case: &PlannedCase, o: &Observation) -> OracleOutcome`).
-- `tests.rs`: Comprehensive test suite (36 unit tests; `cargo test --offline agent::oracle::tests`).
+- `tests.rs`: Comprehensive test suite (82 tests in `agent::oracle::tests` as of installment 30, counted by running `cargo test --offline agent::oracle::tests`; recount with that command rather than trusting this number).
 
 ## Public Interfaces
 - `judge(case: &PlannedCase, o: &Observation) -> OracleOutcome`: Main oracle evaluation function.
 - `judge_stateful(f: &StatefulFacts) -> OracleOutcome`: Multi-actor IDOR and chain sequence verdict.
 `framing_defect(status, method, headers) -> Option<FramingDefect>`: pure framing reading of one observed response; `FRAMING_CODE` is its failure code.
 - `judge_burst(f: &BurstFacts) -> OracleOutcome`: Concurrency / race condition invariant verdict.
-- `auth_wall_signal(...) -> Option<WallSignal>`: Auth wall heuristic for login redirect/form discovery.
+- `auth_wall_signal(status, ct, headers, body, chain, truncated) -> Option<WallSignal>`: Auth wall heuristic for login redirect/form discovery. On a cap-cut body after a redirect it can only *suspect* a wall (`WallSignal::suspected`), which withdraws a PASS but never BLOCKS.
 - `disclosure_signature(...)`, `is_sensitive_path(...)`, `primary_object(...)`, `traversal_signature(...)`: Security primitives.
 
 ## Architectural Rules

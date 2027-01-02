@@ -93,7 +93,8 @@ pub(crate) fn ledger_row_result(c: &PlannedCase) -> Option<CaseExecutionResult> 
 /// case whose raw status is the evidence (authorization, a sensitive-file probe, a forged token, a
 /// CORS probe, an expected denial or redirect). A FAIL stays a FAIL. A redirect to a login page
 /// relabels a PASS too (the page the case targeted was never reached); a 401 or a password form
-/// only relabels an INCONCLUSIVE.
+/// only relabels an INCONCLUSIVE. A *suspected* wall (form evidence past the executor's read cap)
+/// never BLOCKS: it only withdraws a PASS's confidence, and leaves an INCONCLUSIVE alone.
 pub(crate) fn auth_wall_of(
     c: &PlannedCase,
     spec: &RequestSpec,
@@ -125,11 +126,14 @@ pub(crate) fn auth_wall_of(
         &seen.headers,
         &seen.body,
         chain,
+        seen.truncated,
     )?;
     match outcome.verdict {
         Verdict::Fail => None,
         Verdict::Inconclusive => Some(w),
-        Verdict::Pass => w.redirected.then_some(w),
+        // a *suspected* wall demotes a PASS exactly like a redirect-to-login does; whether it
+        // then BLOCKS or merely adds doubt is the caller's call, made on `w.suspected`
+        Verdict::Pass => (w.redirected || w.suspected).then_some(w),
     }
 }
 
@@ -398,13 +402,28 @@ pub(crate) fn exec_http(
             Auth::Role(r) => format!(" for role '{r}'"),
             _ => String::new(),
         };
-        res.status = "BLOCKED".into();
-        res.blocked_reason = Some(BlockReason::AuthWall);
-        res.failure_reason = Some(format!(
-            "auth wall: {}. No credential was available{who}, so what sits behind the login was not tested. Next step: {NEXT_STEP_AUTH_WALL}",
-            w.what
-        ));
-        detail["auth_wall"] = json!(w.what);
+        if w.suspected {
+            // The only evidence that would settle this (the password form) may sit past the
+            // bytes the executor read. BLOCKED would assert "you are behind a wall" — the same
+            // over-claim the unread tail forbids — so this case only loses its PASS.
+            res.status = "INCONCLUSIVE".into();
+            res.failure_reason = Some(match res.failure_reason.take() {
+                Some(prev) => format!("{prev} Also: auth wall suspected — {}.", w.what),
+                None => format!(
+                    "auth wall suspected, not proven: {}. The login page can be neither confirmed nor ruled out, so the PASS is withdrawn. Next step: {NEXT_STEP_AUTH_WALL}",
+                    w.what
+                ),
+            });
+            detail["auth_wall_suspected"] = json!(w.what);
+        } else {
+            res.status = "BLOCKED".into();
+            res.blocked_reason = Some(BlockReason::AuthWall);
+            res.failure_reason = Some(format!(
+                "auth wall: {}. No credential was available{who}, so what sits behind the login was not tested. Next step: {NEXT_STEP_AUTH_WALL}",
+                w.what
+            ));
+            detail["auth_wall"] = json!(w.what);
+        }
     }
     detail["oracle"] = serde_json::to_value(&outcome).unwrap_or(Value::Null);
     detail["attempts"] = serde_json::to_value(&res.attempts).unwrap_or(Value::Null);

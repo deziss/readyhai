@@ -1076,7 +1076,9 @@ demand: "on this target, some cases *must* end in an honest abstention, and a ru
 everything is wrong somewhere." Installment 28 shipped four judge rules that answer exactly that
 (a body the executor cut at its 65,536 B read cap cannot earn a "not reflected", "not sanitized"
 or "no disclosure" PASS) — and the survey that scoped that installment counted **160 captures /
-474 requests with zero over-cap responses across every shipped fixture**. All four arms could be
+474 requests with zero over-cap responses on the three suites the gates could touch (the rest of
+the corpus is bounded instead: the largest served fixture artifact anywhere is a 9 KiB
+`openapi.json`)**. All four arms could be
 deleted and every suite stay green. A guard with no end-to-end coverage is a comment.
 
 `min_inconclusive_cases` is the per-run floor on `INCONCLUSIVE` case statuses. Worst run governs,
@@ -1098,12 +1100,17 @@ Measured (`--k 2`, this machine's run, floors pinned at the measured value with 
 | `big-body` | 19 (min 9) | **11** (floor 11) | 8 | 0 | 93 | 9.4 s | NOT_EVALUATED |
 | `big-body-clean` | 19 (min 9) | **11** (floor 11) | 8 | 0 | 93 | 9.3 s | NOT_EVALUATED |
 
-All four runs identical. The 11 abstentions are owned by the four truncation arms: 8 cases carry
-`response.body_truncated: true` with exact provenance (canary→R001, markup→TC-004, traversal→
-TC-009, injection_sanitized→TC-005/TC-010/TC-012/TC-013/TC-014 — three of those also hold
-`boolean_differential_unevaluated`), and the remaining abstentions come from non-truncation
-inconclusives the fixture honestly produces (the default-secret shape cannot differential against
-an over-cap page either). The clean side shows the same 11 **by design**: its only difference from
+All four runs identical on every graded field. The 11 abstentions are owned by the truncation
+arms — ownership re-measured from kept evidence in the installment-30 claim audit, not inherited
+from the arm list: 8 cases carry `response.body_truncated: true`, and the INCONCLUSIVE check that
+abstains on each is markup (`injection_reflection`) → R001/TC-004, traversal → TC-009,
+injection_sanitized → TC-005/TC-010/TC-012/TC-013/TC-014 (three of those also hold
+`boolean_differential_unevaluated` but are truncation cases). The canary arm fires on **no** case
+of this fixture — its token appears only in recon guidance and never in a planned probe — which is
+the real reason it survived the eval kill run. The remaining 3 abstentions are non-truncation
+inconclusives the fixture honestly produces: TC-017's CRLF probe cannot be told apart from its
+baseline, and TC-018/TC-019 decline as default-secret differentials (that shape cannot
+differential against an over-cap page either). The clean side shows the same 11 **by design**: its only difference from
 the defect side is the removal of one byte string hidden at offset 66,001 — inside the unread
 tail, invisible to any verdict. It has no `max_inconclusive_rate` for the same reason: pinning a
 ceiling here would gate the wrong direction on a suite meant to prove restraint.
@@ -1116,9 +1123,10 @@ Kill matrix (each guard neutered, suite must go red): the floor itself (neutered
 green = mutant killed by unit tests), the worst-run→best-run swap, the parser validation, and all
 four judge arms — every arm KILLED under `oracle::tests::a_truncated_body_cannot_earn_*`, and
 markup/traversal/injection additionally KILLED at eval level (10 or 9 < 11, red). The canary arm
-SURVIVED the eval — its cases stay `INCONCLUSIVE` under duplicate coverage from the sibling arms —
-and is proven instead by its unit test; that is recorded here rather than hid, because "the eval
-can't see this arm" is a fact a future reader needs. The full matrix, the two fixture asymmetries
+SURVIVED the eval and is proven instead by its unit test; the re-measurement above says why more
+precisely than this section originally did — no probe on the fixture carries its sentinel, so the
+eval has nothing to see. That is recorded here rather than hid, because "the eval can't see this
+arm" is a fact a future reader needs. The full matrix, the two fixture asymmetries
 that produced honest false positives before being fixed at the fixture (never with `[[allow]]`),
-and the driver bug that aborted a first matrix run are in the installment-29 ledger entry in
-`docs/plans/`.
+and the driver bug that aborted a first matrix run are in the installment-29 ledger entry, which
+lives in the (gitignored) `docs/plans/` planning dir of the machine that ran it.

@@ -201,8 +201,9 @@ pub struct Thresholds {
     /// too little, and every suite ships it that way or not at all. Nothing in the vocabulary
     /// could demand an INCONCLUSIVE — so a guard whose whole job is to answer "not established"
     /// on the evidence the executor could not read (the truncation gates of installment 28,
-    /// `oracle::judge`) had no graded representation at all: measured survey over the shipped
-    /// corpus, 160 captures / 474 requests, zero responses reached the read cap, so with every
+    /// `oracle::judge`) had no graded representation at all: the measured survey (160 captures /
+    /// 474 requests, run on the three suites these gates could touch — see docs/eval.md) found
+    /// zero responses reaching the read cap, so with every
     /// gate deleted every suite still went green. Over-claiming an absence is invisible to case
     /// *counts* unless some suite is built on a target where honesty costs an Inconclusive — this
     /// floor is what lets a suite say so.
