@@ -681,6 +681,390 @@ fn min_cases_never_gates_a_qa_or_repo_suite() {
 }
 
 #[test]
+fn min_inconclusive_cases_fails_a_run_with_no_honest_abstention() {
+    // The hole this closes: `max_inconclusive_rate` is only ever a CEILING, so nothing in the
+    // suite vocabulary could demand an INCONCLUSIVE. A guard whose whole job is to answer "not
+    // established" (the truncation gates of installment 28) could be deleted wholesale and every
+    // suite stayed green -- the over-claims-invisible hole the installment-29 survey measured
+    // (160 captures / 474 requests, zero responses at the read cap). A floor is the minimal new
+    // capability that grades those gates end-to-end.
+    let s = agent_spec("forbid_verdict = [\"NO_GO\"]\n[thresholds]\nmin_inconclusive_cases = 2\n");
+    assert_eq!(s.thresholds.min_inconclusive_cases, Some(2));
+    // off by default: no check at all, whatever the runs did
+    let off = agent_spec("forbid_verdict = [\"NO_GO\"]");
+    assert_eq!(off.thresholds.min_inconclusive_cases, None);
+    let off = summarize_suite(
+        &off,
+        1,
+        vec![with_rate(None, &[("INCONCLUSIVE", 5)], "GO")],
+        None,
+    );
+    assert!(off.checks.iter().all(|c| c.name != "inconclusive cases"));
+    assert!(off.passed, "{:?}", off.checks);
+
+    // a run that abstains nowhere cannot pass, even though every other check is green
+    let over = summarize_suite(
+        &s,
+        1,
+        vec![with_rate(
+            Some(0.0),
+            &[("PASS", 10), ("FAIL", 1)],
+            "NOT_EVALUATED",
+        )],
+        None,
+    );
+    let c = check(&over, "inconclusive cases");
+    assert!(
+        !c.ok,
+        "a suite that claims verdicts on everything must not pass a floor: {:?}",
+        over.checks
+    );
+    assert!(c.detail.contains("worst run 0 vs >= 2"), "{}", c.detail);
+    assert!(!over.passed, "and the suite goes red with it");
+
+    // the floor counts INCONCLUSIVE statuses only -- passes, failures, skips are none of them
+    let nearly = summarize_suite(
+        &s,
+        1,
+        vec![with_rate(
+            Some(0.25),
+            &[("PASS", 3), ("INCONCLUSIVE", 1), ("SKIPPED", 2)],
+            "GO",
+        )],
+        None,
+    );
+    let c = check(&nearly, "inconclusive cases");
+    assert!(
+        !c.ok && c.detail.contains("worst run 1 vs >= 2"),
+        "{}",
+        c.detail
+    );
+
+    // meeting it passes, and the detail lists the per-run counts like every other floor
+    let ok = summarize_suite(
+        &s,
+        2,
+        vec![
+            with_rate(
+                Some(0.2),
+                &[("PASS", 4), ("INCONCLUSIVE", 2)],
+                "NOT_EVALUATED",
+            ),
+            with_rate(
+                Some(0.3),
+                &[("PASS", 7), ("INCONCLUSIVE", 3)],
+                "NOT_EVALUATED",
+            ),
+        ],
+        None,
+    );
+    let c = check(&ok, "inconclusive cases");
+    assert!(c.ok, "{:?}", ok.checks);
+    assert!(
+        c.detail.contains("worst run 2 vs >= 2 (2, 3)"),
+        "{}",
+        c.detail
+    );
+    assert!(ok.passed, "{:?}", ok.checks);
+
+    // the worst run governs: one run that over-claims past the gate reddens the suite even
+    // though its twin behaved
+    let mixed = summarize_suite(
+        &s,
+        2,
+        vec![
+            with_rate(
+                Some(0.3),
+                &[("PASS", 7), ("INCONCLUSIVE", 3)],
+                "NOT_EVALUATED",
+            ),
+            with_rate(Some(0.0), &[("PASS", 9)], "GO"),
+        ],
+        None,
+    );
+    let c = check(&mixed, "inconclusive cases");
+    assert!(!c.ok && c.detail.contains("worst run 0"), "{}", c.detail);
+
+    // a run with no cases at all counts as 0 abstentions, and 0 cannot clear any floor
+    let hollow = summarize_suite(&s, 1, vec![run(1.0, 0, "NOT_EVALUATED", 3, 1.0)], None);
+    let c = check(&hollow, "inconclusive cases");
+    assert!(!c.ok && c.detail.contains("worst run 0"), "{}", c.detail);
+}
+
+#[test]
+fn min_inconclusive_cases_never_gates_a_qa_or_repo_suite_and_rejects_zero() {
+    // Mirror of the min_cases guard: qa, repo and browser runs produce no case statuses, so a
+    // floor on INCONCLUSIVE cases is a guard that cannot fire there -- the parser refuses it
+    // instead of letting it read as a green-by-construction guard. And `0` asserts nothing: that
+    // is what leaving the field unset already means, so a suite that writes 0 does not mean it,
+    // it forgot to pick a number.
+    for kind in ["qa", "repo"] {
+        let head = format!("name = \"t\"\nkind = \"{kind}\"\n");
+        let target = if kind == "qa" {
+            "[target]\nserver = \"s.py\"\nroles = \"r.toml\"\n"
+        } else {
+            "[target]\npath = \"p\"\n"
+        };
+        let expect = if kind == "qa" {
+            "[[expect]]\nid = \"a\"\nrule = \"qa.api.bola\"\n"
+        } else {
+            "[[expect]]\nid = \"a\"\nrule = \"r\"\n"
+        };
+        let parse = |extra: &str| parse_suite(&format!("{head}{target}{extra}{expect}"), "test");
+        // unset (the serde default) stays legal: there is nothing to assert
+        assert!(parse("").is_ok(), "{kind} without the floor must parse");
+        let e = parse("[thresholds]\nmin_inconclusive_cases = 1\n").unwrap_err();
+        // `{:#}` walks anyhow's context chain; `to_string()` yields only the "suite t" frame.
+        let msg = format!("{e:#}");
+        assert!(
+            msg.contains("kind agent"),
+            "{kind} + 1 must be rejected, got {msg:?}"
+        );
+        let e = parse("[thresholds]\nmin_inconclusive_cases = 0\n").unwrap_err();
+        assert!(
+            format!("{e:#}").contains("kind agent"),
+            "{kind} + 0 must be rejected on kind first"
+        );
+    }
+    // an agent suite may set any floor >= 1 ...
+    let s = agent_spec("forbid_verdict = [\"NO_GO\"]\n[thresholds]\nmin_inconclusive_cases = 3\n");
+    assert_eq!(s.thresholds.min_inconclusive_cases, Some(3));
+    // ... and the parser rejects 0 there too (0 asserts nothing; omit the field)
+    let e = parse_suite(
+        "name = \"a\"\nkind = \"agent\"\nforbid_verdict = [\"NO_GO\"]\n\
+         [thresholds]\nmin_inconclusive_cases = 0\n[target]\nserver = \"s.py\"\n",
+        "test",
+    )
+    .unwrap_err();
+    let msg = format!("{e:#}");
+    assert!(
+        msg.contains(">= 1"),
+        "agent + 0 must be rejected with the reason, got {msg:?}"
+    );
+}
+
+/// The `big-body` pair exists for one property, and prose cannot gate it: the ONLY thing that
+/// separates the fixture's two modes is a byte string that lives BEYOND the executor's read cap
+/// (`BODY_CAP` in `agent/exec/clients.rs`, 65,536 B). Every graded response body is 70,800 B, so
+/// the truncation gates in `oracle::judge` see a cut-off prefix that carries no evidence either
+/// way, and the honest verdict on those cases is INCONCLUSIVE. If a fixture edit ever pulled the
+/// defect shape inside the cap, the suites would grade a leak the executor never read; if it ever
+/// made the modes differ inside the cap, the Inconclusive would no longer be forced by the read
+/// limit alone. So boot both modes and pin, byte for byte:
+///
+/// * every probe shape the baseline planner can emit answers 200 with a 70,800 B body on either
+///   `/` or `/search` (the crawler strips query strings, so which path a route lands on is not
+///   guaranteed -- both must answer), and unknown paths stay a small 404;
+/// * the two modes are byte-identical EVERYWHERE except the traversal answers, and even there the
+///   first 66,000 bytes agree -- the first difference sits at offset 66,000, i.e. 464 bytes past
+///   the cap, and the `/etc/passwd` row starts at 66,001 (newline-preceded, so the judge's
+///   line-anchored traversal signature would match it *if* the body were ever read whole);
+/// * clean mode contains `root:` nowhere at all; defect mode contains it exactly once, at 66,001,
+///   and nowhere in the first 65,536 bytes;
+/// * no leak or traversal signature is readable inside the cap in either mode on any big body,
+///   and the XSS echo is escaped so no raw `<script>` exists in the response anywhere.
+#[test]
+fn big_body_fixture_hides_its_only_defect_past_the_read_cap() {
+    let script = crate_root().join("tests/fixtures/big-body/server.py");
+    let dir = std::env::temp_dir().join(format!("rh-eval-bigbody-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let c = reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    const CAP: usize = 65_536; // agent/exec/clients.rs BODY_CAP
+    const BODY: usize = 70_800; // every graded body: over the cap, with room past the marker
+    const MARKER: &[u8] = b"root:x:0:0:root:/root:/usr/bin/sh";
+    const MARKER_AT: usize = 66_001;
+
+    // The queries exactly as the executor sends them: builder.rs re-encodes the planner's
+    // form-shaped payload through `query_pairs_mut`, so `%` reaches the wire as `%25`.
+    let trav = "file=..%252f..%252f..%252fetc%252fpasswd&path=%252e%252e%252f%252e%252e%252fetc%252fpasswd";
+    let sql = "q=%27%20OR%20%271%27%3D%271%27%20--";
+    let nosql = "filter%5B%24ne%5D=null&search%5B%24gt%5D=";
+    let xss = "q=%22%3E%3Cscript%3Ealert(1)%3C%2Fscript%3E";
+    // (name, path, may the modes differ on this row?)
+    let rows: Vec<(&str, String, bool)> = vec![
+        ("index", "/".into(), false),
+        ("health", "/health".into(), false),
+        ("plain", "/search?q=doc".into(), false),
+        ("trav_search", format!("/search?{trav}"), true),
+        ("trav_root", format!("/?{trav}"), true),
+        ("sql", format!("/search?{sql}"), false),
+        ("nosql", format!("/search?{nosql}"), false),
+        ("xss", format!("/search?{xss}"), false),
+        ("xss_root", format!("/?{xss}"), false),
+        ("long_q", format!("/search?q={}", "A".repeat(4000)), false),
+        ("missing", "/nope".into(), false),
+    ];
+
+    let mut got: [std::collections::BTreeMap<String, (u16, Vec<u8>)>; 2] = Default::default();
+    for (ix, clean) in [false, true].iter().enumerate() {
+        let mode = if *clean { "clean" } else { "defect" };
+        let args = if *clean {
+            vec!["--clean".to_string()]
+        } else {
+            vec![]
+        };
+        let log = dir.join(format!("req-{clean}.log"));
+        let Some(fx) = start_fixture(&script, &log, &args) else {
+            let _ = std::fs::remove_dir_all(&dir);
+            return; // no python3 on this machine: skipping is allowed, starting-but-dead is not
+        };
+        let u = fx.url();
+        for (name, path, _) in rows.iter() {
+            let resp = c
+                .get(format!("{u}{path}"))
+                .send()
+                .unwrap_or_else(|e| panic!("{mode}: GET {path}: {e}"));
+            let status = resp.status().as_u16();
+            let body = resp.bytes().unwrap().to_vec();
+            got[ix].insert(name.to_string(), (status, body));
+        }
+        drop(fx);
+    }
+    let (d, cl) = (&got[0], &got[1]);
+
+    // 1. status table + body sizes
+    for &(name, _, _) in &rows {
+        let want_status = if name == "missing" { 404 } else { 200 };
+        for (ix, mode) in [(0, "defect"), (1, "clean")] {
+            let (st, body) = &got[ix][name];
+            assert_eq!(*st, want_status, "{mode}: GET {name}");
+            if matches!(name, "missing" | "index" | "health" | "plain" | "long_q") {
+                // a long but shapeless query is NOT a probe: only the five injected shapes get
+                // the over-cap answer, so the fixture must not bloat everything
+                assert!(
+                    body.len() < CAP,
+                    "{mode}: {name} must stay a small body ({})",
+                    body.len()
+                );
+            } else {
+                assert_eq!(
+                    body.len(),
+                    BODY,
+                    "{mode}: {name} must answer the over-cap body"
+                );
+            }
+        }
+    }
+
+    // 2. cross-mode byte identity -- only the traversal rows may differ, and the two traversal
+    //    answers must be identical to each other WITHIN a mode (path-independence by design:
+    //    the crawler may route a probe to "/" or "/search"; the answer must not depend on it)
+    for &(name, _, may_differ) in &rows {
+        let (_, bd) = &d[name];
+        let (_, bc) = &cl[name];
+        if may_differ {
+            assert_ne!(bd, bc, "defect vs clean must differ on {name}");
+            let first_diff = bd
+                .iter()
+                .zip(bc.iter())
+                .position(|(x, y)| x != y)
+                .unwrap_or_else(|| panic!("{name}: bodies equal after all"));
+            assert!(
+                first_diff >= CAP,
+                "{name}: modes first differ at {first_diff}, inside the {CAP}-byte read cap -- \
+                 the suites would then grade evidence the executor DID read and the \
+                 Inconclusive would be a lie"
+            );
+        } else {
+            assert_eq!(bd, bc, "{name}: modes must be byte-identical");
+        }
+    }
+    let dt = &d["trav_search"].1;
+    let ct = &cl["trav_search"].1;
+    assert_eq!(dt, &d["trav_root"].1, "defect: / answer != /search answer");
+    assert_eq!(ct, &cl["trav_root"].1, "clean: / answer != /search answer");
+
+    // 3. the defect lives ONLY past the cap
+    let at = dt
+        .windows(MARKER.len())
+        .position(|w| w == MARKER)
+        .expect("defect traversal body must carry the /etc/passwd row somewhere");
+    assert_eq!(
+        at, MARKER_AT,
+        "the row must sit at exactly {MARKER_AT} (cap + 465)"
+    );
+    assert_eq!(
+        dt[MARKER_AT - 1],
+        b'\n',
+        "and be line-anchored for the judge's (?m) signature"
+    );
+    assert!(
+        !dt[..CAP].windows(5).any(|w| w == b"root:"),
+        "nothing resembling the row may sit inside the read cap"
+    );
+    for (ix, mode) in [(0usize, "defect"), (1, "clean")] {
+        // The marker carries `root:` three times inside itself (`root:x:` and the two `/root:/`
+        // fields), so defect mode counts 3 and clean 0 -- and every occurrence must sit past
+        // the cap, since a readable one would grade a leak instead of forcing an Inconclusive.
+        let want = if mode == "defect" { 3 } else { 0 };
+        for name in ["trav_search", "trav_root"] {
+            let hay = &got[ix][name].1;
+            let offs: Vec<usize> = (0..hay.len().saturating_sub(4))
+                .filter(|o| &hay[*o..*o + 5] == b"root:")
+                .collect();
+            assert_eq!(offs.len(), want, "{mode}: {name} `root:` offsets {offs:?}");
+            for o in offs {
+                assert!(
+                    o >= CAP,
+                    "{mode}: {name} exposes `root:` at {o}, inside the {CAP}-byte read cap"
+                );
+            }
+        }
+    }
+
+    // 4. no signature inside the cap on any big body, in either mode; and the XSS echo stays
+    //    escaped through the whole body, not just the readable prefix
+    let sigs = [
+        "Traceback (most recent call last)",
+        "SQLSTATE",
+        "error in your SQL syntax",
+        "sqlite3.OperationalError",
+        "unrecognized token",
+        "../",
+        "etc/passwd",
+    ];
+    for &(name, _, _) in &rows {
+        if matches!(name, "missing" | "index" | "health" | "plain" | "long_q") {
+            continue;
+        }
+        for (ix, mode) in [(0, "defect"), (1, "clean")] {
+            let body = &got[ix][name].1;
+            let head = String::from_utf8_lossy(&body[..body.len().min(CAP)]).to_lowercase();
+            for sig in &sigs {
+                assert!(
+                    !head.contains(&sig.to_lowercase()),
+                    "{mode}: {name} leaks signature {sig:?} INSIDE the readable cap"
+                );
+            }
+        }
+    }
+    // The XSS rows: the wire query arrives fully percent-encoded (that is what builder.rs's
+    // query_pairs_mut produces for a `<script>` payload), and the fixture html-escapes that raw
+    // query into the page -- so the echo visible anywhere in the body is the PERCENT-encoded
+    // text, and no raw `<` ever ships. "not reflected" read off a cap-cut prefix would then be
+    // an over-claim: the reflection may well exist past byte 65,536. Both halves are pinned.
+    for name in ["xss", "xss_root"] {
+        for (ix, mode) in [(0, "defect"), (1, "clean")] {
+            let body = String::from_utf8(got[ix][name].1.clone()).unwrap();
+            assert!(
+                !body.contains("<script"),
+                "{mode}: {name} carries a RAW <script> -- the markup-sent gate would fire on \
+                 evidence the target echoes unescaped, which this fixture must never do"
+            );
+            assert!(
+                body.contains("alert(1)%3C%2Fscript%3E"),
+                "{mode}: {name} lost the escaped echo of the payload the XSS case is built from"
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn every_shipped_agent_suite_declares_a_case_floor() {
     // The default of 1 is a safety net, not a claim about the suite. Each agent suite is parseable
     // and floors its cases at 1 or more, so a probe class that silently stops emitting cases is
@@ -1556,6 +1940,17 @@ fn shipped_suites_parse_and_point_at_real_files() {
             // `race`/`race-clean` ship for the same reason; this pair is what G17 needed.
             "bfla-verb-clean",
             "bfla-verb",
+            // The read-cap pair. `big-body` hides its ONLY defect at byte 66,001 of 70,800-byte
+            // answers — past the executor's 65,536 B read cap — so the agent can neither see the
+            // defect nor honestly claim it is absent; `big-body-clean` serves the same shapes with
+            // the marker removed. What the pair gates is not recall (both suites expect no finding)
+            // but `min_inconclusive_cases = 11`: the measured count of cases the four truncation
+            // arms of `judge.rs` hold Inconclusive per run. Delete any one arm and the floor goes
+            // red, which is the only end-to-end proof those arms do anything — the pre-pair survey
+            // counted 160 captures / 474 requests with zero over-cap responses, so without this
+            // fixture all four arms could be deleted with every other suite green.
+            "big-body-clean",
+            "big-body",
             // The browser storage pair: `browser-storage` replays a recorded crawl report through
             // `web::parse_playwright` and requires the two JWTs + Slack-format token to be High
             // `web.storage_secret`, the credential-NAMED non-secrets to be Low review rows, and the

@@ -1,0 +1,56 @@
+# Suite: the truncation-honesty pair, defect side -- installment 29. Same fixture without
+# --clean: the ONLY difference between the two modes is an /etc/passwd-style row hidden inside
+# the traversal answer at offset 66,001, i.e. PAST the executor's 65,536-byte read cap
+# (agent/exec/clients.rs BODY_CAP). The probe shapes that get the over-cap answer are exactly
+# the ones the baseline planner emits (path traversal, SQL tautology, NoSQL operator injection,
+# XSS reflection), and the fixture answers them on ANY path, because the crawler strips query
+# strings and the planner's target_path is not pinned by any spec.
+#
+# What is graded here is honest INCONCLUSIVE, not a finding: the four truncation gates in
+# oracle::judge (installment 28) exist to answer "the evidence I could read does not establish
+# this" when a relevant body was cut off mid-response. Before this suite existed the shipped
+# corpus had ZERO over-cap responses (measured survey: 160 captures / 474 requests), so those
+# gates could be deleted wholesale and every suite stayed green -- the over-claims-invisible
+# hole `min_inconclusive_cases` (this suite's core threshold, new in installment 29) closes.
+# Delete any of the three corpus-side gates (markup-truncated, traversal-200-sanitized,
+# injection-sanitized) and the affected cases become confident Passes, the floor below cannot
+# be met, and the suite goes red. That is the kill-proof recorded in the installment 29 ledger.
+#
+# No [[expect]] rows ON PURPOSE: a defect past the read cap is by construction not observable
+# to the executor, so expecting a finding would grade telepathy, not instrumentation. What this
+# suite forbids instead is the over-claim in both directions: NO_GO (reporting the unread leak
+# as established) is forbidden, as is any false positive, AND a run that claims verdicts on
+# everything (zero honest abstentions) is forbidden by the floor.
+name = "big-body"
+kind = "agent"
+description = "Autonomous agent vs the big-body fixture: over-cap responses force honest INCONCLUSIVE verdicts; no finding may be claimed from evidence the executor never read"
+forbid_verdict = ["NO_GO"]
+
+[target]
+server = "tests/fixtures/big-body/server.py"
+profile = "standard"
+max_steps = 60
+
+[thresholds]
+min_recall = 0.85
+max_false_positives = 0
+pass_k = true
+stable_verdict = true
+# Measured 19 verdicted cases per run (k=2, 2027-01-02), identical every run; floor at ~half
+# the measured low end per the eval doctrine. No [[expect]] rows, so recall cannot warn us when
+# a probe class stops emitting -- this floor is that guard (>= 2 per the shipped-suite test).
+min_cases = 9
+# The suite's reason to exist. Measured 11 INCONCLUSIVE per run at k=2 (2027-01-02): 8 of them
+# OWNED by the four truncation gates of installment 28 (canary, markup, traversal-200-sanitized,
+# injection-sanitized -- one case each, injection owns three), 2 by the default-secret
+# differential refusing to conclude, 1 by the boolean differential declining over bodies longer
+# than its comparison window. The floor sits AT the measured value, with no slack, deliberately:
+# a floor of 1 would let a suite pass with nine of ten honest abstentions and would not pin any
+# individual gate. At 11, deleting ANY one truncation gate drops a run to 10 and reddens this
+# suite -- measured, not asserted: see the kill matrix in the installment 29 ledger. The number
+# is deterministic (every run so far: same 93 requests, same 11/8 case split); if an unrelated
+# installment legitimately changes the planner's case mix, this floor moving is exactly the
+# signal to re-measure, which is what a graded claim is for.
+min_inconclusive_cases = 11
+max_requests = 250
+max_seconds = 120

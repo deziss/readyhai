@@ -34,6 +34,7 @@ Per suite, over `k` independent runs:
 | **false positives** | defects the run reported that match no `[[expect]]` and no `[[allow]]`. Reported for the worst run | <= 2 |
 | **inconclusive rate** | agent only. INCONCLUSIVE cases / executed applicable cases (PASS + WARN + FAIL + INCONCLUSIVE; NOT_APPLICABLE, SKIPPED and BLOCKED are not in it, so a run that never got past a login wall has no rate). Worst run. A run that executed nothing cannot pass this gate | `max_inconclusive_rate`, unset = unchecked (the new SPA suites set 0.25) |
 | **cases executed** | agent only. How many cases in the run reached a verdict (PASS + WARN + FAIL + INCONCLUSIVE - the same set the rate is computed over, so a run whose cases were all SKIPPED, BLOCKED or NOT_APPLICABLE scores 0). Worst run. **Always checked**: with no `[[expect]]`, recall is 1.0 by construction and FP is 0, so this is the only number that distinguishes "found nothing" from "ran nothing" | `min_cases`, default 1; `0` opts out |
+| **inconclusive cases** | agent only. How many executed cases ended `INCONCLUSIVE` — honest abstentions. Worst run. Unset by default: a floor is only honest when the fixture *makes* abstention the correct answer (see [the honest-abstention floor](#the-honest-abstention-floor-min_inconclusive_cases-2027-01-02)); as a bare aspiration it is a reward for doing less | `min_inconclusive_cases`, unset = unchecked; `0` rejected at parse |
 | **confidence** | agent only. The ledger's `confidence`: conclusive cases / applicable cases, in percent. Worst run. Reported, not gated | reported |
 | **pass^k** | every one of the `k` runs reached the recall threshold. One lucky run does not count | true |
 | **verdict stability** | all `k` runs ended with the same verdict (a deterministic engine must not flip) | stable |
@@ -887,6 +888,7 @@ max_requests = 300               # per run; unset = unchecked
 max_seconds = 150                # per run; unset = unchecked
 max_inconclusive_rate = 0.25     # agent only, 0..=1: INCONCLUSIVE / executed applicable cases, worst run; unset = unchecked
 min_cases = 6                      # agent only, default 1: executed applicable cases, worst run; 0 = unchecked (rejected on kind qa / repo)
+min_inconclusive_cases = 4         # agent only: honest abstentions (INCONCLUSIVE cases), worst run; unset = unchecked, 0 rejected (a floor that any hollow run clears is not a floor)
 
 [[expect]]                       # one per seeded defect
 id = "idor"                      # unique within the file
@@ -1064,3 +1066,59 @@ lane brief cited (measured at what ships); and as printed by `cargo test --all-f
 same session, the test binary counted 1682 tests with the harness in place (1 passed,
 1681 filtered out) and counts 1686 at the lane's end (1682 passed, 4 ignored).
 
+
+## The honest-abstention floor (`min_inconclusive_cases`, 2027-01-02)
+
+`max_inconclusive_rate` defends one direction: too many `INCONCLUSIVE` cases means the agent is
+shrugging instead of deciding. Nothing in the harness defended the other direction — until this
+threshold, **a suite could not fail a tool for being over-confident**. It had no vocabulary to
+demand: "on this target, some cases *must* end in an honest abstention, and a run that concludes
+everything is wrong somewhere." Installment 28 shipped four judge rules that answer exactly that
+(a body the executor cut at its 65,536 B read cap cannot earn a "not reflected", "not sanitized"
+or "no disclosure" PASS) — and the survey that scoped that installment counted **160 captures /
+474 requests with zero over-cap responses across every shipped fixture**. All four arms could be
+deleted and every suite stay green. A guard with no end-to-end coverage is a comment.
+
+`min_inconclusive_cases` is the per-run floor on `INCONCLUSIVE` case statuses. Worst run governs,
+like every other floor. It is rejected at parse time on `qa`/`repo` suites (a deterministic engine
+has nothing to be honest *about* — its abstentions are failures) and `Some(0)` is rejected: a
+floor any hollow run clears is not a floor, it is decoration.
+
+**Why the floor is only honest with a fixture that *requires* abstention.** Set naively on an
+ordinary suite, the floor rewards the agent for concluding less. The `big-body` pair is built the
+other way round: every answer is 70,800 B, so every answer is cut, and the *correct* verdict on
+the shapes that need absence-evidence is `INCONCLUSIVE` — not because the agent is weak, but
+because the first 65,536 bytes genuinely cannot establish absence. The floor then measures the
+judge's own discipline, and nothing else can fake it.
+
+Measured (`--k 2`, this machine's run, floors pinned at the measured value with no slack):
+
+| suite | cases | INCONCLUSIVE | PASS | FP | requests | time | verdict |
+|---|---|---|---|---|---|---|---|
+| `big-body` | 19 (min 9) | **11** (floor 11) | 8 | 0 | 93 | 9.4 s | NOT_EVALUATED |
+| `big-body-clean` | 19 (min 9) | **11** (floor 11) | 8 | 0 | 93 | 9.3 s | NOT_EVALUATED |
+
+All four runs identical. The 11 abstentions are owned by the four truncation arms: 8 cases carry
+`response.body_truncated: true` with exact provenance (canary→R001, markup→TC-004, traversal→
+TC-009, injection_sanitized→TC-005/TC-010/TC-012/TC-013/TC-014 — three of those also hold
+`boolean_differential_unevaluated`), and the remaining abstentions come from non-truncation
+inconclusives the fixture honestly produces (the default-secret shape cannot differential against
+an over-cap page either). The clean side shows the same 11 **by design**: its only difference from
+the defect side is the removal of one byte string hidden at offset 66,001 — inside the unread
+tail, invisible to any verdict. It has no `max_inconclusive_rate` for the same reason: pinning a
+ceiling here would gate the wrong direction on a suite meant to prove restraint.
+
+Both suites ship into CI (`eval --suite all --k 2`), and the full corpus was re-run on the final
+tree: `--suite all --k 1`, **32/32 suites met every threshold, rc=0, 3,465 requests summed** — the
+pair hits its pin inside the full run exactly as it does alone.
+
+Kill matrix (each guard neutered, suite must go red): the floor itself (neutered comparison →
+green = mutant killed by unit tests), the worst-run→best-run swap, the parser validation, and all
+four judge arms — every arm KILLED under `oracle::tests::a_truncated_body_cannot_earn_*`, and
+markup/traversal/injection additionally KILLED at eval level (10 or 9 < 11, red). The canary arm
+SURVIVED the eval — its cases stay `INCONCLUSIVE` under duplicate coverage from the sibling arms —
+and is proven instead by its unit test; that is recorded here rather than hid, because "the eval
+can't see this arm" is a fact a future reader needs. The full matrix, the two fixture asymmetries
+that produced honest false positives before being fixed at the fixture (never with `[[allow]]`),
+and the driver bug that aborted a first matrix run are in the installment-29 ledger entry in
+`docs/plans/`.

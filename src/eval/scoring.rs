@@ -333,6 +333,28 @@ pub fn summarize_suite(
             },
         );
     }
+    if let Some(want) = t.min_inconclusive_cases {
+        // A FLOOR on honest abstention, the mirror of the ceiling above: counted from the case
+        // status map (same source as inconclusive_rate and min_cases), worst run first, so one
+        // run that over-claims past the gate reddens the suite even if its twin behaved.
+        let per_run: Vec<usize> = runs
+            .iter()
+            .map(|r| r.cases.get("INCONCLUSIVE").copied().unwrap_or(0))
+            .collect();
+        let worst = per_run.iter().copied().min().unwrap_or(0);
+        push(
+            "inconclusive cases",
+            n > 0 && worst >= want,
+            format!(
+                "worst run {worst} vs >= {want} ({})",
+                per_run
+                    .iter()
+                    .map(|c| c.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        );
+    }
     if spec.kind == SuiteKind::Agent && t.min_cases > 0 {
         // An absolute floor, unlike the rate above, which a suite with nothing to rate simply
         // declines to check. Counts `executed_applicable` (so a run whose cases were all SKIPPED

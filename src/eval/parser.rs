@@ -167,6 +167,18 @@ fn validate_suite(s: &SuiteSpec) -> Result<()> {
         // reads as a guard on a qa/repo suite while doing nothing at all.
         bail!("min_cases is for kind agent (only agent runs have cases)");
     }
+    if let Some(want) = t.min_inconclusive_cases {
+        // Mirror of min_cases: only agent runs have case statuses, so a floor on INCONCLUSIVE
+        // is a guard that cannot fire anywhere else.
+        if s.kind != SuiteKind::Agent {
+            bail!("min_inconclusive_cases is for kind agent (only agent runs have cases)");
+        }
+        if want == 0 {
+            // Demanding "at least zero" abstentions is what leaving the field unset already
+            // means; a suite that sets it to 0 does not mean it, it forgot to pick a number.
+            bail!("min_inconclusive_cases must be >= 1 (0 asserts nothing; omit the field)");
+        }
+    }
     if !s.target.server_args.is_empty() && s.target.server.is_none() {
         bail!("target.server_args needs target.server");
     }
